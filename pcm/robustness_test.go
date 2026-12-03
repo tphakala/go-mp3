@@ -71,6 +71,30 @@ func readAllFromDecoder(d *Decoder) ([]byte, error) {
 	}
 }
 
+// TestTrailerAllowance pins the budget a tag right after the audio adds: its
+// declared size, the largest Lyrics3 size while the tag's end marker is not yet
+// buffered, and never more than maxTrailerAllowance, which keeps
+// resyncBudgetBytes plus the allowance inside a 32-bit int.
+func TestTrailerAllowance(t *testing.T) {
+	hugeAPE := tagtest.APEv2(0, true)[:32] // header block only
+	binary.LittleEndian.PutUint32(hugeAPE[12:], 0xFFFFFFFF)
+	tests := []struct {
+		name string
+		b    []byte
+		want int
+	}{
+		{"frame header", []byte{0xFF, 0xFB, 0x90, 0x00}, 0},
+		{"id3v1", tagtest.ID3v1(), tag.ID3v1Size},
+		{"lyrics3v2 without its end marker", tagtest.Lyrics3v2(100)[:64], tag.MaxLyrics3Size},
+		{"apev2 header declaring 4 GiB", hugeAPE, maxTrailerAllowance},
+	}
+	for _, tt := range tests {
+		if got := trailerAllowance(tt.b); got != tt.want {
+			t.Errorf("%s: trailerAllowance = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestStreamingLeadingGarbage feeds 1000 bytes of leading garbage before a real
 // Xing/Info+LAME stream. The decoder must resync to the first real frame and
 // parse its tag at fi.FrameOffset (not offset 0), so both Info and the full PCM

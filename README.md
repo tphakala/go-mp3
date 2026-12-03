@@ -231,7 +231,7 @@ head, and the padding less that same 529 at the tail, the same window ffmpeg
 and mpg123 apply, so the output lines up sample for sample with the encoder's
 input), recovers from mid-stream garbage, and decodes the last frame before a
 trailing tag or junk (when more than 10 frames precede it since the start or
-the last resync; a trailer larger than the resync budget, about 128 KiB, ends
+the last resync and no other `DecodeFrame` exception applies; a trailer larger than the resync budget, about 128 KiB, ends
 in `ErrCorruptStream` after the audio).
 
 ```go

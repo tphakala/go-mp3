@@ -988,8 +988,9 @@ func (d *Decoder) probeEnd() {
 		return
 	}
 	if audioEnd < end {
-		// Only found tags mark the end: a source that grows after construction
-		// (a file still being written) is never cut at its old length.
+		// Only found tags mark the end: a source without trailing tags that
+		// grows after construction (a file still being written) is never cut at
+		// its old length.
 		d.trailerStart = audioEnd
 	}
 

@@ -268,16 +268,7 @@ func TestSeekEstimatedTotalIsNotTheEnd(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			d, err := NewDecoder(bytes.NewReader(row.stream), WithF32())
-			if err != nil {
-				t.Fatalf("NewDecoder: %v", err)
-			}
-			est := int64(d.Info().TotalSamples)
-			b, err := io.ReadAll(d)
-			if err != nil {
-				t.Fatalf("ReadAll: %v", err)
-			}
-			whole, ch := float32BytesFromLE(t, b), d.Info().Channels
+			whole, ch, est := readAllFloat32(t, bytes.NewReader(row.stream))
 			emitted := int64(len(whole) / ch)
 			if row.exactTotal && est != emitted {
 				t.Fatalf("TotalSamples = %d, want %d (what Read emits)", est, emitted)
@@ -293,16 +284,6 @@ func TestSeekEstimatedTotalIsNotTheEnd(t *testing.T) {
 	}
 }
 
-// failingSeeker implements io.Seeker but fails every Seek, as a pipe *os.File
-// does.
-type failingSeeker struct{ r io.Reader }
-
-func (f failingSeeker) Read(p []byte) (int, error) { return f.r.Read(p) }
-
-func (failingSeeker) Seek(int64, int) (int64, error) {
-	return 0, errors.New("pcm_test: illegal seek")
-}
-
 // TestSeekUnknownPositionUnsupported pins that a source that implements
 // io.Seeker but cannot report its position is treated as not seekable:
 // SeekToSample returns ErrSeekUnsupported without touching it, no length is
@@ -311,7 +292,8 @@ func TestSeekUnknownPositionUnsupported(t *testing.T) {
 	raw := readFixture(t, sine44s32)
 	want := decodeAllBytes(t, readerOnly{bytes.NewReader(raw)})
 
-	d, err := NewDecoder(failingSeeker{bytes.NewReader(raw)})
+	// A source whose every Seek fails, as on a pipe *os.File.
+	d, err := NewDecoder(&gateSeeker{rs: bytes.NewReader(raw), fail: true})
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}

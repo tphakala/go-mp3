@@ -570,7 +570,6 @@ func (d *Decoder) decodeNextFrame() error {
 			d.firstBitrate = fi.Bitrate
 			anchorRate = fi.SampleRate
 			d.producedSamples = 0
-			d.leadSamples = 0
 		}
 		prevEnd = d.bufPos + int64(fi.FrameBytes)
 
@@ -581,16 +580,16 @@ func (d *Decoder) decodeNextFrame() error {
 				// minimp3 and the ISO references drop it, but keeps its place in
 				// the raw timeline the gapless window, a frame count and the seek
 				// walk all count in.
-				spf := uint64(samplesPerFrame(fi.SampleRate))
-				d.producedSamples += spf
-				d.leadSamples += spf
+				d.producedSamples += uint64(samplesPerFrame(fi.SampleRate))
 			}
 			continue // valid-but-skippable frame; keep looking for audio
 		}
 		if d.info.SampleRate == 0 {
-			// First audio frame establishes the stream configuration.
+			// First audio frame establishes the stream configuration; the raw
+			// timeline so far is the leading frames that decoded to no samples.
 			d.info.SampleRate = fi.SampleRate
 			d.info.Channels = fi.Channels
+			d.leadSamples = d.producedSamples
 		}
 
 		// Place this frame in the raw (pre-trim) per-channel timeline and
@@ -706,11 +705,7 @@ func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {
 	if d.readErr == nil && len(d.frameBuf) >= resyncWindowBytes {
 		d.followTags(run)
 	}
-	run.window, run.skipped, proceed, err = d.handleNoFrame(run.window, run.skipped, resyncBudgetBytes+run.allowance)
-	if err != nil || proceed {
-		return proceed, err
-	}
-	return false, d.finish() // clean end (or a latched read error)
+	return d.handleNoFrame(run)
 }
 
 // followTags raises run.allowance by each tag that begins at run.nextTag while
@@ -721,61 +716,59 @@ func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {
 func (d *Decoder) followTags(run *resyncRun) {
 	limit := d.bufPos + int64(len(d.frameBuf)-resyncRetainBytes)
 	for run.nextTag >= d.bufPos && run.nextTag < limit {
-		k, size := tag.At(d.frameBuf[run.nextTag-d.bufPos:])
-		switch {
-		case k == tag.None:
+		allowance, size := trailerAllowance(d.frameBuf[run.nextTag-d.bufPos:])
+		if allowance == 0 {
 			run.nextTag = -1
 			return
-		case k == tag.Lyrics3 && size == 0:
-			size = tag.MaxLyrics3Size
-			run.nextTag = -1
-		default:
+		}
+		// Sum in int64: two allowances near the cap would wrap an int on a
+		// 32-bit build.
+		run.allowance = int(min(int64(run.allowance)+int64(allowance), maxTrailerAllowance))
+		if size == 0 {
+			run.nextTag = -1 // a Lyrics3 tag whose end is not in view
+		} else {
 			run.nextTag += size // every tag has a positive size, so the chain advances
 		}
-		// Sum in int64: a declared size can reach 4 GiB, which an int sum
-		// would wrap on a 32-bit build.
-		run.allowance = int(min(int64(run.allowance)+size, maxTrailerAllowance))
 	}
 }
 
 // handleNoFrame decides what to do when mp3.DecodeFrame found no confirmable
 // frame in the buffered window (mid-stream garbage, a truncated final frame, or
-// a clean end). It returns the possibly-widened resync window, the running total
-// of garbage bytes skipped, whether the caller should retry, and a terminal
-// error.
+// a clean end). It updates run's window and skipped count and reports whether
+// the caller should retry; otherwise the stream ends with err.
 //
 // While the source still has bytes, the miss is treated as recoverable garbage:
 // the search window widens to resyncWindowBytes (giving DecodeFrame room to skip
 // the junk and confirm the next frame in one pass), and once a full window is
 // still all garbage the confirmed-garbage head is discarded while a frame-sized
 // tail is retained, so a frame bridging the discard boundary is not lost. It
-// gives up with mp3.ErrCorruptStream only after skipping more than budget
-// (resyncBudgetBytes, plus the size of a tag the garbage run begins with), so a
-// pure-garbage source fails fast rather than scanning without limit. At true
-// EOF a leftover whose frame header overruns the remaining bytes is a
-// truncated frame (mp3.ErrCorruptStream); any other leftover (an ID3v1 tag,
-// trailing padding) is a clean end, left for finish.
-func (d *Decoder) handleNoFrame(window, skipped, budget int) (newWindow, newSkipped int, proceed bool, err error) {
+// gives up with mp3.ErrCorruptStream only after skipping more than the budget
+// (resyncBudgetBytes plus run.allowance), so a pure-garbage source fails fast
+// rather than scanning without limit. At true EOF a leftover whose frame
+// header overruns the remaining bytes is a truncated frame
+// (mp3.ErrCorruptStream); any other leftover (an ID3v1 tag, trailing padding)
+// is a clean end, reported by finish.
+func (d *Decoder) handleNoFrame(run *resyncRun) (proceed bool, err error) {
 	if d.readErr == nil {
-		window = resyncWindowBytes
+		run.window = resyncWindowBytes
 		if len(d.frameBuf) < resyncWindowBytes {
-			return window, skipped, true, nil // read more before judging this garbage
+			return true, nil // read more before judging this garbage
 		}
 		discard := len(d.frameBuf) - resyncRetainBytes
-		skipped += discard
-		if skipped > budget {
-			d.err = fmt.Errorf("%w: no frame sync within %d bytes", mp3.ErrCorruptStream, skipped)
-			return window, skipped, false, d.err
+		run.skipped += discard
+		if run.skipped > resyncBudgetBytes+run.allowance {
+			d.err = fmt.Errorf("%w: no frame sync within %d bytes", mp3.ErrCorruptStream, run.skipped)
+			return false, d.err
 		}
 		d.consume(discard)
-		return window, skipped, true, nil
+		return true, nil
 	}
 	if errors.Is(d.readErr, io.EOF) && truncatedFrame(d.frameBuf) {
 		d.err = wrapTruncation()
-		return window, skipped, false, d.err
+		return false, d.err
 	}
 	d.consume(len(d.frameBuf))
-	return window, skipped, false, nil
+	return false, d.finish() // clean end (or a latched read error)
 }
 
 // trailerAllowance returns how many bytes beyond resyncBudgetBytes may be

@@ -66,8 +66,7 @@ func samplesPerFrame(sampleRate int) int {
 // reports whether it is a Xing/Info tag frame. sampleRate and channels come
 // from that same frame's already-decoded header (mp3.FrameInfo), which
 // parseXing uses only to size the side-information block; it does not
-// re-parse the header bits itself. The tag sits at 4 + side-info size in a
-// CRC-protected frame as well (see the offset below).
+// re-parse the header bits itself.
 //
 // It bounds-checks every read against len(frame) and returns (nil, false)
 // rather than panicking whenever frame is too short for a field its own

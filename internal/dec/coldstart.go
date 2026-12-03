@@ -86,10 +86,11 @@ func ColdStartLead(mp3 []byte, missed bool) (off, end int) {
 // sized here.
 //
 // The caller hands DecodeFrame exactly mp3[off:end], which the port accepts at
-// offset 0 as for ColdStartLead. Its caller applies it at most once per loss
-// of sync (mp3.Decoder.DecodeFrame says when it applies again), so a caller
-// looping over one large buffer is not handed run after run, each found by a
-// new scan of the rest.
+// offset 0 as for ColdStartLead. Its caller lets it supply at most one run
+// per loss of sync (mp3.Decoder.DecodeFrame says when it may supply another),
+// so a caller looping over one large buffer is not handed run after run, each
+// found by a new scan of the rest. A scan that finds nothing does not count:
+// the miss it leaves consumes the whole input.
 //
 // It reads no decoder state. It is exported only because package mp3's public
 // Decoder, the one caller, is in another package.

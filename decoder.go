@@ -115,8 +115,11 @@ func NewDecoder() *Decoder {
 // fresh Decoder decodes the same bytes: the decoder state is cleared first,
 // as minimp3 clears it whenever it searches. So short streams back to back
 // each decode, and a short stream in front of a longer one is not skipped.
-// After a call that found no frame, data may start anywhere, so this step is
-// taken then only when data begins with a recognized tag. Second, only when
+// Two streams of the same format with nothing between them are one stream to
+// the decoder, which carries its state across the join; a caller that knows
+// of such a boundary calls Reset there. After a call that found no frame,
+// data may start anywhere, so this step is taken then only when data begins
+// with a recognized tag. Second, only when
 // minimp3 finds no frame in data: a run of 2 to 10 frames at the start of
 // data or right after its leading tags, whatever follows it; a run anywhere
 // in data that ends where a recognized tag begins; or a single frame that
@@ -124,10 +127,11 @@ func NewDecoder() *Decoder {
 // information is valid, its main_data_begin is 0 (it needs no earlier
 // frame's data, as the first frame of a stream does) and, when it carries a
 // CRC, the CRC matches; random bytes where a frame is expected pass these
-// checks about once in 96 million times. The second step is taken at most
-// once until minimp3 again finds a frame by its own search, or until Reset,
-// which keeps a loop over one large buffer linear in its length: after a run
-// it supplied, a later run that follows junk is not decoded until then.
+// checks about once in 96 million times. The second step supplies at most
+// one run until minimp3 again finds a frame by its own search, or until Reset
+// (a search that finds nothing does not count), which keeps a loop over one
+// large buffer linear in its length: after a run it supplied, a later run
+// that follows junk is not decoded until then.
 // Still not decoded: frames after junk that end in junk or padding; a run
 // after junk when minimp3 confirms a later stream in data (through pcm, also
 // a stream its read window cuts); a single frame after junk before an APEv2

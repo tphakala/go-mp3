@@ -37,9 +37,10 @@
 // later stream's tag frame is decoded as audio. A short stream that follows
 // junk, or a tag larger than the decoder's 16 KiB search window, is found only
 // by the cold-start rule's search step, which runs only when no stream the
-// decoder confirms by itself follows in the window, and then once until the
-// decoder again finds a stream by its own search or is Reset, so such a stream
-// may be skipped without an error (see mp3.Decoder.DecodeFrame). A tag that begins where the next
+// decoder confirms by itself follows in the window, and then supplies one
+// stream until the decoder again finds a stream by its own search or is Reset,
+// so such a stream may be skipped without an error (see
+// mp3.Decoder.DecodeFrame). A tag that begins where the next
 // frame was expected (an ID3v1 or ID3v2 tag, an APEv2 tag with a header, a
 // Lyrics3 tag) raises the resync budget by the size it declares (for a Lyrics3
 // tag whose end is not yet in view, the largest size its format allows), so a

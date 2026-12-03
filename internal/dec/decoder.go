@@ -36,9 +36,10 @@ type FrameInfo struct {
 // istPos[1] entries channel 1's scalefactors did not write in this frame,
 // past its partitions (36..38 on that table, or bands beyond them when the
 // channels' block layouts differ) or inside a partition a scfsi copy
-// skipped; and a scfsi copy in MPEG-1 granule 0, set when the private bits
-// shift into scfsi (l3ReadSideInfo), reads istPos entries no earlier granule
-// of the frame wrote and carries them into granule 1. Upstream reads
+// skipped; and an MPEG-1 scfsi copy reads istPos entries no earlier granule
+// of the frame wrote, in granule 0 when the private bits shift into its
+// scfsi (l3ReadSideInfo) and in granule 1 when its partitions reach past
+// those granule 0 wrote, and carries them on. Upstream reads
 // uninitialized stack there, so the oracle defines no output for those
 // inputs, and the port's output is whatever this persistent scratch holds.
 type mp3Scratch struct {

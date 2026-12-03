@@ -3,6 +3,7 @@ package pcm
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"slices"
@@ -112,33 +113,39 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 // TestStreamingResyncBudget appends a garbage run far larger than the resync
 // budget after valid audio. The decoder must give up with ErrCorruptStream
 // after a bounded scan, never reading the whole garbage run or hanging. A tag
-// right after the audio raises the budget by the size it declares, and no
-// further: an ID3v1 tag ahead of the garbage still fails within the budget plus
-// its 128 bytes.
+// right after the audio raises the budget by its declared size, so an ID3v1
+// lead adds its 128 bytes to the bound; the bound's read-ahead slack means the
+// row catches an allowance that is unbounded or far above the declared size.
+// A tag before the first audio frame raises nothing: a leading APEv2 header
+// that declares 1 GiB still fails within the plain budget.
 func TestStreamingResyncBudget(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	garbage := make([]byte, 8*resyncBudgetBytes) // zero bytes: no frame sync anywhere
+	hugeAPE := tagtest.APEv2(0, true)[:32]       // header block only
+	binary.LittleEndian.PutUint32(hugeAPE[12:], 1<<30)
 	tests := []struct {
 		name  string
+		audio []byte // frames before the lead
 		lead  []byte // bytes between the audio and the garbage
 		extra int64  // the budget the lead may add
 	}{
-		{"zeros", nil, 0},
-		{"zeros after an ID3v1 tag", tagtest.ID3v1(), tag.ID3v1Size},
+		{"zeros", plain, nil, 0},
+		{"zeros after an ID3v1 tag", plain, tagtest.ID3v1(), tag.ID3v1Size},
+		{"zeros after a leading APEv2 header declaring 1 GiB", nil, hugeAPE, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stream := slices.Concat(plain, tt.lead, garbage)
+			stream := slices.Concat(tt.audio, tt.lead, garbage)
 			cr := &countingReader{r: bytes.NewReader(stream)}
 			d, err := NewDecoder(cr)
-			if err != nil {
-				t.Fatalf("NewDecoder: %v", err)
+			if err == nil {
+				_, err = readAllFromDecoder(d)
 			}
-			if _, err := readAllFromDecoder(d); !errors.Is(err, mp3.ErrCorruptStream) {
-				t.Fatalf("read error = %v, want mp3.ErrCorruptStream", err)
+			if !errors.Is(err, mp3.ErrCorruptStream) {
+				t.Fatalf("decode error = %v, want mp3.ErrCorruptStream", err)
 			}
 
-			limit := int64(len(plain)) + resyncBudgetBytes + tt.extra + resyncWindowBytes + 2*readerBufSize
+			limit := int64(len(tt.audio)) + resyncBudgetBytes + tt.extra + resyncWindowBytes + 2*readerBufSize
 			if cr.n > limit {
 				t.Errorf("read %d bytes before giving up, want <= %d (unbounded scan)", cr.n, limit)
 			}

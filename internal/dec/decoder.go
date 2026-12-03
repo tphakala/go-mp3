@@ -25,17 +25,22 @@ type FrameInfo struct {
 // (tools/oracle/minimp3.h:232-239): the per-decode working buffers. Upstream
 // declares one on the stack per mp3dec_decode_frame call; here it is a field
 // of Decoder, reused across calls to stay allocation-free in steady state.
-// On valid streams every field is written before it is read within a single
-// frame's decode (grbuf is cleared per granule, maindata/scf/syn are
-// overwritten in place, istPos is written by l3ReadScalefactors before
-// l3StereoProcess reads it), so a persistent buffer produces byte-identical
-// output to upstream's fresh stack scratch. Crafted input breaks that in two
-// places: on the MPEG-2.5 8 kHz mixed table the Huffman decode can read
-// scf[36..38], which the channel's scalefactors do not write, and intensity
-// stereo can read istPos[1] entries past those channel 1's scalefactors
-// wrote. Upstream reads uninitialized stack there, so the oracle defines no
-// output for such input, and the port's output is whatever this persistent
-// scratch holds.
+// Most reads see data written earlier in the same frame's decode (grbuf is
+// cleared per granule, maindata/syn are overwritten in place, scf and istPos
+// are written by l3ReadScalefactors), and there a persistent buffer gives
+// the same output as upstream's fresh stack scratch. Some reads can see
+// scratch the current frame did not write, on legal and crafted streams
+// alike: on the MPEG-2.5 8 kHz mixed table, whose 39 bands outnumber the 36
+// scalefactors written, the Huffman decode reads scf[36..38] once the
+// spectrum reaches band 36; under intensity stereo, l3StereoProcess reads
+// istPos[1] entries channel 1's scalefactors did not write in this frame,
+// past its partitions (36..38 on that table, or bands beyond them when the
+// channels' block layouts differ) or inside a partition a scfsi copy
+// skipped; and a scfsi copy in MPEG-1 granule 0, set when the private bits
+// shift into scfsi (l3ReadSideInfo), reads istPos entries no earlier granule
+// of the frame wrote and carries them into granule 1. Upstream reads
+// uninitialized stack there, so the oracle defines no output for those
+// inputs, and the port's output is whatever this persistent scratch holds.
 type mp3Scratch struct {
 	maindata [maxBitreservoirBytes + maxL3FramePayloadBytes]byte
 	grInfo   [4]grInfo

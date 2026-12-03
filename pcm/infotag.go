@@ -48,8 +48,8 @@ func infoFrameLen(sampleRate, kbps int) int {
 // tag frame: sync, MPEG-1, Layer III, no CRC (protection bit set), the bitrate
 // and sample-rate indices, padding bit clear, and the channel mode (mono=3,
 // stereo=0). It carries no audio, so mode-extension/copyright/emphasis stay 0.
-// The no-CRC choice matches this encoder's own audio frames and the crcBytes==0
-// path parseXing takes for it.
+// The no-CRC choice matches this encoder's own audio frames; parseXing reads
+// the tag at the same offset either way.
 func buildInfoFrameHeader(sampleRate, kbps, channels int) [4]byte {
 	bi := mpeg1BitrateIndex[kbps]
 	sri := mpeg1SampleRateIndex[sampleRate]

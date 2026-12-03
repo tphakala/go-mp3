@@ -76,11 +76,12 @@ func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
 	if len(frame) < headerLen {
 		return nil, false
 	}
-	crcBytes := 0
-	if frame[1]&0x01 == 0 { // protection bit clear: frame is CRC-protected, 2 extra bytes
-		crcBytes = 2
-	}
-	off := headerLen + crcBytes + sideInfoSize(sampleRate, channels)
+	// The tag follows the side information with no CRC term, whatever the
+	// protection bit says: LAME writes it there in a CRC-protected frame too
+	// (the CRC word then occupies the first 2 bytes of the zeroed side
+	// information), and ffmpeg and mpg123 read it there and do not recognize a
+	// tag placed after the CRC word.
+	off := headerLen + sideInfoSize(sampleRate, channels)
 
 	if off+xingMagicLen > len(frame) {
 		return nil, false

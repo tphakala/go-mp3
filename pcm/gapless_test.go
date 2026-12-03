@@ -3,6 +3,7 @@ package pcm
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"io"
 	"testing"
 )
@@ -210,25 +211,47 @@ func TestGaplessFFmpegLavcTag(t *testing.T) {
 }
 
 // zeroInfoFrameCount clones an Info-tagged fixture and zeroes the tag's 4-byte
-// frame-count field (the first field after the 4-byte magic and 4-byte flags
-// word), so parseXing reports frames = 0 while the flag stays set and every
-// later field, including the LAME extension carrying the encoder delay, keeps
-// its position. The result is a stream whose length cannot be derived from the
-// tag, which is how the tests reach the unknown-length paths.
+// frame-count field, so parseXing reports frames = 0 while the flag stays set
+// and every later field, including the LAME extension carrying the encoder
+// delay, keeps its position. The result is a stream whose length cannot be
+// derived from the tag, which is how the tests reach the unknown-length paths.
 func zeroInfoFrameCount(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	return setInfoFrameCount(t, raw, 0)
+}
+
+// setLAMEWindow clones a LAME-tagged stream and rewrites the encoder delay and
+// padding of its LAME extension (two 12-bit fields).
+func setLAMEWindow(t *testing.T, raw []byte, delay, padding int) []byte {
+	t.Helper()
+	mod := bytes.Clone(raw)
+	info := bytes.Index(mod, []byte("Info"))
+	lame := bytes.Index(mod[max(info, 0):], []byte("LAME"))
+	if info < 0 || lame < 0 {
+		t.Fatal("stream has no Info tag with a LAME extension; test assumption is stale")
+	}
+	p := info + lame + lameDelayOffset
+	mod[p] = byte(delay >> 4)
+	mod[p+1] = byte(delay&0xF)<<4 | byte(padding>>8)
+	mod[p+2] = byte(padding)
+	return mod
+}
+
+// setInfoFrameCount clones an Info-tagged stream and writes frames into the
+// tag's 4-byte frame-count field (the first field after the 4-byte magic and
+// 4-byte flags word), leaving every other field in place.
+func setInfoFrameCount(t *testing.T, raw []byte, frames uint32) []byte {
 	t.Helper()
 	mod := bytes.Clone(raw)
 	idx := bytes.Index(mod, []byte("Info"))
 	if idx < 0 {
-		t.Fatal("fixture has no Info tag; test assumption is stale")
+		t.Fatal("stream has no Info tag; test assumption is stale")
 	}
 	framesOff := idx + xingMagicLen + xingFlagsLen
 	if framesOff+xingFieldLen > len(mod) {
 		t.Fatal("Info tag is truncated before its frame-count field; test assumption is stale")
 	}
-	for i := range xingFieldLen {
-		mod[framesOff+i] = 0
-	}
+	binary.BigEndian.PutUint32(mod[framesOff:], frames)
 	return mod
 }
 

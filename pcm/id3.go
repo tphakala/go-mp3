@@ -42,7 +42,7 @@ func skipID3v2(br *bufio.Reader) (int64, error) {
 
 // seekReaderAt reads at absolute offsets of a seekable source by seeking before
 // each read. It moves the source's read position, so it is only for the length
-// probe in estimateCBRDuration, which restores the position afterwards.
+// probe in probeEnd, which restores the position afterwards.
 type seekReaderAt struct{ rs io.ReadSeeker }
 
 func (s seekReaderAt) ReadAt(p []byte, off int64) (int, error) {

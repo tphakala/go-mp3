@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -370,6 +371,42 @@ func TestDecoderXingDurationAndFirstFrame(t *testing.T) {
 	gotSamples := uint64(totalBytes / (channels * bytesPerS16Sample))
 	if gotSamples != wantSamples {
 		t.Errorf("emitted samples/channel = %d, want %d (must equal Info().TotalSamples)", gotSamples, wantSamples)
+	}
+}
+
+// hugeLenSeeker reports a length near the int64 limit while serving the bytes
+// it wraps, as a sparse or virtual source may.
+type hugeLenSeeker struct{ *bytes.Reader }
+
+func (h hugeLenSeeker) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return math.MaxInt64 + offset, nil
+	}
+	return h.Reader.Seek(offset, whence)
+}
+
+// TestDecoderCBRDurationHugeLength pins that a source length whose estimated
+// sample count does not fit in an int64 leaves TotalSamples unknown instead of
+// a wrapped value, and that decoding is unaffected.
+func TestDecoderCBRDurationHugeLength(t *testing.T) {
+	raw := readFixture(t, fixturesDir+"/sine44s_32.mp3")
+	d, err := NewDecoder(hugeLenSeeker{bytes.NewReader(raw)})
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	if got := d.Info().TotalSamples; got != 0 {
+		t.Errorf("Info().TotalSamples = %d, want 0 (the estimate overflows)", got)
+	}
+	out, err := io.ReadAll(d)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	want, _, err := DecodeInterleaved(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("DecodeInterleaved: %v", err)
+	}
+	if !bytes.Equal(out, want) {
+		t.Errorf("decoded %d bytes, want %d equal to the plain decode", len(out), len(want))
 	}
 }
 

@@ -16,9 +16,11 @@ func hdrTestMsStereo(hdr []byte) bool { return hdr[3]&0x20 != 0 }
 // spectra for channel 0 and channel 1 (upstream's s->grbuf[0] and
 // s->grbuf[1], contiguous there so L3_midside_stereo/L3_intensity_stereo
 // reach the right channel via left+576; independent slices here since Go
-// has no such aliasing). istPos is the persisted intensity-position array
-// for channel index 1 (upstream's s->ist_pos[1], 39 bytes, carried across
-// granules/frames by the caller). gr is the two grInfo values for this
+// has no such aliasing). istPos is the intensity-position array for
+// channel index 1 (upstream's s->ist_pos[1], 39 bytes, in the per-frame
+// scratch: it carries across the granules of one frame upstream, and
+// across frames too in the port's persistent scratch; see mp3Scratch). gr
+// is the two grInfo values for this
 // granule, gr[0] for channel 0 and gr[1] for channel 1 (upstream's
 // gr_info pointer for this granule, indexed gr_info[0]/gr_info[1] by
 // L3_intensity_stereo).
@@ -156,7 +158,8 @@ func l3StereoProcessBands(left, right []float32, istPos, sfb []uint8, hdr []byte
 //
 // left/right are the granule's channel-0/channel-1 spectra (grbuf[0]/
 // grbuf[1] upstream, independent slices here); istPos is ist_pos[1]
-// upstream (persisted across granules/frames for channel index 1); gr is
+// upstream (scratch for channel index 1, carried across the granules of a
+// frame; see mp3Scratch for what persists across frames here); gr is
 // the two grInfo values for this granule: gr[0] supplies sfbTab/
 // nLongSfb/nShortSfb (upstream's gr->... where gr is the same gr_info
 // pointer, i.e. gr_info[0]), and gr[1].scalefacCompress supplies the

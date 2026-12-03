@@ -951,10 +951,11 @@ func (d *Decoder) applyLAME(delay, padding int) {
 // nominal frame size of the anchor frame's bitrate with one byte of slack makes
 // the frame count exact for a CBR stream whose padding keeps the average frame
 // size, as LAME's does (any run of n frames stays within one byte of n times
-// the nominal size), and trailing bytes short of a frame do not round up. A
-// free-format stream divides by the anchor frame's own size instead. The
-// leading frames that decode to no samples and the head trim are left out
-// through playStart, as Read leaves them out. Trailing bytes that are not a tag
+// the nominal size), and trailing bytes round the count up by one frame only
+// once they come within two bytes of a whole frame. A free-format stream
+// divides by the anchor frame's own size instead. The leading frames that
+// decode to no samples and the head trim are left out through playStart, as
+// Read leaves them out. Trailing bytes that are not a tag
 // count as audio, and a VBR stream without a frame count is only approximated.
 // SeekToSample never treats the estimate as the stream end.
 //

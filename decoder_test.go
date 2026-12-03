@@ -2,14 +2,14 @@ package mp3_test
 
 import (
 	"bytes"
-	"encoding/binary"
-	"fmt"
+	"errors"
 	"os"
 	"slices"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/dec"
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 // sine48m128Fixture is a 48 kHz mono, 128 kbps CBR fixture: 86 frames of
@@ -23,6 +23,10 @@ const (
 	sine44s128Fixture     = "testdata/fixtures/sine44s_128.mp3"
 	sine44sFree168Fixture = "testdata/fixtures/sine44s_free168.mp3"
 )
+
+// sine44s32Fixture is a tagless MPEG-2 16 kHz stereo 32 kbps stream: 58 frames
+// of 144 bytes, 576 samples per channel each, with no Info frame.
+const sine44s32Fixture = "testdata/fixtures/sine44s_32.mp3"
 
 // decodeAll drives d over the whole file with the public API, mirroring
 // internal/dec's TestFullStreamMatchesOracle loop: advance by
@@ -133,16 +137,21 @@ func TestDecodeFrameEmptyInput(t *testing.T) {
 // fast-path case primes the header cache with a warmup call. The kept-frame
 // cases walk the file up to its last frame, then hand DecodeFrame that frame
 // followed by an ID3v1 tag: the header stays cached across runs, so every
-// measured call keeps the frame although no header follows it.
+// measured call keeps the frame although no header follows it. The cold-start
+// case hands a reset decoder one frame followed by an ID3v1 tag, so every
+// measured call misses in the port and decodes the frame through the
+// cold-start rule.
 func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 	tests := []struct {
 		name      string
 		path      string
 		keptFrame bool
+		cold      bool
 	}{
-		{"fast path", sine44s128Fixture, false},
-		{"kept last frame", sine44s128Fixture, true},
-		{"kept last frame free format", sine44sFree168Fixture, true},
+		{"fast path", sine44s128Fixture, false, false},
+		{"kept last frame", sine44s128Fixture, true, false},
+		{"kept last frame free format", sine44sFree168Fixture, true, false},
+		{"cold start before a tag", sine44s32Fixture, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -162,8 +171,11 @@ func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 						t.Fatalf("priming DecodeFrame at %d: %v", s.pos, err)
 					}
 				}
-				input = append(bytes.Clone(data[last.pos:]), id3v1Trailer()...)
+				input = append(bytes.Clone(data[last.pos:]), tagtest.ID3v1()...)
 				wantFrameBytes = last.info.FrameBytes
+			}
+			if tt.cold {
+				input = append(bytes.Clone(data[:walkFrames(t, data)[1].pos]), tagtest.ID3v1()...)
 			}
 
 			if _, _, err := d.DecodeFrame(input, pcm); err != nil { // warmup
@@ -171,12 +183,18 @@ func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 			}
 
 			avg := testing.AllocsPerRun(50, func() {
+				if tt.cold {
+					d.Reset()
+				}
 				n, info, err := d.DecodeFrame(input, pcm)
 				if err != nil {
 					t.Fatalf("DecodeFrame: %v", err)
 				}
 				if tt.keptFrame && (n == 0 || info.FrameBytes != wantFrameBytes) {
 					t.Fatalf("kept frame: n=%d FrameBytes=%d, want n>0 and FrameBytes=%d", n, info.FrameBytes, wantFrameBytes)
+				}
+				if tt.cold && n == 0 {
+					t.Fatalf("cold start: n=0 %+v, want a decoded frame", info)
 				}
 			})
 			if avg != 0 {
@@ -227,48 +245,6 @@ func decodedFrames(steps []walkStep) [][]float32 {
 	return frames
 }
 
-// id3v1Trailer returns a 128-byte ID3v1 tag: "TAG" and 125 bytes of fields.
-func id3v1Trailer() []byte {
-	tag := make([]byte, 128)
-	copy(tag, "TAG")
-	copy(tag[3:], "Title")
-	return tag
-}
-
-// apeV2Trailer returns an APEv2 tag with a header and a footer holding one
-// text item. Both are 32 bytes: "APETAGEX", version 2000, the tag size (items
-// plus footer), the item count and the flags, all little-endian uint32, then
-// 8 zero bytes. Bit 31 of the flags says a header is present, bit 29 marks the
-// header copy. An item is its value size and flags, the NUL-terminated key and
-// the value.
-func apeV2Trailer() []byte {
-	const value = "Title"
-	item := binary.LittleEndian.AppendUint32(nil, uint32(len(value)))
-	item = binary.LittleEndian.AppendUint32(item, 0)
-	item = append(item, "Title\x00"+value...)
-
-	block := func(flags uint32) []byte {
-		b := []byte("APETAGEX")
-		b = binary.LittleEndian.AppendUint32(b, 2000)
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(item)+32))
-		b = binary.LittleEndian.AppendUint32(b, 1)
-		b = binary.LittleEndian.AppendUint32(b, flags)
-		return append(b, make([]byte, 8)...)
-	}
-	tag := block(1<<31 | 1<<29)
-	tag = append(tag, item...)
-	return append(tag, block(1<<31)...)
-}
-
-// lyrics3v2Trailer returns a Lyrics3v2 block followed by the ID3v1 tag it
-// requires: "LYRICSBEGIN", fields of a 3-letter id, a 5-digit size and the
-// data, the 6-digit size of everything from LYRICSBEGIN on, and "LYRICS200".
-func lyrics3v2Trailer() []byte {
-	body := "LYRICSBEGIN" + "IND00002" + "10" + "LYR00005" + "hello"
-	tag := []byte(body + fmt.Sprintf("%06d", len(body)) + "LYRICS200")
-	return append(tag, id3v1Trailer()...)
-}
-
 // TestDecodeFrameTrailingBytes appends a trailer that is not a frame to a
 // stream and checks that the frame API still returns the last frame, then
 // consumes the trailer in one call with Layer == 0. minimp3 confirms a frame
@@ -283,15 +259,15 @@ func TestDecodeFrameTrailingBytes(t *testing.T) {
 		path    string
 		trailer []byte
 	}{
-		{"id3v1", chirp, id3v1Trailer()},
-		{"apev2", chirp, apeV2Trailer()},
-		{"apev2 and id3v1", chirp, append(apeV2Trailer(), id3v1Trailer()...)},
-		{"lyrics3v2 and id3v1", chirp, lyrics3v2Trailer()},
+		{"id3v1", chirp, tagtest.ID3v1()},
+		{"apev2", chirp, tagtest.APEv2(5, true)},
+		{"apev2 and id3v1", chirp, append(tagtest.APEv2(5, true), tagtest.ID3v1()...)},
+		{"lyrics3v2 and id3v1", chirp, append(tagtest.Lyrics3v2(5), tagtest.ID3v1()...)},
 		{"1 byte", chirp, []byte{0}},
 		{"3 bytes", chirp, make([]byte, 3)},
 		{"4 bytes", chirp, make([]byte, 4)},
 		{"300 zero bytes", chirp, make([]byte, 300)},
-		{"free format id3v1", sine44sFree168Fixture, id3v1Trailer()},
+		{"free format id3v1", sine44sFree168Fixture, tagtest.ID3v1()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -320,6 +296,103 @@ func TestDecodeFrameTrailingBytes(t *testing.T) {
 			if end.n != 0 || end.info.FrameBytes != len(tt.trailer) || end.info.FrameOffset != 0 || end.info.Layer != 0 {
 				t.Fatalf("trailer call: n=%d %+v, want n=0, FrameBytes %d, FrameOffset 0, Layer 0",
 					end.n, end.info, len(tt.trailer))
+			}
+		})
+	}
+}
+
+// TestDecodeFrameShortStreamBeforeTrailer checks the cold-start rule on short
+// streams: with no cached header, minimp3 confirms a frame only by a chain of
+// following headers, so 10 or fewer frames followed by a tag or junk decode to
+// nothing without the rule. The decoding rows must walk exactly like the bare
+// frames (the first call shifted by the prefix) and then consume the trailer
+// in one Layer 0 call. The guard rows pass before and after the rule: each is
+// a shape the rule must not accept, so the walk is a single Layer 0 call.
+func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
+	data, err := os.ReadFile(sine44s32Fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := walkFrames(t, data)
+	if len(steps) != 58 || steps[1].pos != 144 || steps[0].n != 576 {
+		t.Fatalf("precondition: %d calls, frame 1 at %d, frame 0 n=%d; want 58 frames of 144 bytes, 576 samples",
+			len(steps), steps[1].pos, steps[0].n)
+	}
+
+	// Two MPEG-1 Layer II frames: 160 kbps, 44.1 kHz, no padding, no CRC,
+	// 1152*160*125/44100 = 522 bytes each with a zero body.
+	layer2 := func(frames int) []byte {
+		b := make([]byte, 522*frames)
+		for i := range frames {
+			copy(b[522*i:], []byte{0xFF, 0xFD, 0x90, 0x00})
+		}
+		return b
+	}
+	pcm := make([]float32, 1152*2)
+	if _, fi, err := mp3.NewDecoder().DecodeFrame(layer2(12), pcm); !errors.Is(err, mp3.ErrUnsupported) || fi.Layer != 2 {
+		t.Fatalf("precondition: crafted Layer II frames give Layer %d, err %v; want Layer 2, ErrUnsupported", fi.Layer, err)
+	}
+	coveringID3v2 := tagtest.ID3v2(200<<10, false)[:10] // declares a 200 KiB body
+
+	tests := []struct {
+		name    string
+		prefix  []byte
+		n       int
+		trailer []byte
+		decodes bool
+	}{
+		{"one frame before ID3v1", nil, 1, tagtest.ID3v1(), true},
+		{"ten frames before APEv2 and ID3v1", nil, 10, append(tagtest.APEv2(5, true), tagtest.ID3v1()...), true},
+		{"two frames before zero padding", nil, 2, make([]byte, 300), true},
+		{"two frames after junk before ID3v1", tagtest.Filler(500), 2, tagtest.ID3v1(), true},
+		{"ID3v2 then one frame", tagtest.ID3v2(100, false), 1, nil, true},
+		// Guard rows, passing before and after the rule.
+		{"one frame before zero padding", nil, 1, make([]byte, 300), false},
+		{"one frame after junk before ID3v1", tagtest.Filler(500), 1, tagtest.ID3v1(), false},
+		{"three frames after junk before zero padding", tagtest.Filler(500), 3, make([]byte, 300), false},
+		{"ID3v2 header that covers the input", coveringID3v2, 2, tagtest.ID3v1(), false},
+		{"Layer II frames before ID3v1", nil, 0, tagtest.ID3v1(), false}, // n 0: two crafted Layer II frames
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frames := data[:steps[tt.n].pos]
+			if tt.n == 0 {
+				frames = layer2(2)
+			}
+			input := slices.Concat(tt.prefix, frames, tt.trailer)
+			got := walkFrames(t, input)
+
+			if !tt.decodes {
+				if len(got) != 1 || got[0].n != 0 || got[0].info.Layer != 0 || got[0].info.FrameBytes != len(input) {
+					t.Fatalf("walk made %d calls, first n=%d %+v; want one call, n=0, Layer 0, FrameBytes %d",
+						len(got), got[0].n, got[0].info, len(input))
+				}
+				return
+			}
+
+			want := walkFrames(t, frames)
+			want[0].info.FrameOffset += len(tt.prefix)
+			want[0].info.FrameBytes += len(tt.prefix)
+			wantCalls := len(want)
+			if len(tt.trailer) > 0 {
+				wantCalls++
+			}
+			if len(got) != wantCalls {
+				t.Fatalf("walk made %d calls (first n=%d %+v), want %d", len(got), got[0].n, got[0].info, wantCalls)
+			}
+			for i, w := range want {
+				g := got[i]
+				if g.n != w.n || g.info != w.info || !slices.Equal(g.samples, w.samples) {
+					t.Fatalf("call %d: got n=%d %+v, want n=%d %+v (samples equal: %v)",
+						i, g.n, g.info, w.n, w.info, slices.Equal(g.samples, w.samples))
+				}
+			}
+			if len(tt.trailer) > 0 {
+				end := got[len(want)]
+				if end.n != 0 || end.info.Layer != 0 || end.info.FrameBytes != len(tt.trailer) || end.info.FrameOffset != 0 {
+					t.Fatalf("trailer call: n=%d %+v, want n=0, Layer 0, FrameBytes %d, FrameOffset 0",
+						end.n, end.info, len(tt.trailer))
+				}
 			}
 		})
 	}

@@ -17,7 +17,10 @@ pristine pin.
 internal/dec/insync.go is this project's own addition, not derived from
 minimp3 or any other decoder: it lets the public Decoder keep a frame that
 continues the stream when non-frame bytes follow it. The port's functions are
-unchanged by it.
+unchanged by it. internal/dec/coldstart.go is likewise this project's own,
+not derived from minimp3 or any other decoder: it lets the public Decoder
+decode a short run of frames that minimp3 cannot confirm, such as a few
+frames before a tag. It only finds the run and leaves the port unchanged.
 
 internal/tag, which recognizes ID3v1, ID3v2, APEv2 and Lyrics3 tags, is this
 project's own code, written from the public ID3 and Lyrics3 (id3.org) and

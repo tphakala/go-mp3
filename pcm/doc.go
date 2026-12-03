@@ -28,11 +28,11 @@
 // go-aac and go-wav.
 //
 // Trailing metadata or junk after the last frame (an ID3v1, APEv2 or Lyrics3
-// tag, padding) ends the stream after the last frame's audio when more than 10
-// frames precede the trailer since the start or the last resync and none of
-// the other exceptions mp3.Decoder.DecodeFrame lists applies. A trailer larger
-// than the resync budget (about 128 KiB) still ends in mp3.ErrCorruptStream,
-// after that audio.
+// tag, padding) ends the stream after the last frame's audio unless one of the
+// exceptions mp3.Decoder.DecodeFrame lists applies (a short stream its
+// cold-start rule cannot confirm, for example a single frame followed by
+// junk). A trailer larger than the resync budget (about 128 KiB) still ends in
+// mp3.ErrCorruptStream, after that audio.
 //
 // Pass WithF32 to NewDecoder (or to the DecodeInterleaved one-shots) to emit
 // interleaved little-endian float32 (4 bytes per sample) instead.

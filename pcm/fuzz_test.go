@@ -6,7 +6,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 // fuzzFixturePaths returns every fixture under testdata/fixtures, mirroring
@@ -105,6 +108,19 @@ func FuzzStreamDecode(f *testing.F) {
 	f.Add(bytes.Clone(liveStream), int64(math.MaxInt64))
 	f.Add(bytes.Clone(liveStream), int64(math.MinInt64))
 	f.Add(bytes.Clone(liveStream), int64(-1))
+
+	// A short tagged stream: the first 3 frames of liveStream, then an APEv2
+	// tag and an ID3v1 tag, so the fuzzer starts from input the decoder's
+	// cold-start rule accepts.
+	short := 0
+	for range 3 {
+		l, ok := frameLength(liveStream[short:])
+		if !ok {
+			f.Fatalf("no frame header at %d of %s", short, sine44s32)
+		}
+		short += l
+	}
+	f.Add(slices.Concat(liveStream[:short], tagtest.APEv2(64, true), tagtest.ID3v1()), int64(0))
 
 	f.Fuzz(func(t *testing.T, data []byte, seekIdx int64) {
 		for _, f32 := range [...]bool{false, true} {

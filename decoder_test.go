@@ -395,8 +395,8 @@ func TestDecodeFrameFreeFormatSplice(t *testing.T) {
 	}{
 		{"larger 626", data, silentFrames(626, 12)},
 		{"larger 1500", data, silentFrames(1500, 12)},
-		// Three 200-byte frames fit inside the first stream's stale 548-byte
-		// frame, so their headers lie before its end.
+		// The headers of three 200-byte frames, at 0, 200 and 400, lie before
+		// the end of the first stream's stale 548-byte frame.
 		{"smaller 200", data, silentFrames(200, 3)},
 		// In a 2880-byte window at the splice only the second stream's headers
 		// at 0 and 1500 are in view, both inside the stale 1600-byte frame.

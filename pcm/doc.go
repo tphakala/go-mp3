@@ -47,22 +47,21 @@
 // whatever their size: no more of them is searched for frames than the search
 // window that reached them (up to 16 KiB), and no more of them is read than the
 // decoder's read-ahead buffer and the length probe looked at. The trailing tags
-// are found when the decoder is created or Reset, so frames appended later
-// behind a tag larger than that search window may not be decoded. On any
-// source, a tag that begins where the next frame was expected (an ID3v1 or
-// ID3v2 tag, an APEv2 tag with a header, a Lyrics3 tag), and each further such
-// tag that begins where the previous one ends, raises the resync budget by the
-// size it declares (for a Lyrics3 tag whose end is not yet in view, the largest
-// size its format allows, and no further tag is followed); their bytes are
-// still searched for frames, so a stream that continues after a tag decodes as
-// before. Other trailing bytes are searched like mid-stream garbage, and more
-// than the resync budget (about 128 KiB) of them ends in mp3.ErrCorruptStream
-// after the audio: junk between the last frame and a tag counts together with
-// the tag, and so does an APEv2 tag without a header on a source that cannot
-// seek. A stream with a LAME gapless tag and a frame count ends at its last
-// playable sample: what follows is not searched or decoded, and no more of it
-// is read than the decoder's buffer had already read ahead and, on a seekable
-// source, the length probe looked at.
+// are found when the decoder is created or Reset, so frames appended behind
+// them later may not be decoded. On any source, a tag that begins where the
+// next frame was expected (an ID3v1 or ID3v2 tag, an APEv2 tag with a header, a
+// Lyrics3 tag), and each further such tag that begins where the previous one
+// ends, raises the resync budget by the size it declares (for a Lyrics3 tag
+// whose end is not yet in view, the largest size its format allows, and no
+// further tag is followed); their bytes are still searched for frames, so a
+// stream that continues after a tag decodes as before. Other trailing bytes are
+// searched like mid-stream garbage, and more than the resync budget (about 128
+// KiB) of them ends in mp3.ErrCorruptStream after the audio: junk between the
+// last frame and a tag counts together with the tag, and so does an APEv2 tag
+// without a header on a source that cannot seek. A stream with a LAME gapless
+// tag and a frame count ends at its last playable sample: what follows is not
+// searched or decoded, and no more of it is read than the decoder's buffer had
+// already read ahead and, on a seekable source, the length probe looked at.
 //
 // Frames at the start of a stream that decode to no samples, as in a stream cut
 // from a longer one where the first frames rely on the bit reservoir, emit

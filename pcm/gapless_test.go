@@ -220,6 +220,23 @@ func zeroInfoFrameCount(t *testing.T, raw []byte) []byte {
 	return setInfoFrameCount(t, raw, 0)
 }
 
+// setLAMEWindow clones a LAME-tagged stream and rewrites the encoder delay and
+// padding of its LAME extension (two 12-bit fields).
+func setLAMEWindow(t *testing.T, raw []byte, delay, padding int) []byte {
+	t.Helper()
+	mod := bytes.Clone(raw)
+	info := bytes.Index(mod, []byte("Info"))
+	lame := bytes.Index(mod[max(info, 0):], []byte("LAME"))
+	if info < 0 || lame < 0 {
+		t.Fatal("stream has no Info tag with a LAME extension; test assumption is stale")
+	}
+	p := info + lame + lameDelayOffset
+	mod[p] = byte(delay >> 4)
+	mod[p+1] = byte(delay&0xF)<<4 | byte(padding>>8)
+	mod[p+2] = byte(padding)
+	return mod
+}
+
 // setInfoFrameCount clones an Info-tagged stream and writes frames into the
 // tag's 4-byte frame-count field (the first field after the 4-byte magic and
 // 4-byte flags word), leaving every other field in place.

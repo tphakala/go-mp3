@@ -330,6 +330,46 @@ func TestSeekUnknownPositionUnsupported(t *testing.T) {
 	}
 }
 
+// restoreFailSeeker fails every io.SeekStart after the first once armed, so the
+// first seek of a header walk succeeds and putting the source back fails.
+type restoreFailSeeker struct {
+	rs     io.ReadSeeker
+	armed  bool
+	starts int
+}
+
+func (r *restoreFailSeeker) Read(p []byte) (int, error) { return r.rs.Read(p) }
+
+func (r *restoreFailSeeker) Seek(offset int64, whence int) (int64, error) {
+	if r.armed && whence == io.SeekStart {
+		r.starts++
+		if r.starts > 1 {
+			return 0, errInjectedSeek
+		}
+	}
+	return r.rs.Seek(offset, whence)
+}
+
+// TestSeekUnsupportedRestoreFailureLatches pins that when SeekToSample returns
+// ErrSeekUnsupported (a free-format stream) but cannot put the source back
+// where its walk found it, it reports and latches that failure instead of
+// letting Read continue from the moved source.
+func TestSeekUnsupportedRestoreFailureLatches(t *testing.T) {
+	src := &restoreFailSeeker{rs: bytes.NewReader(readFixture(t, sine44sFree))}
+	d, err := NewDecoder(src)
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	src.armed = true
+	if _, err := d.SeekToSample(5000); err == nil || errors.Is(err, ErrSeekUnsupported) {
+		t.Fatalf("SeekToSample = %v, want the restore failure", err)
+	}
+	var scratch [64]byte
+	if _, err := d.Read(scratch[:]); !errors.Is(err, errInjectedSeek) {
+		t.Fatalf("Read after the failed restore = %v, want the latched restore failure", err)
+	}
+}
+
 // TestSeekToSampleClamp asserts that seeking to or past the known playable
 // length lands at the stream end (returning the total) and that the next read
 // reports a clean io.EOF.

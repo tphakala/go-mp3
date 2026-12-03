@@ -487,14 +487,6 @@ func (d *Decoder) decodeNextFrame() error {
 	if d.done {
 		return io.EOF
 	}
-	if d.producedSamples >= d.gaplessEnd {
-		// A LAME tag and a frame count armed the tail trim and the last playable
-		// sample is out: every later sample would be dropped by the tail trim
-		// anyway, so the trailer is neither searched nor read any further.
-		// finish still reports a source failure the read-ahead has already
-		// met: the early end does not hide an error the source returned.
-		return d.finish()
-	}
 	// The search state resets the moment a real frame is found (see resyncRun).
 	run := resyncRun{window: d.decodeWindow(), nextTag: -1}
 	// While no frame has yielded samples (only in Reset's first call, which
@@ -506,6 +498,16 @@ func (d *Decoder) decodeNextFrame() error {
 	var anchorRate int
 	afterTag := false
 	for {
+		if d.producedSamples >= d.gaplessEnd {
+			// A LAME tag and a frame count armed the tail trim and the last
+			// playable sample is out (checked before every frame, so leading or
+			// head-trimmed frames that reach it stop here too): every later
+			// sample would be dropped by the tail trim anyway, so the trailer is
+			// neither searched nor read any further. finish still reports a
+			// source failure the read-ahead has already met: the early end does
+			// not hide an error the source returned.
+			return d.finish()
+		}
 		d.fillTo(run.window)
 		if len(d.frameBuf) == 0 {
 			return d.finish() // reader exhausted, nothing buffered
@@ -513,12 +515,8 @@ func (d *Decoder) decodeNextFrame() error {
 
 		in := d.frameBuf
 		if afterTag {
-			// A frame that fills its input is accepted without the confirming
-			// headers a short stream lacks, as after a reseek (decodeRawFrame).
 			afterTag = false
-			if l, ok := frameLength(in); ok && l <= len(in) {
-				in = in[:l]
-			}
+			in = soleFrame(in)
 		}
 		n, fi, err := d.dec.DecodeFrame(in, d.sampleBuf)
 		if err != nil {
@@ -597,18 +595,12 @@ func (d *Decoder) decodeNextFrame() error {
 		if frameEnd <= d.gaplessStart {
 			continue // entirely within the head trim: emit nothing, keep decoding
 		}
-		if frameStart >= d.gaplessEnd {
-			// Entirely past the tail-trim boundary. No later frame can survive
-			// either, so end the stream cleanly.
-			d.done = true
-			return io.EOF
-		}
 		lo, hi := max(frameStart, d.gaplessStart), min(frameEnd, d.gaplessEnd)
 		if lo >= hi {
 			// Degenerate window (e.g. a malformed tag with delay >= end): no
-			// playable audio remains from here on.
-			d.done = true
-			return io.EOF
+			// playable audio remains from here on. finish reports a source
+			// failure the read-ahead has met.
+			return d.finish()
 		}
 		skip := int(lo-frameStart) * fi.Channels
 		count := int(hi-lo) * fi.Channels
@@ -797,6 +789,18 @@ func trailerAllowance(b []byte) (allowance int, size int64) {
 		return tag.MaxLyrics3Size, 0
 	}
 	return int(min(size, maxTrailerAllowance)), size
+}
+
+// soleFrame returns b cut to the frame at its start when the header sizes that
+// frame and it lies complete in b, else b. mp3.DecodeFrame accepts a frame
+// that fills its input without the confirming headers that follow it, which a
+// short stream lacks; the frames handed this way are known to start at b[0]
+// (one after a tag frame, or one the seek header walk located).
+func soleFrame(b []byte) []byte {
+	if l, ok := frameLength(b); ok && l <= len(b) {
+		return b[:l]
+	}
+	return b
 }
 
 // truncatedFrame reports whether buf begins with a valid MPEG frame header whose

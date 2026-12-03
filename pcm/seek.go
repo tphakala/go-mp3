@@ -114,7 +114,11 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 				// restored; latch rather than resume from an indeterminate offset.
 				return d.seekFailed(posErr)
 			}
-			_, _ = d.seeker.Seek(srcPos, io.SeekStart)
+			if _, rerr := d.seeker.Seek(srcPos, io.SeekStart); rerr != nil {
+				// The walk moved the source and it could not be put back, so
+				// Read would continue from the wrong bytes: latch instead.
+				return d.seekFailed(rerr)
+			}
 			return 0, err
 		}
 		return d.seekFailed(err)
@@ -253,37 +257,42 @@ func (d *Decoder) reseek(pos int64) error {
 // decodeRawFrame decodes exactly one frame from the buffered bytes, advancing
 // past it, and returns its per-channel sample count n and frame info without any
 // gapless trim or output packing. SeekToSample uses it to prime decoder state
-// and to fetch the landing frame. It returns io.EOF at a clean end of the
-// buffered stream.
+// and to fetch the landing frame. Every frame it decodes is one the header walk
+// located at the start of the buffer, so the decoder is handed exactly that
+// frame when its header sizes it and it lies complete (see soleFrame).
 //
-// With first set (the first decode after reseek) and a frame header at the
-// start of the buffer whose frame lies within it, the decoder is handed
-// exactly that frame. reseek positioned the reset decoder at a frame the
-// header walk located, so the frame fills its input and minimp3 accepts it
-// without the confirming frames a short stream before a trailer lacks.
-func (d *Decoder) decodeRawFrame(first bool) (int, mp3.FrameInfo, error) {
+// It decodes before looking at a latched read error, so a frame already
+// buffered decodes even when the source failed after it. When no frame decodes,
+// nothing is consumed and it reports why: the source's error, a frame cut short
+// at the end (mp3.ErrCorruptStream), io.EOF at a clean end, or
+// mp3.ErrCorruptStream when the bytes the walk located are not a frame.
+func (d *Decoder) decodeRawFrame() (int, mp3.FrameInfo, error) {
 	d.fill()
-	if d.readErr != nil && !errors.Is(d.readErr, io.EOF) {
-		// A real source failure during priming must not be reported as a clean
-		// end: SeekToSample latches whatever this returns, and io.EOF would be
-		// mistaken for a benign stream end.
-		return 0, mp3.FrameInfo{}, d.readErr
-	}
+	srcErr := d.readErr != nil && !errors.Is(d.readErr, io.EOF)
 	if len(d.frameBuf) == 0 {
+		if srcErr {
+			// A real source failure must not be reported as a clean end:
+			// SeekToSample latches whatever this returns, and io.EOF would be
+			// mistaken for a benign stream end.
+			return 0, mp3.FrameInfo{}, d.readErr
+		}
 		return 0, mp3.FrameInfo{}, io.EOF
 	}
-	in := d.frameBuf
-	if first {
-		if l, ok := frameLength(in); ok && l <= len(in) {
-			in = in[:l]
-		}
-	}
-	n, fi, err := d.dec.DecodeFrame(in, d.sampleBuf)
+	n, fi, err := d.dec.DecodeFrame(soleFrame(d.frameBuf), d.sampleBuf)
 	if err != nil {
 		return 0, fi, err
 	}
-	if fi.FrameBytes == 0 {
-		return 0, fi, io.EOF
+	if fi.FrameBytes == 0 || (n == 0 && fi.Layer == 0) {
+		switch {
+		case srcErr:
+			return 0, fi, d.readErr
+		case d.readErr != nil && truncatedFrame(d.frameBuf):
+			return 0, fi, wrapTruncation()
+		case d.readErr != nil:
+			return 0, fi, io.EOF
+		default:
+			return 0, fi, fmt.Errorf("%w: seek could not decode the frame the header walk located", mp3.ErrCorruptStream)
+		}
 	}
 	d.consume(fi.FrameBytes)
 	return n, fi, nil
@@ -295,9 +304,8 @@ func (d *Decoder) decodeRawFrame(first bool) (int, mp3.FrameInfo, error) {
 // its samples from intra onward, intersected with the gapless tail bound. It
 // sets producedSamples to the landing frame's raw end so ordinary decoding
 // continues in the correct timeline and the tail trim still fires. It returns
-// the playable sample landed on (== the seek's sampleIndex). Its first decode,
-// of the first prime frame or of the landing frame when there is no lead-in,
-// gets exactly the frame reseek positioned at (see decodeRawFrame).
+// the playable sample landed on (== the seek's sampleIndex). Each decode gets
+// exactly the frame the walk located (see decodeRawFrame).
 func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64, error) {
 	// Decode and discard the frames from primeFrame up to targetFrame, counting
 	// frames rather than samples. reseek landed on an exact frame boundary, so
@@ -305,14 +313,14 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 	// decode with an empty bit reservoir and yield no samples (n == 0), and
 	// counting samples would skip over them and over-consume past the target.
 	for i := primeFrame; i < targetFrame; i++ {
-		if _, _, err := d.decodeRawFrame(i == primeFrame); err != nil {
+		if _, _, err := d.decodeRawFrame(); err != nil {
 			return 0, err
 		}
 	}
 
 	// The landing frame. With seekPrimeFrames of lead-in the bit reservoir and
 	// MDCT overlap have converged, so it decodes to a full frame of samples.
-	n, fi, err := d.decodeRawFrame(primeFrame == targetFrame)
+	n, fi, err := d.decodeRawFrame()
 	if err != nil {
 		return 0, err
 	}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -367,6 +368,75 @@ func (e errAtEOFReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// failingEndSeeker is a seekable source that reports err where it would report
+// io.EOF. withLast makes it return err together with its last bytes instead of
+// after them, and noLen makes it refuse SeekEnd, so its length is unknown.
+type failingEndSeeker struct {
+	r               *bytes.Reader
+	err             error
+	withLast, noLen bool
+}
+
+func (f *failingEndSeeker) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if errors.Is(err, io.EOF) || (err == nil && f.withLast && f.r.Len() == 0) {
+		err = f.err
+	}
+	return n, err
+}
+
+func (f *failingEndSeeker) Seek(offset int64, whence int) (int64, error) {
+	if f.noLen && whence == io.SeekEnd {
+		return 0, errors.New("pcm_test: seek end unsupported")
+	}
+	return f.r.Seek(offset, whence)
+}
+
+// TestSeekNearEndReportsReadError seeks close to the end of a source that fails
+// after its last byte: the seek must land, every sample decodable from the
+// bytes read must come out, and only then the source's error. Without a length
+// a seek past the end cannot tell the failure from the end, so it reports the
+// source's error, never mp3.ErrCorruptStream.
+func TestSeekNearEndReportsReadError(t *testing.T) {
+	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
+	whole := decodeAllBytes(t, bytes.NewReader(plain))
+	const spf, frameBytes = 1152, 2 * bytesPerS16Sample // stereo S16
+	emitted := int64(len(whole) / frameBytes)
+	errSource := errors.New("source failed")
+
+	for _, withLast := range []bool{false, true} {
+		for _, s := range []int64{emitted - 1, emitted - spf, emitted - 3*spf, emitted - 5*spf} {
+			t.Run(fmt.Sprintf("with last bytes %v/sample %d", withLast, s), func(t *testing.T) {
+				d, err := NewDecoder(&failingEndSeeker{r: bytes.NewReader(plain), err: errSource, withLast: withLast})
+				if err != nil {
+					t.Fatalf("NewDecoder: %v", err)
+				}
+				landed, err := d.SeekToSample(s)
+				if err != nil || landed != s {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", s, landed, err, s)
+				}
+				got, err := readAllFromDecoder(d)
+				if !errors.Is(err, errSource) {
+					t.Errorf("decode after the seek ended with %v, want the source's error", err)
+				}
+				if !bytes.Equal(got, whole[s*frameBytes:]) {
+					t.Errorf("decoded %d bytes before the error, want the %d bytes Read has from %d", len(got), len(whole)-int(s)*frameBytes, s)
+				}
+			})
+		}
+	}
+
+	t.Run("no length, past the end", func(t *testing.T) {
+		d, err := NewDecoder(&failingEndSeeker{r: bytes.NewReader(plain), err: errSource, noLen: true})
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		if _, err := d.SeekToSample(emitted + 1000); !errors.Is(err, errSource) || errors.Is(err, mp3.ErrCorruptStream) {
+			t.Fatalf("SeekToSample past the end = %v, want the source's error", err)
+		}
+	})
+}
+
 // TestStreamingGaplessEndReportsReadError pins what the gapless early end does
 // with a source failure. The stream's LAME tag and frame count say where the
 // audio ends, and junk follows it; the source then fails instead of reporting
@@ -397,6 +467,29 @@ func TestStreamingGaplessEndReportsReadError(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("decoded %d bytes before the error, want all %d playable bytes", len(got), len(want))
+	}
+
+	// A degenerate LAME window ends the stream before any sample, inside the
+	// construction decode: a failing source reports its own error there, a
+	// clean one mp3.ErrCorruptStream. The first window ends at the frame count,
+	// before the head trim; the second ends inside the first audio frame.
+	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
+	short := tagged[:len(tagged)-len(plain)+frameStarts(plain)[7]] // tag frame and 7 audio frames
+	for _, c := range []struct {
+		name           string
+		frames         uint32
+		delay, padding int
+	}{
+		{"window ends at the frame count", 2, 4000, 0},
+		{"window ends inside the first frame", 1, 300, 1029},
+	} {
+		degenerate := setLAMEWindow(t, setInfoFrameCount(t, short, c.frames), c.delay, c.padding)
+		if _, err := NewDecoder(errAtEOFReader{bytes.NewReader(degenerate), errSource}); !errors.Is(err, errSource) || errors.Is(err, mp3.ErrCorruptStream) {
+			t.Errorf("%s: NewDecoder on a failing source = %v, want the source's error", c.name, err)
+		}
+		if _, err := NewDecoder(bytes.NewReader(degenerate)); !errors.Is(err, mp3.ErrCorruptStream) {
+			t.Errorf("%s: NewDecoder on a clean source = %v, want mp3.ErrCorruptStream", c.name, err)
+		}
 	}
 }
 

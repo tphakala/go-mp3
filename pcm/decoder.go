@@ -436,8 +436,9 @@ func (d *Decoder) finish() error {
 // packs its samples into the output buffer, and points pending at them.
 // Valid-but-skippable frames (resync, non-audio, trailing junk) are consumed
 // and skipped. It returns io.EOF at a clean end, including once the gapless
-// tail trim has passed its last playable sample (nothing after it is read),
-// and latches d.err on a decode error (e.g. an unsupported layer).
+// tail trim has passed its last playable sample (nothing after it is decoded
+// and no further bytes are read), and latches d.err on a decode error (e.g. an
+// unsupported layer).
 //
 // The very first Layer III frame it sees (per Reset call) is checked for a
 // Xing/Info tag before being consumed. A tag frame is metadata, not audio:
@@ -450,7 +451,7 @@ func (d *Decoder) decodeNextFrame() error {
 	if d.producedSamples >= d.gaplessEnd {
 		// A LAME tag and a frame count armed the tail trim and the last playable
 		// sample is out: every later sample would be dropped by the tail trim
-		// anyway, so the trailer is not read.
+		// anyway, so the trailer is neither searched nor read any further.
 		return d.finish()
 	}
 	// window is the byte span handed to DecodeFrame: resyncWindowBytes until the

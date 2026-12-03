@@ -43,8 +43,9 @@
 // before. Other trailing bytes (junk, padding, an APEv2 tag without a header)
 // are searched like mid-stream garbage, and more than the resync budget (about
 // 128 KiB) of them ends in mp3.ErrCorruptStream after the audio. A stream with
-// a LAME gapless tag and a frame count ends at its last playable sample without
-// reading what follows.
+// a LAME gapless tag and a frame count ends at its last playable sample: what
+// follows is not searched or decoded, and no more of it is read than the
+// decoder's buffer had already read ahead.
 //
 // Pass WithF32 to NewDecoder (or to the DecodeInterleaved one-shots) to emit
 // interleaved little-endian float32 (4 bytes per sample) instead.

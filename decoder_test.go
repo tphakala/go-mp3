@@ -364,7 +364,7 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 		{"one frame before zero padding", nil, 1, make([]byte, 300), false},
 		{"ID3v2 and junk then one frame", slices.Concat(tagtest.ID3v2(100, false), tagtest.Filler(500)), 1, nil, false},
 		{"one frame before two stray bytes", nil, 1, []byte{0xFF, 0xFB}, false},
-		{"nine leading tags then one frame", slices.Repeat(tagtest.ID3v2(0, false), 9), 1, nil, false},
+		{"nine leading tags then two frames before ID3v1", slices.Repeat(tagtest.ID3v2(0, false), 9), 2, tagtest.ID3v1(), false},
 		{"one frame after junk before ID3v1", tagtest.Filler(500), 1, tagtest.ID3v1(), false},
 		{"three frames after junk before zero padding", tagtest.Filler(500), 3, make([]byte, 300), false},
 		{"ID3v2 header that covers the input", coveringID3v2, 2, tagtest.ID3v1(), false},

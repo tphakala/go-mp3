@@ -83,9 +83,9 @@ func NewDecoder() *Decoder {
 // after it. The first frame of a stream, or the first after a resync, still
 // needs confirming frames after it or must end exactly at the end of data,
 // so a stream of only a few frames followed by a trailer may decode
-// nothing. A free-format frame, whose header does not carry its size, is
-// kept only when no header of the same format starts anywhere after its own
-// header in data. If a trailer happens to begin with four bytes that form
+// nothing. In a free-format stream, whose header does not carry the frame
+// size, this rule keeps the frame only when no header of the same format
+// starts anywhere after its own header in data. If a trailer happens to begin with four bytes that form
 // a valid header of the stream's own format and is at least one frame
 // long, those bytes are decoded as one more frame (up to 1152 samples per
 // channel of noise); ID3v1, APEv2 with a header, Lyrics3, ID3v2 and zero

@@ -366,10 +366,11 @@ func TestDecodeFrameKeepsFrameBeforeJunk(t *testing.T) {
 
 // TestDecodeFrameFreeFormatSplice appends a second free-format stream with
 // the same header bytes but another frame size. The frame size latched from
-// the first stream is stale there, so the in-sync rule must not size the
-// second stream's first frame with it: the public decoder has to agree with
-// the minimp3 port on the whole buffer, and in a pcm-sized window at the
-// splice it must not report the first stream's frame size.
+// the first stream is stale there, larger or smaller than the second stream's,
+// so the in-sync rule must not size the second stream's first frame with it:
+// the public decoder has to agree with the minimp3 port on the whole buffer,
+// and in a pcm-sized window at the splice it must not report the first
+// stream's frame size.
 func TestDecodeFrameFreeFormatSplice(t *testing.T) {
 	data, err := os.ReadFile(sine44sFree168Fixture)
 	if err != nil {
@@ -377,15 +378,35 @@ func TestDecodeFrameFreeFormatSplice(t *testing.T) {
 	}
 	steps := walkFrames(t, data)
 	lastPos := steps[len(steps)-1].pos
-	staleSize := steps[len(steps)-1].info.FrameBytes
 	hdr := bytes.Clone(data[lastPos : lastPos+4])
 	hdr[2] &^= 0x02 // clear the padding bit
 
-	for _, size := range []int{626, 1500} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			// Header then zeros: zero side info decodes as silence.
-			frame := append(bytes.Clone(hdr), make([]byte, size-4)...)
-			b := slices.Concat(data, bytes.Repeat(frame, 12))
+	// silentFrames returns count free-format frames of size bytes: the header,
+	// then zeros, which decode as silence (zero side info).
+	silentFrames := func(size, count int) []byte {
+		frame := append(bytes.Clone(hdr), make([]byte, size-4)...)
+		return bytes.Repeat(frame, count)
+	}
+
+	tests := []struct {
+		name   string
+		first  []byte // the first stream, at least 11 frames so it confirms
+		second []byte // the spliced stream
+	}{
+		{"larger 626", data, silentFrames(626, 12)},
+		{"larger 1500", data, silentFrames(1500, 12)},
+		// Three 200-byte frames fit inside the first stream's stale 548-byte
+		// frame, so their headers lie before its end.
+		{"smaller 200", data, silentFrames(200, 3)},
+		// In a 2880-byte window at the splice only the second stream's headers
+		// at 0 and 1500 are in view, both inside the stale 1600-byte frame.
+		{"smaller 1500 after 1600", silentFrames(1600, 12), silentFrames(1500, 3)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first := walkFrames(t, tt.first)
+			staleSize := first[len(first)-1].info.FrameBytes
+			b := slices.Concat(tt.first, tt.second)
 
 			// (a) The whole-buffer walk equals the port's walk.
 			pub := mp3.NewDecoder()
@@ -410,18 +431,18 @@ func TestDecodeFrameFreeFormatSplice(t *testing.T) {
 				pos += fi.FrameBytes
 			}
 
-			// (b) At the splice, a 2880-byte window (pcm's steady read size)
-			// must not be sized with the first stream's frame size.
+			// (b) At the splice, a window of at most 2880 bytes (pcm's steady
+			// read size) must not be sized with the first stream's frame size.
 			d := mp3.NewDecoder()
-			for pos := 0; pos < len(data); {
+			splice := len(tt.first)
+			for pos := 0; pos < splice; {
 				_, fi, err := d.DecodeFrame(b[pos:], pubPCM)
 				if err != nil {
 					t.Fatalf("DecodeFrame at %d: %v", pos, err)
 				}
 				pos += fi.FrameBytes
 			}
-			splice := len(data)
-			_, fi, err := d.DecodeFrame(b[splice:splice+2880], pubPCM)
+			_, fi, err := d.DecodeFrame(b[splice:min(splice+2880, len(b))], pubPCM)
 			if err != nil {
 				t.Fatalf("DecodeFrame at the splice: %v", err)
 			}

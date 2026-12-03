@@ -12,8 +12,9 @@ package dec
 //     it are not a matching header (it is neither exactly len(mp3) long nor
 //     followed by a header of its stream);
 //   - for a free-format header, which does not carry the frame size, no header
-//     of the same format starts anywhere after the frame in mp3, since the
-//     latched size may belong to an earlier stream with another frame size.
+//     of the same format starts anywhere after the frame's own header in mp3,
+//     since the latched size may belong to an earlier stream with another
+//     frame size.
 //
 // minimp3 confirms a frame by the header that follows it, so the last frame
 // before an ID3v1 or APEv2 tag, padding or junk is dropped, together with the
@@ -39,9 +40,14 @@ func (d *Decoder) InSyncFrameSize(mp3 []byte) int {
 	}
 	if hdrIsFreeFormat(mp3) {
 		// A free-format header does not carry the frame size, and the latched
-		// size can be stale (a following stream with another frame size). Keep
-		// the frame only when nothing after it looks like a frame of this stream.
-		for j := size; j+hdrSize <= n; j++ {
+		// size can be stale in either direction (a following stream with a
+		// larger or smaller frame size), so the next header may sit before or
+		// after the stale frame end. Keep the frame only when no header of this
+		// format starts anywhere after its own header; otherwise the port's
+		// resync decides, as it does without this rule. A lookalike header
+		// inside the frame's own payload makes the rule defer too, and the
+		// frame is then dropped as minimp3 drops it.
+		for j := hdrSize; j+hdrSize <= n; j++ {
 			if mp3[j] == 0xff && hdrCompare(mp3, mp3[j:]) { // sync byte first: a cheap prefilter
 				return 0
 			}

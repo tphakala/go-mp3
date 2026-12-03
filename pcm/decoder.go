@@ -957,7 +957,8 @@ func (d *Decoder) applyLAME(delay, padding int) {
 // decode to no samples and the head trim are left out through playStart, as
 // Read leaves them out. Trailing bytes that are not a tag
 // count as audio, and a VBR stream without a frame count is only approximated.
-// SeekToSample never treats the estimate as the stream end.
+// A length whose sample count would not fit in an int64 leaves TotalSamples at
+// 0 (unknown). SeekToSample never treats the estimate as the stream end.
 //
 // The probe moves the source and then restores its exact prior read position,
 // so it does not disturb decoding: bufio and frameBuf already hold everything
@@ -1009,8 +1010,8 @@ func (d *Decoder) probeEnd() {
 	} else {
 		frames = audioBytes / int64(d.firstFrameBytes)
 	}
-	if frames <= 0 {
-		return
+	if frames <= 0 || frames > math.MaxInt64/spf {
+		return // nothing to count, or a length whose sample count overflows
 	}
 	//nolint:gosec // G115: frames and spf are positive.
 	d.info.TotalSamples = uint64(frames*spf) - min(uint64(frames*spf), d.playStart())

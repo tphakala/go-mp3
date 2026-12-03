@@ -39,9 +39,9 @@ const maxLeadingTags = 8
 // header.go). Decoding reads only the frame's own bytes, so the samples equal
 // those of the same frame in any buffer.
 //
-// Its caller applies it at most once per loss of sync (see
-// mp3.Decoder.DecodeFrame), so a caller looping over one large buffer is not
-// handed run after run, each found by a new scan of the rest.
+// Its caller applies it at most once per loss of sync (mp3.Decoder.DecodeFrame
+// says when it applies again), so a caller looping over one large buffer is
+// not handed run after run, each found by a new scan of the rest.
 //
 // It reads no decoder state. It is exported only because package mp3's public
 // Decoder, the one caller, is in another package.

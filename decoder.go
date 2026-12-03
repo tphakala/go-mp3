@@ -108,11 +108,12 @@ func NewDecoder() *Decoder {
 // data. A single frame followed by junk or padding, a single frame after
 // junk, frames after junk that end in junk, and free-format or Layer I/II
 // short streams may still decode nothing. The cold-start rule supplies at
-// most one run until minimp3 again finds a frame on its own after losing
-// sync, or until Reset: after a run it supplied, a later short run is not
-// decoded until then, whether it is a second short stream or the tail of the
-// first one after a corrupt gap. This keeps a loop over one large buffer
-// linear in its length.
+// most one run until minimp3 again finds a frame by its own search, with no
+// frame before it or after skipping bytes, or until Reset: after a run it
+// supplied, a later short run is not decoded until then, whether it is a
+// second short stream, whatever lies between, or the tail of the first one
+// after a corrupt gap. This keeps a loop over one large buffer linear in its
+// length.
 //
 // The return values combine as follows:
 //

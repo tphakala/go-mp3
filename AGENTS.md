@@ -7,13 +7,13 @@ Orientation for coding agents and automated reviewers working on this repository
 `github.com/tphakala/go-mp3` is a pure-Go MP3 codec: an MPEG-1/2/2.5 Layer III decoder and an MPEG-1 Layer III CBR encoder, without cgo. It is MIT licensed and a sibling to go-flac, go-opus, go-aac and go-wav. It aims to:
 
 1. **Build anywhere Go builds.** No cgo, no system codec library. SIMD kernels are optional and gated by a build tag.
-2. **Produce identical bytes on every architecture.** Decoder output is bit-exact against the pinned minimp3 oracle on amd64 and arm64; encoder output is bit-exact against committed goldens on both, with and without SIMD.
-3. **Stay clean-room.** The decoder derives only from minimp3 (CC0-1.0), the encoder only from ISO/IEC 11172-3 and published papers, so the whole module can be MIT.
+2. **Produce identical bytes on every architecture.** The decoder port's output is bit-exact against the pinned minimp3 oracle on amd64 and arm64, and the public decoder additionally keeps in-sync frames the oracle drops (see Decoder details); encoder output is bit-exact against committed goldens on both, with and without SIMD.
+3. **Stay clean-room.** The decoder port derives only from minimp3 (CC0-1.0), and the in-sync rule on top of it is the project's own; the encoder only from ISO/IEC 11172-3 and published papers, so the whole module can be MIT.
 
 | Component | Package | Status |
 |---|---|---|
-| Frame decoder | `mp3` (`NewDecoder`, `DecodeFrame` returning `(n, FrameInfo, error)`, `Reset`; sentinels `ErrCorruptStream`, `ErrUnsupported`) | complete: MPEG-1/2/2.5 Layer III to float PCM, bit-exact on amd64 and arm64 across the fixtures and the ISO conformance corpus, fuzzed, resync-tested, zero-alloc in steady state |
-| Streaming container | `pcm` (`NewDecoder`, `Read`, `WriteTo`, `SeekToSample`, `Reset`, `Info`, `WithF32`; `DecodeInterleaved`, `DecodeInterleavedLimit`) | complete: ID3v2 skip and ID3v1 trailer, S16 by default or float32 via `WithF32`, Xing/Info/VBRI/LAME tag parsing, gapless trim, bounded resync, clean-end and truncation detection, bit-exact `SeekToSample` |
+| Frame decoder | `mp3` (`NewDecoder`, `DecodeFrame` returning `(n, FrameInfo, error)`, `Reset`; sentinels `ErrCorruptStream`, `ErrUnsupported`) | complete: MPEG-1/2/2.5 Layer III to float PCM, the port bit-exact against the oracle on amd64 and arm64 across the fixtures and the ISO conformance corpus, plus the in-sync rule that keeps the last frame before a trailer, fuzzed, resync-tested, zero-alloc in steady state |
+| Streaming container | `pcm` (`NewDecoder`, `Read`, `WriteTo`, `SeekToSample`, `Reset`, `Info`, `WithF32`; `DecodeInterleaved`, `DecodeInterleavedLimit`) | complete: ID3v2 skip, trailing tags and junk decoded through (ID3v1 excluded from the CBR duration estimate), S16 by default or float32 via `WithF32`, Xing/Info/VBRI/LAME tag parsing, gapless trim, bounded resync, clean-end and truncation detection, bit-exact `SeekToSample` |
 | Frame encoder | `mp3` (`NewEncoder`, `EncodeFrame`, `Reset`, `Drained`, `Delay`, `TotalDelay`, `Stats`, `EncoderConfig`) | complete: CBR MPEG-1 Layer III at 32/44.1/48 kHz, mono or L/R stereo, the 14 legal CBR bitrates; quality tuning is the open work |
 | Streaming encoder | `pcm` (`NewEncoder`, `EncodeInterleaved`, `EncodeInterleavedContext`, `Config`) | complete: writes a Xing/Info + LAME gapless tag by default, cancellable one-shot |
 | Quality harness | `tools/quality`, metrics in `internal/quality` | complete: black-box comparison against LAME (`lame` binary or ffmpeg's libmp3lame, `-reference auto\|lame\|ffmpeg`), plus a lame-free regression gate in CI |
@@ -23,6 +23,7 @@ Non-goals: Layer I and II decoding, VBR encoding.
 ### Decoder details
 
 - Gapless trim applies encoder delay plus the standard 529-sample decoder delay at the head and the padding less that delay at the tail, clamped at zero: the window ffmpeg and mpg123 apply. `Info` reports the raw tag fields, not the applied window.
+- In-sync rule (`internal/dec/insync.go`, outside the port, applied only by `mp3.Decoder.DecodeFrame`): a frame that matches the cached header and lies complete in the input is handed to the port as exactly its own bytes, so the fast path decodes it with the carried state even when non-frame bytes (a tag, padding, junk) follow it. minimp3 drops such a frame, so the public decoder differs from the oracle there, and on corrupt or spliced input; the oracle differentials exercise the port alone. A free-format frame is kept only when no header of the same format starts after it in the input, since the latched frame size may be stale. Cold start is not covered: the first frame of a stream or after a resync still needs the port's chain of confirming headers, so a stream of 10 or fewer frames followed by a trailer may decode nothing.
 - Bounded resync surfaces `ErrCorruptStream`. A short final frame at true end of stream is reported as corruption, not silently accepted: at that point lost data and a legitimately short frame cannot be told apart.
 
 ### Encoder details
@@ -77,7 +78,8 @@ internal/bits/         Bit reader and writer
 internal/dec/          minimp3 port: header, sideinfo, scalefactors, huffman, stereo, reorder,
                        imdct, synth; dumps_test.go and conformance_test.go are the oracle and
                        ISO differentials; encx_*_test.go check encoder transforms against the
-                       decoder's inverse
+                       decoder's inverse; insync.go is the project's own in-sync rule, outside
+                       the port, used only by the public Decoder
 internal/enc/          Clean-room encoder: filterbank, mdct, psymodel (model 2), blockswitch,
                        stereo, quantize, loop (rate control), huffman, reservoir, frame;
                        detmath.go plus the *tables.go hex-float tables; SIMD kernels in

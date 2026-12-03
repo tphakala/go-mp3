@@ -27,6 +27,9 @@
 // interleaved little-endian signed 16-bit PCM (2 bytes per sample), matching
 // go-aac and go-wav.
 //
+// Trailing metadata or junk after the last frame (an ID3v1, APEv2 or Lyrics3
+// tag, padding) ends the stream after the last frame's audio.
+//
 // Pass WithF32 to NewDecoder (or to the DecodeInterleaved one-shots) to emit
 // interleaved little-endian float32 (4 bytes per sample) instead.
 //

@@ -3,8 +3,10 @@
 Pure-Go MP3 (MPEG-1/2/2.5 Layer III) decoder and MPEG-1 Layer III encoder,
 implemented without cgo. MIT licensed.
 
-The decoder is usable today and is validated bit-exactly against a pinned
-minimp3 C oracle across amd64 and arm64. The encoder is an independent
+The decoder is usable today. Its port is validated bit-exactly against a
+pinned minimp3 C oracle across amd64 and arm64; the public `Decoder` also
+returns the last frame before trailing tags or junk, which minimp3's frame
+loop drops. The encoder is an independent
 implementation derived from ISO/IEC 11172-3 and published literature, never
 from LAME, Shine, or other GPL/LGPL encoders; see PROVENANCE.md for licensing
 provenance. It is a fixed-bitrate CBR encoder with a psychoacoustic model, a
@@ -38,6 +40,10 @@ for pos < len(data) {
 	pos += info.FrameBytes
 }
 ```
+
+A trailer after the last frame (an ID3v1 or APEv2 tag, padding, junk) is
+consumed in one call that returns `n == 0` and `info.Layer == 0`, after the
+last frame's samples.
 
 `ErrUnsupported` marks a recognized Layer I or II frame, which this decoder
 does not produce samples for; the caller can still advance past it using
@@ -220,7 +226,8 @@ ffmpeg or this package's encoder (excluding the tag frame from the output and
 trimming the encoder delay plus the standard 529-sample decoder delay at the
 head, and the padding less that same 529 at the tail, the same window ffmpeg
 and mpg123 apply, so the output lines up sample for sample with the encoder's
-input), and recovers from mid-stream garbage.
+input), recovers from mid-stream garbage, and ends cleanly after a trailing
+tag or junk.
 
 ```go
 import mp3pcm "github.com/tphakala/go-mp3/pcm"

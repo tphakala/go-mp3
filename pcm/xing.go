@@ -66,7 +66,8 @@ func samplesPerFrame(sampleRate int) int {
 // reports whether it is a Xing/Info tag frame. sampleRate and channels come
 // from that same frame's already-decoded header (mp3.FrameInfo), which
 // parseXing uses only to size the side-information block; it does not
-// re-parse the header bits itself.
+// re-parse the header bits itself. The tag sits at 4 + side-info size in a
+// CRC-protected frame as well (see the offset below).
 //
 // It bounds-checks every read against len(frame) and returns (nil, false)
 // rather than panicking whenever frame is too short for a field its own
@@ -76,11 +77,12 @@ func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
 	if len(frame) < headerLen {
 		return nil, false
 	}
-	crcBytes := 0
-	if frame[1]&0x01 == 0 { // protection bit clear: frame is CRC-protected, 2 extra bytes
-		crcBytes = 2
-	}
-	off := headerLen + crcBytes + sideInfoSize(sampleRate, channels)
+	// The tag follows the side information with no CRC term, whatever the
+	// protection bit says: LAME writes it there in a CRC-protected frame too
+	// (the CRC word then occupies the first 2 bytes of the zeroed side
+	// information), and ffmpeg and mpg123 read it there and do not recognize a
+	// tag placed after the CRC word.
+	off := headerLen + sideInfoSize(sampleRate, channels)
 
 	if off+xingMagicLen > len(frame) {
 		return nil, false

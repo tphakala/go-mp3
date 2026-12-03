@@ -146,25 +146,26 @@ func TestParseXingSynthetic(t *testing.T) {
 		checkXingHeader(t, xh, wantXing{isInfo: false, frames: 999, bytes: 88888, quality: -1})
 	})
 
-	t.Run("CRC-protected frame shifts offset by 2", func(t *testing.T) {
-		// MPEG1 stereo, CRC-protected: side info 32, +2 CRC bytes.
-		// offset = 4 + 2 + 32 = 38.
-		frame := buildTagFrame(38, true, "Xing", 0x01, 10, 0, nil, 0)
+	// LAME 3.101 with -p (CRC protection) writes the tag at 4 + side-info size
+	// whatever the protection bit says: the CRC word then occupies bytes 4-5 of
+	// the zeroed side information. ffmpeg and mpg123, run as black boxes, find
+	// the tag there and ignore one placed after the CRC word.
+	t.Run("CRC-protected frame: tag at the unprotected offset is found", func(t *testing.T) {
+		// MPEG1 stereo: side info 32, offset = 4 + 32 = 36.
+		frame := buildTagFrame(36, true, "Xing", 0x01, 10, 0, nil, 0)
 		xh, ok := parseXing(frame, 44100, 2)
 		if !ok {
-			t.Fatal("parseXing returned ok=false, want true (CRC offset not applied?)")
+			t.Fatal("parseXing returned ok=false for a CRC-protected frame with the tag at 4 + side info, want true")
 		}
 		checkXingHeader(t, xh, wantXing{isInfo: false, frames: 10, quality: -1})
 	})
 
-	t.Run("CRC bit set but magic at the no-CRC offset is not found", func(t *testing.T) {
-		// Header declares CRC-protected (offset should be 38), but the
-		// magic is placed at the no-CRC offset (36) instead. This proves
-		// the CRC bit actually drives the offset: an implementation that
-		// hardcoded the no-CRC offset would wrongly find it here.
-		frame := buildTagFrame(36, true, "Xing", 0x01, 10, 0, nil, 0)
+	t.Run("CRC-protected frame: tag after the CRC word is not found", func(t *testing.T) {
+		// The magic sits 2 bytes later (4 + 2 + 32 = 38), where no encoder
+		// puts it and where the reference decoders do not look.
+		frame := buildTagFrame(38, true, "Xing", 0x01, 10, 0, nil, 0)
 		if _, ok := parseXing(frame, 44100, 2); ok {
-			t.Fatal("parseXing returned ok=true when magic sits at the wrong (no-CRC) offset for a CRC-protected header, want false")
+			t.Fatal("parseXing returned ok=true for a tag placed after the CRC word, want false")
 		}
 	})
 

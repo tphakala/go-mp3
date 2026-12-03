@@ -131,8 +131,10 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // reads only each frame's four header bytes and derives the frame length from
 // the MPEG header fields, seeking over the body, so it is far cheaper than
 // decoding. When the stream ends before frame target, reached is false and
-// avail is the number of frames present. The walk is exact for CBR and VBR
-// alike, which is what lets the landing be sample-accurate.
+// avail is the number of frames present. A frame counts as present only when
+// its header sizes, the target frame included (frame 0 excepted, which the
+// construction decode confirmed). The walk is exact for CBR and VBR alike,
+// which is what lets the landing be sample-accurate.
 //
 // Offsets established along the way are cached in frameOff, so a later seek
 // resumes from the highest frame already walked instead of re-walking from
@@ -176,10 +178,16 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			}
 			return 0, i, false, rerr
 		}
-		if i == target {
+		length, lok := frameLength(hdr[:])
+		// Frame target is present only when its header sizes, so a trailer at the
+		// target (an ID3v1 "TAG" right where the frame count ends) lands at the
+		// end below instead of being decoded as the landing frame. Frame 0 is the
+		// exception: the construction decode already confirmed a frame at
+		// audioStart, and a free-format first frame cannot be sized but can still
+		// be landed on.
+		if i == target && (lok || i == 0) {
 			return primeOff, target, true, nil // frame target present
 		}
-		length, lok := frameLength(hdr[:])
 		if !lok {
 			if i == 0 {
 				// The very first audio frame cannot be sized from its header (a
@@ -190,8 +198,9 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			}
 			// i > 0: at least one real frame was already walked, so this is a
 			// non-frame header past the last audio frame (an ID3v1 "TAG" trailer or
-			// trailing junk). Treat it like EOF and land at the stream end, mirroring
-			// the streaming path's tolerance of trailing junk as a clean end.
+			// trailing junk), also when it sits at the target frame itself. Treat it
+			// like EOF and land at the stream end, mirroring the streaming path's
+			// tolerance of trailing junk as a clean end.
 			return primeOff, i, false, nil
 		}
 		pos += int64(length)

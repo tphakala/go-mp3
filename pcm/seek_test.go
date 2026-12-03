@@ -8,9 +8,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 const (
@@ -427,23 +429,34 @@ func TestSeekFreeFormatUnsupported(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("decode after failed seek differs from clean decode: got %d bytes, want %d", len(got), len(want))
 	}
+	// Seeking to sample 0 needs no header walk: frame 0 is where the
+	// construction decode found it, so it lands even on a free-format stream and
+	// replays the whole stream.
+	if landed, serr := d.SeekToSample(0); serr != nil || landed != 0 {
+		t.Fatalf("SeekToSample(0) on a free-format stream = (%d, %v), want (0, nil)", landed, serr)
+	}
+	again, err := readAllFromDecoder(d)
+	if err != nil {
+		t.Fatalf("Read after SeekToSample(0): %v", err)
+	}
+	if !bytes.Equal(again, want) {
+		t.Fatalf("decode after SeekToSample(0) differs from clean decode: got %d bytes, want %d", len(again), len(want))
+	}
 }
 
-// TestSeekTrailerLandsAtEnd exercises the i>0 branch of the header walk: after
-// walking at least one real frame it meets a non-frame header (an ID3v1 "TAG"
-// trailer past the last audio frame). That is treated like EOF, so the seek
-// lands at the stream end rather than latching an undecodable-header error. The
-// stream length is made unknown (the source refuses SeekEnd, so no clamp) and
-// the target is large, driving the walk off the end of the audio into the
-// trailer.
+// TestSeekTrailerLandsAtEnd exercises the header walk meeting a non-frame header
+// (an ID3v1 "TAG" trailer past the last audio frame) after at least one real
+// frame. That is treated like EOF, so the seek lands at the stream end rather
+// than latching an undecodable-header error, whether the trailer sits at the
+// target frame itself (a seek to exactly the end, cold and warm) or before it (a
+// seek past the end). The stream length is made unknown (the source refuses
+// SeekEnd, so no clamp), so the walk itself must find the end.
 func TestSeekTrailerLandsAtEnd(t *testing.T) {
 	raw := readFixture(t, sine44s32) // tagless CBR, 58 frames, no gapless trim
 	full, ch, _ := readAllFloat32(t, bytes.NewReader(raw))
 	trueEnd := int64(len(full) / ch)
 
-	stream := make([]byte, 0, len(raw)+id3v1Size)
-	stream = append(stream, raw...)
-	stream = append(stream, id3v1Tag()...)
+	stream := slices.Concat(raw, tagtest.ID3v1())
 
 	// S16 ground truth for the seeks below (this decoder emits the default S16),
 	// taken from the clean stream. The header walk counts all 58 frames (a header
@@ -462,6 +475,16 @@ func TestSeekTrailerLandsAtEnd(t *testing.T) {
 	if d.info.TotalSamples != 0 {
 		t.Fatalf("precondition: TotalSamples = %d, want 0 (unknown length, no clamp)", d.info.TotalSamples)
 	}
+	var scratch [16]byte
+	// A target of exactly the end on the cold cache: the target frame index is the
+	// frame count, so the walk's target frame is the "TAG" trailer itself, which
+	// must not be reported present.
+	if landed, eerr := d.SeekToSample(trueEnd); eerr != nil || landed != trueEnd {
+		t.Fatalf("cold SeekToSample(%d) to exactly the end = (%d, %v), want (%d, nil)", trueEnd, landed, eerr, trueEnd)
+	}
+	if n, rerr := d.Read(scratch[:]); n != 0 || !errors.Is(rerr, io.EOF) {
+		t.Fatalf("Read after the seek to exactly the end = (%d, %v), want (0, io.EOF)", n, rerr)
+	}
 	// A target well past the audio so the walk steps off the last frame and meets
 	// the "TAG" trailer, which is not a frame header.
 	landed, err := d.SeekToSample(trueEnd * 4)
@@ -471,9 +494,17 @@ func TestSeekTrailerLandsAtEnd(t *testing.T) {
 	if landed != trueEnd {
 		t.Fatalf("landed = %d, want %d (the stream end)", landed, trueEnd)
 	}
-	var scratch [16]byte
 	if n, rerr := d.Read(scratch[:]); n != 0 || !errors.Is(rerr, io.EOF) {
 		t.Fatalf("post-seek Read = (%d, %v), want (0, io.EOF)", n, rerr)
+	}
+	// A target one past the end on the warm cache, whose frame index is still the
+	// frame count: the walk resumes from the cached offsets and must again refuse
+	// the trailer at the target frame.
+	if again, aerr := d.SeekToSample(trueEnd + 1); aerr != nil || again != trueEnd {
+		t.Fatalf("warm SeekToSample(%d) = (%d, %v), want (%d, nil)", trueEnd+1, again, aerr, trueEnd)
+	}
+	if n, rerr := d.Read(scratch[:]); n != 0 || !errors.Is(rerr, io.EOF) {
+		t.Fatalf("Read after the warm seek one past the end = (%d, %v), want (0, io.EOF)", n, rerr)
 	}
 
 	// Warm walks over the same trailer. The first seek stopped on the "TAG"

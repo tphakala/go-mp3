@@ -3,12 +3,15 @@ package pcm
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"slices"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/tag"
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 // plainCBRFrames returns a fixture's audio frames with its leading Xing/Info
@@ -33,15 +36,6 @@ func plainCBRFrames(t *testing.T, path string) []byte {
 		t.Fatalf("fixture %s has only one frame", path)
 	}
 	return body[flen:]
-}
-
-// id3v1Tag returns a minimal 128-byte ID3v1 trailer: the "TAG" magic followed
-// by zero-filled fields. It carries no frame sync word, so a decoder must treat
-// it as a clean end, not audio and not a truncated frame.
-func id3v1Tag() []byte {
-	tag := make([]byte, id3v1Size)
-	copy(tag, "TAG")
-	return tag
 }
 
 // countingReader counts the bytes actually read through it. It is deliberately
@@ -73,6 +67,30 @@ func readAllFromDecoder(d *Decoder) ([]byte, error) {
 				return out, nil
 			}
 			return out, err
+		}
+	}
+}
+
+// TestTrailerAllowance pins the budget a tag right after the audio adds: its
+// declared size, the largest Lyrics3 size while the tag's end marker is not yet
+// buffered, and never more than maxTrailerAllowance, which keeps
+// resyncBudgetBytes plus the allowance inside a 32-bit int.
+func TestTrailerAllowance(t *testing.T) {
+	hugeAPE := tagtest.APEv2(0, true)[:32] // header block only
+	binary.LittleEndian.PutUint32(hugeAPE[12:], 0xFFFFFFFF)
+	tests := []struct {
+		name string
+		b    []byte
+		want int
+	}{
+		{"frame header", []byte{0xFF, 0xFB, 0x90, 0x00}, 0},
+		{"id3v1", tagtest.ID3v1(), tag.ID3v1Size},
+		{"lyrics3v2 without its end marker", tagtest.Lyrics3v2(100)[:64], tag.MaxLyrics3Size},
+		{"apev2 header declaring 4 GiB", hugeAPE, maxTrailerAllowance},
+	}
+	for _, tt := range tests {
+		if got := trailerAllowance(tt.b); got != tt.want {
+			t.Errorf("%s: trailerAllowance = %d, want %d", tt.name, got, tt.want)
 		}
 	}
 }
@@ -118,29 +136,47 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 
 // TestStreamingResyncBudget appends a garbage run far larger than the resync
 // budget after valid audio. The decoder must give up with ErrCorruptStream
-// after a bounded scan, never reading the whole garbage run or hanging.
+// after a bounded scan, never reading the whole garbage run or hanging. A tag
+// right after the audio raises the budget by its declared size, so an ID3v1
+// lead adds its 128 bytes to the bound; the bound's read-ahead slack means the
+// row catches an allowance that is unbounded or far above the declared size.
+// A tag before the first audio frame raises nothing: a leading APEv2 header
+// that declares 1 GiB still fails within the plain budget.
 func TestStreamingResyncBudget(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	garbage := make([]byte, 8*resyncBudgetBytes) // zero bytes: no frame sync anywhere
-	stream := make([]byte, 0, len(plain)+len(garbage))
-	stream = append(stream, plain...)
-	stream = append(stream, garbage...)
+	hugeAPE := tagtest.APEv2(0, true)[:32]       // header block only
+	binary.LittleEndian.PutUint32(hugeAPE[12:], 1<<30)
+	tests := []struct {
+		name  string
+		audio []byte // frames before the lead
+		lead  []byte // bytes between the audio and the garbage
+		extra int64  // the budget the lead may add
+	}{
+		{"zeros", plain, nil, 0},
+		{"zeros after an ID3v1 tag", plain, tagtest.ID3v1(), tag.ID3v1Size},
+		{"zeros after a leading APEv2 header declaring 1 GiB", nil, hugeAPE, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stream := slices.Concat(tt.audio, tt.lead, garbage)
+			cr := &countingReader{r: bytes.NewReader(stream)}
+			d, err := NewDecoder(cr)
+			if err == nil {
+				_, err = readAllFromDecoder(d)
+			}
+			if !errors.Is(err, mp3.ErrCorruptStream) {
+				t.Fatalf("decode error = %v, want mp3.ErrCorruptStream", err)
+			}
 
-	cr := &countingReader{r: bytes.NewReader(stream)}
-	d, err := NewDecoder(cr)
-	if err != nil {
-		t.Fatalf("NewDecoder: %v", err)
-	}
-	if _, err := readAllFromDecoder(d); !errors.Is(err, mp3.ErrCorruptStream) {
-		t.Fatalf("read error = %v, want mp3.ErrCorruptStream", err)
-	}
-
-	limit := int64(len(plain)) + resyncBudgetBytes + resyncWindowBytes + 2*readerBufSize
-	if cr.n > limit {
-		t.Errorf("read %d bytes before giving up, want <= %d (unbounded scan)", cr.n, limit)
-	}
-	if cr.n >= int64(len(stream)) {
-		t.Errorf("read the entire %d-byte garbage run; the scan is not bounded", len(stream))
+			limit := int64(len(tt.audio)) + resyncBudgetBytes + tt.extra + resyncWindowBytes + 2*readerBufSize
+			if cr.n > limit {
+				t.Errorf("read %d bytes before giving up, want <= %d (unbounded scan)", cr.n, limit)
+			}
+			if cr.n >= int64(len(stream)) {
+				t.Errorf("read the entire %d-byte garbage run; the scan is not bounded", len(stream))
+			}
+		})
 	}
 }
 
@@ -231,7 +267,10 @@ var readerKinds = []struct {
 // valid stream. The trailer is trailing non-frame bytes, not a truncated frame:
 // the decode must end cleanly, emit exactly the tagless stream's audio (the
 // last frame included, and the gapless tail trimmed from it as usual) and
-// report the same TotalSamples, seekable or not.
+// report the same TotalSamples, seekable or not. That holds for a tag larger
+// than the resync budget (its declared size raises the budget, and the
+// duration estimate leaves it out) and for any trailer after a stream whose
+// LAME gapless tag says where the audio ends.
 func TestStreamingTrailerMatchesTagless(t *testing.T) {
 	tagged := readFixture(t, fixturesDir+"/sine44s_128.mp3") // Xing + LAME gapless tag
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
@@ -240,9 +279,12 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 		src     []byte
 		trailer []byte
 	}{
-		{"gapless id3v1", tagged, id3v1Tag()},
+		{"gapless id3v1", tagged, tagtest.ID3v1()},
 		{"gapless 1 junk byte", tagged, []byte{0x55}},
-		{"plain cbr id3v1", plain, id3v1Tag()},
+		{"plain cbr id3v1", plain, tagtest.ID3v1()},
+		{"plain cbr apev2 over the resync budget", plain, tagtest.APEv2(200<<10, true)},
+		{"plain cbr lyrics3v2 over the resync budget", plain, slices.Concat(tagtest.Lyrics3v2(150<<10), tagtest.ID3v1())},
+		{"gapless zero padding over the resync budget", tagged, make([]byte, 200<<10)},
 	}
 	for _, tt := range tests {
 		for _, rd := range readerKinds {
@@ -271,12 +313,61 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 	}
 }
 
-// TestStreamingJunkAfterFrameMatchesFrameAPI inserts more junk than pcm's
-// steady read window at a frame boundary in the middle of a stream. pcm reads
-// the stream in windows while a whole-buffer frame API caller sees it at once;
-// for a stream whose headers carry the frame size, a frame's fate must not
-// depend on that split, so both must decode the same samples, seekable or not.
-func TestStreamingJunkAfterFrameMatchesFrameAPI(t *testing.T) {
+// errAtEOFReader reads its source and reports err where the source would report
+// io.EOF, standing in for a source that fails right after its last byte.
+type errAtEOFReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e errAtEOFReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = e.err
+	}
+	return n, err
+}
+
+// TestStreamingGaplessEndReportsReadError pins what the gapless early end does
+// with a source failure. The stream's LAME tag and frame count say where the
+// audio ends, and junk follows it; the source then fails instead of reporting
+// io.EOF, and the decoder's read-ahead meets that failure while the last frames
+// decode. Every playable sample must still come out, and the failure must then
+// be reported: the early end stops the decoder from searching and reading the
+// trailer, but it does not hide an error the source has already returned.
+func TestStreamingGaplessEndReportsReadError(t *testing.T) {
+	tagged := readFixture(t, fixturesDir+"/sine44s_128.mp3") // Xing + LAME gapless tag
+	clean, err := NewDecoder(bytes.NewReader(tagged))
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	want, err := readAllFromDecoder(clean)
+	if err != nil {
+		t.Fatalf("clean decode: %v", err)
+	}
+
+	errSource := errors.New("source failed")
+	src := slices.Concat(tagged, tagtest.Filler(1000))
+	d, err := NewDecoder(errAtEOFReader{bytes.NewReader(src), errSource})
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	got, err := readAllFromDecoder(d)
+	if !errors.Is(err, errSource) {
+		t.Errorf("decode ended with %v, want the source's error", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("decoded %d bytes before the error, want all %d playable bytes", len(got), len(want))
+	}
+}
+
+// TestStreamingBytesAfterFrameMatchesFrameAPI inserts non-frame bytes at a frame
+// boundary in the middle of a stream: more junk than pcm's steady read window,
+// and a tag larger than the resync budget. pcm reads the stream in windows
+// while a whole-buffer frame API caller sees it at once; for a stream whose
+// headers carry the frame size, a frame's fate must not depend on that split,
+// so both must decode the same samples, seekable or not.
+func TestStreamingBytesAfterFrameMatchesFrameAPI(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	at := 0
 	for at < len(plain)/2 { // the frame boundary at or after the middle
@@ -286,62 +377,68 @@ func TestStreamingJunkAfterFrameMatchesFrameAPI(t *testing.T) {
 		}
 		at += flen
 	}
-	stream := slices.Concat(plain[:at], junkBytes(3000), plain[at:])
-	want := decodeAllFloat32ViaFrameAPI(t, stream, 0, 0)
+	tests := []struct {
+		name   string
+		insert []byte
+	}{
+		{"3000 junk bytes", tagtest.Filler(3000)},
+		{"ID3v2 tag over the resync budget", tagtest.ID3v2(200<<10, false)},
+	}
+	for _, tt := range tests {
+		stream := slices.Concat(plain[:at], tt.insert, plain[at:])
+		want := decodeAllFloat32ViaFrameAPI(t, stream, 0, 0)
 
-	for _, rd := range readerKinds {
-		t.Run(rd.name, func(t *testing.T) {
-			d, err := NewDecoder(rd.wrap(stream), WithF32())
-			if err != nil {
-				t.Fatalf("NewDecoder: %v", err)
-			}
-			got, err := readAllFromDecoder(d)
-			if err != nil {
-				t.Fatalf("decode must end cleanly, got %v", err)
-			}
-			assertF32Equal(t, float32BytesFromLE(t, got), want, "pcm vs whole-buffer frame API")
-		})
+		for _, rd := range readerKinds {
+			t.Run(tt.name+"/"+rd.name, func(t *testing.T) {
+				d, err := NewDecoder(rd.wrap(stream), WithF32())
+				if err != nil {
+					t.Fatalf("NewDecoder: %v", err)
+				}
+				got, err := readAllFromDecoder(d)
+				if err != nil {
+					t.Fatalf("decode must end cleanly, got %v", err)
+				}
+				assertF32Equal(t, float32BytesFromLE(t, got), want, "pcm vs whole-buffer frame API")
+			})
+		}
 	}
 }
 
-// TestStreamingID3v1TrailerDuration checks that a trailing 128-byte ID3v1 tag is
-// excluded from the CBR byte span, so it does not inflate the estimated frame
+// TestStreamingTagTrailerDuration checks that the tags trailing the audio are
+// excluded from the CBR byte span, so they do not inflate the estimated frame
 // count. The audio is trimmed to the largest remainder modulo the frame size,
-// so a wrongly-counted trailer would roll the frame count up by exactly one.
-func TestStreamingID3v1TrailerDuration(t *testing.T) {
+// so any trailer byte counted as audio rolls the frame count up by one.
+func TestStreamingTagTrailerDuration(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	flen, ok := frameLength(plain)
 	if !ok {
 		t.Fatalf("frame header not decodable")
 	}
-	// Land base's length one byte short of a frame boundary so that adding a
-	// mis-counted 128-byte trailer crosses into the next frame.
+	// Land base's length one byte short of a frame boundary so that a
+	// mis-counted trailer byte crosses into the next frame.
 	base := plain[:len(plain)-len(plain)%flen-1]
 
-	stream := make([]byte, 0, len(base)+id3v1Size)
-	stream = append(stream, base...)
-	stream = append(stream, id3v1Tag()...)
-
-	d, err := NewDecoder(bytes.NewReader(stream))
-	if err != nil {
-		t.Fatalf("NewDecoder: %v", err)
+	tests := []struct {
+		name    string
+		trailer []byte
+	}{
+		{"id3v1", tagtest.ID3v1()},
+		{"lyrics3v2, apev2 and id3v1", slices.Concat(tagtest.Lyrics3v2(5), tagtest.APEv2(64, true), tagtest.ID3v1())},
 	}
-	spf := uint64(samplesPerFrame(d.Info().SampleRate))
-	wantFrames := uint64(len(base) / flen)
-	if got := d.Info().TotalSamples; got != wantFrames*spf {
-		t.Errorf("TotalSamples with ID3v1 trailer = %d, want %d (%d frames * %d); trailer not excluded",
-			got, wantFrames*spf, wantFrames, spf)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := NewDecoder(bytes.NewReader(slices.Concat(base, tt.trailer)))
+			if err != nil {
+				t.Fatalf("NewDecoder: %v", err)
+			}
+			spf := uint64(samplesPerFrame(d.Info().SampleRate))
+			wantFrames := uint64(len(base) / flen)
+			if got := d.Info().TotalSamples; got != wantFrames*spf {
+				t.Errorf("TotalSamples with the trailer = %d, want %d (%d frames * %d); trailer not excluded",
+					got, wantFrames*spf, wantFrames, spf)
+			}
+		})
 	}
-}
-
-// junkBytes returns n deterministic filler bytes that hold no valid frame
-// header: 0xFF appears only before 0x06, which is not a header's second byte.
-func junkBytes(n int) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(i*7 + 1)
-	}
-	return b
 }
 
 // buriedHeaderBlob returns a size-byte non-frame trailer whose first bytes carry
@@ -352,7 +449,7 @@ func junkBytes(n int) []byte {
 // deep offset. The header lands at size-frameHeaderSize-2, so a scan that trusts
 // any offset sees "417 bytes promised, 6 present" and wrongly cries truncation.
 func buriedHeaderBlob(size int) []byte {
-	blob := junkBytes(size)
+	blob := tagtest.Filler(size)
 	copy(blob[size-frameHeaderSize-2:], []byte{0xFF, 0xFB, 0x90, 0x00})
 	return blob
 }
@@ -383,7 +480,7 @@ func TestTruncatedFrameOffsetZeroOnly(t *testing.T) {
 		},
 		{
 			name: "full ID3v1 trailer hiding a header near its end",
-			buf:  append(bytes.Clone(id3v1Tag()[:id3v1Size-6]), 0xFF, 0xFB, 0x90, 0x00, 0x11, 0x22),
+			buf:  append(tagtest.ID3v1()[:tag.ID3v1Size-6], 0xFF, 0xFB, 0x90, 0x00, 0x11, 0x22),
 			want: false,
 		},
 		{
@@ -393,7 +490,7 @@ func TestTruncatedFrameOffsetZeroOnly(t *testing.T) {
 		},
 		{
 			name: "plain ID3v1 trailer, no sync anywhere",
-			buf:  id3v1Tag(),
+			buf:  tagtest.ID3v1(),
 			want: false,
 		},
 		{

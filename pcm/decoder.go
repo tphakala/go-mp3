@@ -10,6 +10,7 @@ import (
 	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/tag"
 )
 
 var (
@@ -77,15 +78,22 @@ const (
 	// scanned without limit, so a pure-garbage or badly-damaged source fails
 	// fast instead of streaming megabytes of junk.
 	resyncBudgetBytes = 128 * 1024
+	// maxTrailerAllowance caps the budget a tag's declared size can add (see
+	// trailerAllowance). An APEv2 size field can claim 4 GiB; 1 GiB keeps
+	// resyncBudgetBytes plus the allowance far from int overflow on 32-bit
+	// builds.
+	maxTrailerAllowance = 1 << 30
 )
 
 // Info describes the decoded stream. SampleRate and Channels are populated at
 // construction from the first audio frame; the remaining fields are filled by
 // later tasks (Xing/VBRI/LAME parsing) and stay at their zero values here.
 type Info struct {
-	SampleRate   int    // samples per second
-	Channels     int    // number of channels (1 or 2)
-	TotalSamples uint64 // per channel; 0 when unknown (no length tag)
+	SampleRate int // samples per second
+	Channels   int // number of channels (1 or 2)
+	// TotalSamples is per channel: from a Xing or VBRI frame count, else
+	// estimated from the byte length on a seekable source, 0 when unknown.
+	TotalSamples uint64
 	// EncoderDelay and EncoderPadding are the RAW LAME tag fields, 0 when
 	// absent. They are not the window the decoder applies: the tag's delay
 	// covers the encoder side only, so the head trim is EncoderDelay plus the
@@ -427,8 +435,10 @@ func (d *Decoder) finish() error {
 // decodeNextFrame advances the stream to the next frame that yields audio,
 // packs its samples into the output buffer, and points pending at them.
 // Valid-but-skippable frames (resync, non-audio, trailing junk) are consumed
-// and skipped. It returns io.EOF at a clean end and latches d.err on a decode
-// error (e.g. an unsupported layer).
+// and skipped. It returns io.EOF at a clean end, including once the gapless
+// tail trim has passed its last playable sample (nothing after it is decoded
+// and no further bytes are read), and latches d.err on a decode error (e.g. an
+// unsupported layer).
 //
 // The very first Layer III frame it sees (per Reset call) is checked for a
 // Xing/Info tag before being consumed. A tag frame is metadata, not audio:
@@ -438,12 +448,22 @@ func (d *Decoder) decodeNextFrame() error {
 	if d.done {
 		return io.EOF
 	}
+	if d.producedSamples >= d.gaplessEnd {
+		// A LAME tag and a frame count armed the tail trim and the last playable
+		// sample is out: every later sample would be dropped by the tail trim
+		// anyway, so the trailer is neither searched nor read any further.
+		// finish still reports a source failure the read-ahead has already
+		// met: the early end does not hide an error the source returned.
+		return d.finish()
+	}
 	// window is the byte span handed to DecodeFrame: resyncWindowBytes until the
 	// first audio frame is decoded (see decodeWindow) and while skipping garbage,
 	// then the small maxFrameBytes for the steady decode. garbageSkipped is the
 	// running total of bytes discarded during a resync run, bounded by
-	// resyncBudgetBytes. Both reset the moment a real frame is found.
-	window, garbageSkipped := d.decodeWindow(), 0
+	// resyncBudgetBytes plus allowance, the size of a tag that begins where the
+	// next frame was expected (see trailerAllowance). All three reset the moment
+	// a real frame is found.
+	window, garbageSkipped, allowance := d.decodeWindow(), 0, 0
 	for {
 		d.fillTo(window)
 		if len(d.frameBuf) == 0 {
@@ -461,8 +481,19 @@ func (d *Decoder) decodeNextFrame() error {
 		if fi.FrameBytes == 0 || (n == 0 && fi.Layer == 0) {
 			// No confirmable frame in the buffered window: mid-stream garbage, a
 			// truncated final frame, or a clean end of trailing non-frame bytes.
+			//
+			// While nothing was discarded yet (garbageSkipped == 0), frameBuf[0]
+			// is the position right after a decoded frame, where a frame or a tag
+			// is expected; after a discard frameBuf[0] is arbitrary and a tag
+			// signature there would be coincidence. firstFrameSeen keeps the
+			// allowance to bytes after the audio has started. It is recomputed on
+			// every miss before the first discard, so a Lyrics3 end marker that
+			// arrives with the wider window is picked up.
+			if garbageSkipped == 0 && d.firstFrameSeen {
+				allowance = trailerAllowance(d.frameBuf)
+			}
 			var proceed bool
-			if window, garbageSkipped, proceed, err = d.handleNoFrame(window, garbageSkipped); err != nil {
+			if window, garbageSkipped, proceed, err = d.handleNoFrame(window, garbageSkipped, resyncBudgetBytes+allowance); err != nil {
 				return err
 			}
 			if proceed {
@@ -473,7 +504,7 @@ func (d *Decoder) decodeNextFrame() error {
 
 		// A confirmable frame (audio, or a resync frame that yields no samples):
 		// any garbage run is over, so return to the steady, small window.
-		window, garbageSkipped = d.decodeWindow(), 0
+		window, garbageSkipped, allowance = d.decodeWindow(), 0, 0
 
 		if !d.xingChecked && fi.Layer == 3 {
 			d.xingChecked = true
@@ -582,12 +613,13 @@ func (d *Decoder) decodeNextFrame() error {
 // the junk and confirm the next frame in one pass), and once a full window is
 // still all garbage the confirmed-garbage head is discarded while a frame-sized
 // tail is retained, so a frame bridging the discard boundary is not lost. It
-// gives up with mp3.ErrCorruptStream only after skipping more than
-// resyncBudgetBytes, so a pure-garbage source fails fast rather than scanning
-// without limit. At true EOF a leftover whose frame header overruns the
-// remaining bytes is a truncated frame (mp3.ErrCorruptStream); any other
-// leftover (an ID3v1 tag, trailing padding) is a clean end, left for finish.
-func (d *Decoder) handleNoFrame(window, skipped int) (newWindow, newSkipped int, proceed bool, err error) {
+// gives up with mp3.ErrCorruptStream only after skipping more than budget
+// (resyncBudgetBytes, plus the size of a tag the garbage run begins with), so a
+// pure-garbage source fails fast rather than scanning without limit. At true
+// EOF a leftover whose frame header overruns the remaining bytes is a
+// truncated frame (mp3.ErrCorruptStream); any other leftover (an ID3v1 tag,
+// trailing padding) is a clean end, left for finish.
+func (d *Decoder) handleNoFrame(window, skipped, budget int) (newWindow, newSkipped int, proceed bool, err error) {
 	if d.readErr == nil {
 		window = resyncWindowBytes
 		if len(d.frameBuf) < resyncWindowBytes {
@@ -595,7 +627,7 @@ func (d *Decoder) handleNoFrame(window, skipped int) (newWindow, newSkipped int,
 		}
 		discard := len(d.frameBuf) - resyncRetainBytes
 		skipped += discard
-		if skipped > resyncBudgetBytes {
+		if skipped > budget {
 			d.err = fmt.Errorf("%w: no frame sync within %d bytes", mp3.ErrCorruptStream, skipped)
 			return window, skipped, false, d.err
 		}
@@ -608,6 +640,25 @@ func (d *Decoder) handleNoFrame(window, skipped int) (newWindow, newSkipped int,
 	}
 	d.frameBuf = d.frameBuf[:0]
 	return window, skipped, false, nil
+}
+
+// trailerAllowance returns how many bytes beyond resyncBudgetBytes may be
+// searched for the next frame when b, the bytes where that frame was expected,
+// begins with a tag: the size the tag declares, or tag.MaxLyrics3Size for a
+// Lyrics3 tag whose end is not yet in b, capped at maxTrailerAllowance. It is 0
+// when b does not begin with a recognized tag. Nothing is skipped: the tag's
+// bytes are still searched, so frames after the tag are found as before and a
+// trailer made of the tag ends the stream cleanly instead of overrunning the
+// budget.
+func trailerAllowance(b []byte) int {
+	k, size := tag.At(b)
+	switch {
+	case k == tag.None:
+		return 0
+	case k == tag.Lyrics3 && size == 0:
+		size = tag.MaxLyrics3Size
+	}
+	return int(min(size, maxTrailerAllowance))
 }
 
 // truncatedFrame reports whether buf begins with a valid MPEG frame header whose
@@ -752,14 +803,19 @@ func (d *Decoder) applyLAME(delay, padding int) {
 //
 // This is a CBR ESTIMATE: it assumes every audio frame is the same size as
 // the first, so the audio byte span divides evenly by firstFrameBytes into a
-// frame count. That holds for CBR streams and is only a guess for VBR without
-// a tag; it is used solely as the fallback when no usable frame count exists.
-// The span excludes non-audio bytes at both ends: it is end, less any trailing
-// ID3v1 tag, minus audioStart, where audioStart is the absolute offset of the
-// first audio frame past the ID3v2 header, any Xing/VBRI tag frame, and any
-// leading garbage skipped to resync. So the estimate is correct even when the
-// source did not start at byte 0 and even with metadata wrapped around the
-// audio.
+// frame count. That is close for CBR streams, but at sample rates where a
+// padding byte makes some frames one byte longer (44.1 kHz and its halves) the
+// error grows with the stream's length, up to about one part in the frame
+// size; for VBR without a tag it is only a guess. It is used solely as the
+// fallback when no usable frame count exists. The span excludes non-audio
+// bytes at both ends: it is end, less the trailing tags tag.TrailerStart finds
+// (ID3v1, APEv2 with or without a header, Lyrics3, an appended ID3v2 tag with
+// a "3DI" footer), minus audioStart, where audioStart is the absolute offset
+// of the first audio frame past the ID3v2 header, any Xing/VBRI tag frame, and
+// any leading garbage skipped to resync. So the span is measured correctly
+// even when the source did not start at byte 0, for the trailing tags listed
+// above. Trailing bytes that are not a tag still count as audio, so such a
+// stream's estimate can be high by up to their length over the frame size.
 //
 // The probe seeks r to measure its length and then restores r's exact prior
 // read position, so it does not disturb decoding: bufio and frameBuf already
@@ -768,7 +824,7 @@ func (d *Decoder) applyLAME(delay, padding int) {
 func (d *Decoder) estimateCBRDuration(r io.Reader) {
 	// r is typed io.Reader, so implementing io.Seeker is equivalent to
 	// implementing io.ReadSeeker; assert the latter once and reuse it for both
-	// the length probe and the ID3v1 trailer read.
+	// the length probe and the trailing tag reads.
 	rs, ok := r.(io.ReadSeeker)
 	if !ok || d.firstFrameBytes <= 0 || d.info.TotalSamples != 0 {
 		// A VBRI (or any) tag may already have supplied the length; never let the
@@ -783,10 +839,12 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 	if err != nil {
 		return
 	}
-	// A trailing 128-byte ID3v1 tag is metadata, not audio; exclude it so the
-	// CBR frame count is not inflated by roughly one frame. The probe reads at
-	// end-128 and the SeekStart below restores the read position regardless.
-	trailer := id3v1TrailerBytes(rs, end)
+	// Trailing tags are metadata, not audio; exclude them so the CBR frame count
+	// is not inflated. TrailerStart never returns an offset at or below
+	// audioStart, so a false match on a very short file cannot zero out the
+	// span. Its reads move the source; the SeekStart below restores the read
+	// position regardless.
+	audioEnd := tag.TrailerStart(seekReaderAt{rs}, d.audioStart, end)
 	if _, err := rs.Seek(cur, io.SeekStart); err != nil {
 		// The trailer probe moved the source and it could not be put back.
 		// Continuing would decode from the wrong offset, so fail rather than
@@ -795,13 +853,7 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 		return
 	}
 
-	// A false-positive "TAG" match on a very short file (the last 128 bytes are
-	// real audio that happens to start with "TAG") must not zero out the span.
-	// Only exclude the trailer when audio still remains after doing so.
-	if end-trailer <= d.audioStart {
-		trailer = 0
-	}
-	audioBytes := end - trailer - d.audioStart
+	audioBytes := audioEnd - d.audioStart
 	if audioBytes <= 0 {
 		return
 	}
@@ -811,9 +863,9 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 	}
 	total := uint64(frames) * uint64(samplesPerFrame(d.info.SampleRate))
 	// A LAME tag with no frame count still armed the head trim, and those
-	// samples are never emitted, so the byte-length estimate has to lose them
-	// too or the documented "emitted count equals TotalSamples" invariant
-	// breaks by exactly gaplessStart. The tail stays open on this path
+	// samples are never emitted, so the byte-length estimate loses them too;
+	// otherwise it would overstate the emitted count by exactly gaplessStart
+	// on top of the estimate's own error. The tail stays open on this path
 	// (gaplessEnd is math.MaxUint64), so there is no tail term.
 	if total > d.gaplessStart {
 		total -= d.gaplessStart

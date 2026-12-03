@@ -55,7 +55,8 @@ func TestAt(t *testing.T) {
 		{"id3v2 size byte 0x80", with(tagtest.ID3v2(100, false), func(b []byte) { b[7] = 0x80 }), tag.None, 0},
 		{"id3v2 header cut to 9", tagtest.ID3v2(100, false)[:9], tag.None, 0},
 		{"apev2 header", ape, tag.APEv2, int64(len(ape))},
-		{"apev2 footer block", tagtest.APEv2(10, false), tag.None, 0},
+		{"apev2 footer-only tag", tagtest.APEv2(10, false), tag.None, 0},
+		{"apev2 footer block", apeBlock(2000, 64, 1<<31), tag.None, 0},
 		{"apev2 version 1000", apeBlock(1000, 64, headerBlock), tag.None, 0},
 		// A header's size counts the items and the footer, not the header, so a
 		// tag without a footer may declare fewer than 32 bytes.

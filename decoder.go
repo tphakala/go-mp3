@@ -85,11 +85,11 @@ func NewDecoder() *Decoder {
 // so a stream of only a few frames followed by a trailer may decode
 // nothing. In a free-format stream, whose header does not carry the frame
 // size, this rule keeps the frame only when no header of the same format
-// starts anywhere after its own header in data. If a trailer happens to begin with four bytes that form
-// a valid header of the stream's own format and is at least one frame
-// long, those bytes are decoded as one more frame (up to 1152 samples per
-// channel of noise); ID3v1, APEv2 with a header, Lyrics3, ID3v2 and zero
-// padding never begin that way.
+// starts anywhere after its own header in data. If a trailer happens to
+// begin with four bytes that form a valid header of the stream's own format
+// and is at least one frame long, those bytes are decoded as one more frame
+// (up to 1152 samples per channel of noise); ID3v1, APEv2 with a header,
+// Lyrics3, ID3v2 and zero padding never begin that way.
 //
 // The return values combine as follows:
 //

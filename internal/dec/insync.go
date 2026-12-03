@@ -55,3 +55,9 @@ func (d *Decoder) InSyncFrameSize(mp3 []byte) int {
 	}
 	return size
 }
+
+// HeaderCached is go-mp3's own addition, not a port of minimp3. It reports
+// whether d holds the header of the frame it decoded last, so its next
+// DecodeFrame may take the fast path. A miss, Reset and a frame with invalid
+// side information clear it.
+func (d *Decoder) HeaderCached() bool { return d.header[0] == 0xff }

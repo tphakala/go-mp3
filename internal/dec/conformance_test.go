@@ -111,7 +111,9 @@ var layer1And2Vectors = map[string]int{
 // overlap is empty (that covers, e.g., l3-nonstandard-apetag/id3v1/
 // id3v1-apetag/id3v2, whose oracle output is 0 samples because the lone
 // audio frame has no confirming second frame for mp3d_match_frame to sync
-// on, while the .pcm reference has 1152; and l3-nonstandard-id3v2-only/
+// on, while the .pcm reference has 1152 (the public Decoder decodes those
+// four through its cold-start rule, pinned by
+// TestColdStartTagVectorsConformance in pcm); and l3-nonstandard-id3v2-only/
 // small/vbrtag-corrupted/sideinfo-size, where both sides are 0). This map
 // is only for vectors that need an explicit, human-verified reason beyond
 // that generic rule.

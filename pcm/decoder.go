@@ -800,15 +800,18 @@ func (d *Decoder) applyLAME(delay, padding int) {
 //
 // This is a CBR ESTIMATE: it assumes every audio frame is the same size as
 // the first, so the audio byte span divides evenly by firstFrameBytes into a
-// frame count. That holds for CBR streams and is only a guess for VBR without
-// a tag; it is used solely as the fallback when no usable frame count exists.
-// The span excludes non-audio bytes at both ends: it is end, less the trailing
-// tags tag.TrailerStart finds (ID3v1, APEv2 with or without a header, Lyrics3,
-// an appended ID3v2), minus audioStart, where audioStart is the absolute offset
+// frame count. That is close for CBR streams, but at sample rates where a
+// padding byte makes some frames one byte longer (44.1 kHz and its halves) the
+// error grows with the stream's length, up to about one part in the frame
+// size; for VBR without a tag it is only a guess. It is used solely as the
+// fallback when no usable frame count exists. The span excludes non-audio
+// bytes at both ends: it is end, less the trailing tags tag.TrailerStart finds
+// (ID3v1, APEv2 with or without a header, Lyrics3, an appended ID3v2 tag with
+// a "3DI" footer), minus audioStart, where audioStart is the absolute offset
 // of the first audio frame past the ID3v2 header, any Xing/VBRI tag frame, and
-// any leading garbage skipped to resync. So the estimate is correct even when
-// the source did not start at byte 0 and even with metadata wrapped around the
-// audio. Trailing bytes that are not a tag still count as audio, so such a
+// any leading garbage skipped to resync. So the span is measured correctly
+// even when the source did not start at byte 0, for the trailing tags listed
+// above. Trailing bytes that are not a tag still count as audio, so such a
 // stream's estimate can be high by up to their length over the frame size.
 //
 // The probe seeks r to measure its length and then restores r's exact prior
@@ -857,9 +860,9 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 	}
 	total := uint64(frames) * uint64(samplesPerFrame(d.info.SampleRate))
 	// A LAME tag with no frame count still armed the head trim, and those
-	// samples are never emitted, so the byte-length estimate has to lose them
-	// too or the documented "emitted count equals TotalSamples" invariant
-	// breaks by exactly gaplessStart. The tail stays open on this path
+	// samples are never emitted, so the byte-length estimate loses them too;
+	// otherwise it would overstate the emitted count by exactly gaplessStart
+	// on top of the estimate's own error. The tail stays open on this path
 	// (gaplessEnd is math.MaxUint64), so there is no tail term.
 	if total > d.gaplessStart {
 		total -= d.gaplessStart

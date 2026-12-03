@@ -62,9 +62,13 @@
 // two do not describe the applied window on their own. Info.TotalSamples is
 // the playable count. Taken from a Xing or VBRI frame count it equals the
 // number of samples per channel Read emits; without one it is estimated from
-// the audio byte length on a seekable source (exact for a constant-bitrate
-// stream whose trailing bytes are tags, high when other bytes trail the
-// audio), and it is 0 when the length cannot be measured.
+// the audio byte length on a seekable source, and it is 0 when the length
+// cannot be measured. The estimate divides the audio bytes, less the trailing
+// tags recognized from the end of the stream (ID3v1, APEv2, Lyrics3, an ID3v2
+// tag with a footer), by the size of the first audio frame, so it is
+// approximate: frames of one bitrate can differ by a padding byte (at 44.1 kHz
+// many do), which makes the error grow with the stream's length, and other
+// bytes after the audio count as audio.
 //
 // # Encoding
 //

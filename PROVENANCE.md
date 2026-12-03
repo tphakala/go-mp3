@@ -19,6 +19,11 @@ minimp3 or any other decoder: it lets the public Decoder keep a frame that
 continues the stream when non-frame bytes follow it. The port's functions are
 unchanged by it.
 
+internal/tag, which recognizes ID3v1, ID3v2, APEv2 and Lyrics3 tags, is this
+project's own code, written from the public ID3 and Lyrics3 (id3.org) and
+APEv2 (hydrogenaudio) format descriptions. minimp3_ex.h, which also strips
+tags, is not vendored and was not consulted, nor was any tagging library.
+
 ## Oracle build
 
 Differential gates compare against a harness built from the vendored pin

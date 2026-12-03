@@ -56,7 +56,7 @@ The design rules below are not part of this: they are the library's contract and
 
 A change that violates one is wrong even if tests pass.
 
-1. **MIT provenance.** The decoder port derives only from the pinned minimp3 (CC0-1.0) vendored under `tools/oracle/`, and `internal/dec/insync.go` is the project's own addition with no other source; the encoder derives only from ISO/IEC 11172-3 and published papers. Never open LAME, Shine, dist10, libmad, mpg123, FFmpeg or Helix source. LAME, ffmpeg, mpg123 and the harness's optional `visqol` and `peaq-odg` scorers are black-box binaries only. See PROVENANCE.md.
+1. **MIT provenance.** The decoder port derives only from the pinned minimp3 (CC0-1.0) vendored under `tools/oracle/`, and `internal/dec/insync.go` is the project's own addition with no other source; `internal/tag` is the project's own, written from public tag format descriptions only; the encoder derives only from ISO/IEC 11172-3 and published papers. Never open LAME, Shine, dist10, libmad, mpg123, FFmpeg or Helix source. LAME, ffmpeg, mpg123 and the harness's optional `visqol` and `peaq-odg` scorers are black-box binaries only. See PROVENANCE.md.
 2. **Two separate provenance tracks.** `internal/enc` must never import `internal/dec`. The one sanctioned exception is test code in `internal/dec` (the `encx_*_test.go` files) that imports `internal/enc` to check the forward transforms against the decoder's inverse.
 3. **ISO conformance vectors are never committed.** They are fetched by `scripts/fetch-vectors.sh` into the gitignored `testdata/vectors/`.
 4. **Bit-exactness discipline for all DSP code.** Block FMA fusion with an explicit `float32(a*b)` (or `float64(a*b)`) conversion on any product feeding a `+` or `-`. A bare two-statement local (`t := a*b; t + c`) does NOT block fusion in Go: the compiler fuses across statements (verified via `GOARCH=arm64 go build -gcflags=-S`). The amd64 default `GOAMD64=v1` has no FMA instruction, so fusion bugs are invisible there and only the arm64 legs in CI catch them. Match C double-promotion and upstream operation order in the decoder port.
@@ -95,6 +95,9 @@ internal/enc/          Clean-room encoder: filterbank, mdct, psymodel (model 2),
 internal/quality/      Harness metrics: alignment, SNR family, log-spectral distance, pre-echo,
                        synthetic programs, WAV I/O
 internal/testsignal/   Deterministic test signals shared by tests
+internal/tag/          Tag recognition from public format descriptions: ID3v1, ID3v2, APEv2,
+                       Lyrics3 at the start of bytes and at the end of a stream; tagtest builds
+                       them for tests
 
 pcm/                   Streaming decoder (Read, WriteTo, SeekToSample), one-shot decode and
                        encode, streaming encoder, ID3, Xing/Info, VBRI and LAME tag parse and write

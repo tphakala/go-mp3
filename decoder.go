@@ -57,11 +57,11 @@ type FrameInfo struct {
 // Decoder is not safe for concurrent use; use one per goroutine.
 type Decoder struct {
 	d *dec.Decoder
-	// coldStarted is set when the cold-start rule supplied the frame of the
-	// last cold call. It is cleared by Reset, and when minimp3 finds a frame
-	// by its own search: with no cached header, or after skipping bytes (a
-	// search at offset 0 right after a synced frame is not detected and leaves
-	// it set). While it is set the rule is not tried.
+	// coldStarted is set when the cold-start rule supplies a frame, and stays
+	// set across later misses. It is cleared by Reset, and when minimp3 finds
+	// a frame by its own search: with no cached header, or after skipping
+	// bytes (a search at offset 0 right after a synced frame is not detected
+	// and leaves it set). While it is set the rule is not tried.
 	coldStarted bool
 }
 

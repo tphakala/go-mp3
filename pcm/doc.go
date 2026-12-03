@@ -34,8 +34,17 @@
 // After a short stream the cold-start rule confirmed, a later short stream, or
 // the rest of that stream after a corrupt gap, may be skipped without an error
 // until the decoder again finds a stream by its own search or is Reset (see the
-// cold-start rule at mp3.Decoder.DecodeFrame). A trailer larger than the resync
-// budget (about 128 KiB) still ends in mp3.ErrCorruptStream, after that audio.
+// cold-start rule at mp3.Decoder.DecodeFrame). A tag that begins where the next
+// frame was expected (an ID3v1 or ID3v2 tag, an APEv2 tag with a header, a
+// Lyrics3 tag) raises the resync budget by the size it declares (for a Lyrics3
+// tag whose end is not yet in view, the largest size its format allows), so a
+// trailer made of such a tag ends the stream cleanly; its bytes are still
+// searched for frames, so a stream that continues after the tag decodes as
+// before. Other trailing bytes (junk, padding, an APEv2 tag without a header)
+// are searched like mid-stream garbage, and more than the resync budget (about
+// 128 KiB) of them ends in mp3.ErrCorruptStream after the audio. A stream with
+// a LAME gapless tag and a frame count ends at its last playable sample without
+// reading what follows.
 //
 // Pass WithF32 to NewDecoder (or to the DecodeInterleaved one-shots) to emit
 // interleaved little-endian float32 (4 bytes per sample) instead.
@@ -51,8 +60,11 @@
 // the tail trim is the tag's padding LESS that same 529, floored at zero.
 // Info reports the raw tag fields in EncoderDelay and EncoderPadding, so those
 // two do not describe the applied window on their own. Info.TotalSamples is
-// the playable count and always equals the number of samples per channel Read
-// emits.
+// the playable count. Taken from a Xing or VBRI frame count it equals the
+// number of samples per channel Read emits; without one it is estimated from
+// the audio byte length on a seekable source (exact for a constant-bitrate
+// stream whose trailing bytes are tags, high when other bytes trail the
+// audio), and it is 0 when the length cannot be measured.
 //
 // # Encoding
 //

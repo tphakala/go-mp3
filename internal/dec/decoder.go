@@ -98,10 +98,15 @@ func (d *Decoder) reset() {
 }
 
 // Reset clears all persistent decoder state (overlap memory, filterbank
-// state, bit reservoir, and cached header), so the next DecodeFrame call
-// resyncs from scratch exactly as a freshly constructed Decoder would. It is
-// exported for package mp3's public Decoder.Reset, which cannot call the
-// unexported reset from outside this package.
+// state, bit reservoir, and cached header) and the scratch buffers, so the
+// next DecodeFrame call resyncs from scratch exactly as a freshly
+// constructed Decoder would. Scratch is cleared here and not in reset, which
+// mirrors upstream's per-resync memset of mp3dec_t: some reads see scratch
+// the current frame did not write (see mp3Scratch), and after Reset they
+// must not see the previous stream's values. It is exported for package
+// mp3's public Decoder.Reset, which cannot call the unexported reset from
+// outside this package.
 func (d *Decoder) Reset() {
 	d.reset()
+	d.scratch = mp3Scratch{}
 }

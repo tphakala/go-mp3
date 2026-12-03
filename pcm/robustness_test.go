@@ -79,18 +79,19 @@ func TestTrailerAllowance(t *testing.T) {
 	hugeAPE := tagtest.APEv2(0, true)[:32] // header block only
 	binary.LittleEndian.PutUint32(hugeAPE[12:], 0xFFFFFFFF)
 	tests := []struct {
-		name string
-		b    []byte
-		want int
+		name     string
+		b        []byte
+		want     int
+		wantSize int64
 	}{
-		{"frame header", []byte{0xFF, 0xFB, 0x90, 0x00}, 0},
-		{"id3v1", tagtest.ID3v1(), tag.ID3v1Size},
-		{"lyrics3v2 without its end marker", tagtest.Lyrics3v2(100)[:64], tag.MaxLyrics3Size},
-		{"apev2 header declaring 4 GiB", hugeAPE, maxTrailerAllowance},
+		{"frame header", []byte{0xFF, 0xFB, 0x90, 0x00}, 0, 0},
+		{"id3v1", tagtest.ID3v1(), tag.ID3v1Size, tag.ID3v1Size},
+		{"lyrics3v2 without its end marker", tagtest.Lyrics3v2(100)[:64], tag.MaxLyrics3Size, 0},
+		{"apev2 header declaring 4 GiB", hugeAPE, maxTrailerAllowance, 0xFFFFFFFF + 32},
 	}
 	for _, tt := range tests {
-		if got := trailerAllowance(tt.b); got != tt.want {
-			t.Errorf("%s: trailerAllowance = %d, want %d", tt.name, got, tt.want)
+		if got, size := trailerAllowance(tt.b); got != tt.want || size != tt.wantSize {
+			t.Errorf("%s: trailerAllowance = (%d, %d), want (%d, %d)", tt.name, got, size, tt.want, tt.wantSize)
 		}
 	}
 }
@@ -256,11 +257,12 @@ func TestStreamingTruncatedFrameAtEOF(t *testing.T) {
 // readerKinds wraps a stream as a seekable source and as a non-seekable one, so
 // a test covers both of the decoder's source paths.
 var readerKinds = []struct {
-	name string
-	wrap func([]byte) io.Reader
+	name     string
+	wrap     func([]byte) io.Reader
+	seekable bool
 }{
-	{"seekable", func(b []byte) io.Reader { return bytes.NewReader(b) }},
-	{"non-seekable", func(b []byte) io.Reader { return readerOnly{bytes.NewReader(b)} }},
+	{"seekable", func(b []byte) io.Reader { return bytes.NewReader(b) }, true},
+	{"non-seekable", func(b []byte) io.Reader { return readerOnly{bytes.NewReader(b)} }, false},
 }
 
 // TestStreamingTrailerMatchesTagless appends a trailer that is not a frame to a
@@ -274,22 +276,38 @@ var readerKinds = []struct {
 func TestStreamingTrailerMatchesTagless(t *testing.T) {
 	tagged := readFixture(t, fixturesDir+"/sine44s_128.mp3") // Xing + LAME gapless tag
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
+	// The Xing tag without its LAME extension: an exact total, but no gapless
+	// window to end the stream before the trailer.
+	xingOnly := bytes.Clone(tagged)
+	info := bytes.Index(xingOnly, []byte("Info"))
+	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
 	tests := []struct {
 		name    string
 		src     []byte
 		trailer []byte
+		// seekableOnly marks a trailer only the end probe of a seekable source
+		// can recognize where it begins.
+		seekableOnly bool
 	}{
-		{"gapless id3v1", tagged, tagtest.ID3v1()},
-		{"gapless 1 junk byte", tagged, []byte{0x55}},
-		{"plain cbr id3v1", plain, tagtest.ID3v1()},
-		{"plain cbr apev2 over the resync budget", plain, tagtest.APEv2(200<<10, true)},
-		{"plain cbr lyrics3v2 over the resync budget", plain, slices.Concat(tagtest.Lyrics3v2(150<<10), tagtest.ID3v1())},
-		{"gapless zero padding over the resync budget", tagged, make([]byte, 200<<10)},
+		{"gapless id3v1", tagged, tagtest.ID3v1(), false},
+		{"gapless 1 junk byte", tagged, []byte{0x55}, false},
+		{"plain cbr id3v1", plain, tagtest.ID3v1(), false},
+		{"plain cbr apev2 over the resync budget", plain, tagtest.APEv2(200<<10, true), false},
+		{"plain cbr lyrics3v2 over the resync budget", plain, slices.Concat(tagtest.Lyrics3v2(150<<10), tagtest.ID3v1()), false},
+		{"gapless zero padding over the resync budget", tagged, make([]byte, 200<<10), false},
+		{"plain cbr apev2 without header over the resync budget", plain, tagtest.APEv2(200<<10, false), true},
+		{"plain cbr two apev2 tags over the resync budget", plain, slices.Concat(tagtest.APEv2(150<<10, true), tagtest.APEv2(150<<10, true)), false},
+		{"plain cbr id3v2 footer, lyrics3v2 and id3v1 over the resync budget", plain,
+			slices.Concat(tagtest.ID3v2(150<<10, true), tagtest.Lyrics3v2(150<<10), tagtest.ID3v1()), false},
+		{"xing without lame, apev2 without header over the resync budget", xingOnly, tagtest.APEv2(200<<10, false), true},
 	}
 	for _, tt := range tests {
 		for _, rd := range readerKinds {
+			if tt.seekableOnly && !rd.seekable {
+				continue
+			}
 			t.Run(tt.name+"/"+rd.name, func(t *testing.T) {
-				decode := func(b []byte) ([]byte, uint64) {
+				decode := func(b []byte) ([]byte, Info) {
 					d, err := NewDecoder(rd.wrap(b))
 					if err != nil {
 						t.Fatalf("NewDecoder: %v", err)
@@ -298,15 +316,36 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 					if err != nil {
 						t.Fatalf("decode must end cleanly, got %v", err)
 					}
-					return out, d.Info().TotalSamples
+					return out, d.Info()
 				}
-				want, wantTotal := decode(tt.src)
-				got, gotTotal := decode(slices.Concat(tt.src, tt.trailer))
+				stream := slices.Concat(tt.src, tt.trailer)
+				want, wantInfo := decode(tt.src)
+				got, gotInfo := decode(stream)
 				if !bytes.Equal(got, want) {
 					t.Errorf("output with trailer = %d bytes, want the tagless %d bytes", len(got), len(want))
 				}
-				if gotTotal != wantTotal {
-					t.Errorf("TotalSamples with trailer = %d, want the tagless %d", gotTotal, wantTotal)
+				if gotInfo.TotalSamples != wantInfo.TotalSamples {
+					t.Errorf("TotalSamples with trailer = %d, want the tagless %d", gotInfo.TotalSamples, wantInfo.TotalSamples)
+				}
+				if !rd.seekable {
+					return
+				}
+				// A seek near the end reads to the same clean end.
+				d, err := NewDecoder(rd.wrap(stream))
+				if err != nil {
+					t.Fatalf("NewDecoder: %v", err)
+				}
+				const tail = 100
+				frameBytes := wantInfo.Channels * bytesPerS16Sample
+				if _, err := d.SeekToSample(int64(len(want)/frameBytes - tail)); err != nil {
+					t.Fatalf("SeekToSample: %v", err)
+				}
+				out, err := readAllFromDecoder(d)
+				if err != nil {
+					t.Fatalf("decode after the seek must end cleanly, got %v", err)
+				}
+				if !bytes.Equal(out, want[len(want)-tail*frameBytes:]) {
+					t.Errorf("output after the seek = %d bytes, want the tagless last %d bytes", len(out), tail*frameBytes)
 				}
 			})
 		}

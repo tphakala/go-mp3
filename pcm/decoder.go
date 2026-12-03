@@ -495,14 +495,8 @@ func (d *Decoder) decodeNextFrame() error {
 		// met: the early end does not hide an error the source returned.
 		return d.finish()
 	}
-	// window is the byte span handed to DecodeFrame: resyncWindowBytes until the
-	// first audio frame is decoded (see decodeWindow) and while skipping garbage,
-	// then the small maxFrameBytes for the steady decode. garbageSkipped is the
-	// running total of bytes discarded during a resync run, bounded by
-	// resyncBudgetBytes plus allowance, the size of a tag that begins where the
-	// next frame was expected (see trailerAllowance). All three reset the moment
-	// a real frame is found.
-	window, garbageSkipped, allowance := d.decodeWindow(), 0, 0
+	// The search state resets the moment a real frame is found (see resyncRun).
+	run := resyncRun{window: d.decodeWindow(), nextTag: -1}
 	// While no frame has yielded samples (only in Reset's first call, which
 	// returns only after emitting): prevEnd is the source offset where the
 	// previous confirmed non-tag frame ended and anchorRate the anchor frame's
@@ -512,7 +506,7 @@ func (d *Decoder) decodeNextFrame() error {
 	var anchorRate int
 	afterTag := false
 	for {
-		d.fillTo(window)
+		d.fillTo(run.window)
 		if len(d.frameBuf) == 0 {
 			return d.finish() // reader exhausted, nothing buffered
 		}
@@ -537,30 +531,15 @@ func (d *Decoder) decodeNextFrame() error {
 		if fi.FrameBytes == 0 || (n == 0 && fi.Layer == 0) {
 			// No confirmable frame in the buffered window: mid-stream garbage, a
 			// truncated final frame, or a clean end of trailing non-frame bytes.
-			//
-			// While nothing was discarded yet (garbageSkipped == 0), frameBuf[0]
-			// is the position right after a decoded frame, where a frame or a tag
-			// is expected; after a discard frameBuf[0] is arbitrary and a tag
-			// signature there would be coincidence. firstFrameSeen keeps the
-			// allowance to bytes after the audio has started. It is recomputed on
-			// every miss before the first discard, so a Lyrics3 end marker that
-			// arrives with the wider window is picked up.
-			if garbageSkipped == 0 && d.firstFrameSeen {
-				allowance = trailerAllowance(d.frameBuf)
-			}
-			var proceed bool
-			if window, garbageSkipped, proceed, err = d.handleNoFrame(window, garbageSkipped, resyncBudgetBytes+allowance); err != nil {
+			if proceed, err := d.handleMiss(&run); !proceed {
 				return err
 			}
-			if proceed {
-				continue // buffer advanced; retry the (possibly widened) window
-			}
-			return d.finish() // clean end (or a latched read error)
+			continue // buffer advanced; retry the (possibly widened) window
 		}
 
 		// A confirmable frame (audio, or a resync frame that yields no samples):
 		// any garbage run is over, so return to the steady, small window.
-		window, garbageSkipped, allowance = d.decodeWindow(), 0, 0
+		run = resyncRun{window: d.decodeWindow(), nextTag: -1}
 
 		if !d.xingChecked && fi.Layer == 3 {
 			d.xingChecked = true
@@ -685,6 +664,81 @@ func (d *Decoder) applyTagFrame(fi mp3.FrameInfo) bool {
 	return true
 }
 
+// resyncRun is the state of one search for the next frame. window is the byte
+// span handed to DecodeFrame: resyncWindowBytes until the first audio frame is
+// decoded (see decodeWindow) and while skipping garbage, then the small
+// maxFrameBytes for the steady decode. skipped is the running total of bytes
+// discarded during the search, bounded by resyncBudgetBytes plus allowance,
+// the sizes of the tags that begin where the next frame was expected and of
+// each further tag that begins where the previous one ends. nextTag is the
+// source offset where such a further tag may begin, -1 when none is followed.
+type resyncRun struct {
+	window, skipped, allowance int
+	nextTag                    int64
+}
+
+// handleMiss handles a miss, no confirmable frame in the buffered window. It
+// reports whether to retry with more or other bytes; otherwise the stream ends
+// with err (io.EOF at a clean end, or a source or corrupt-stream error).
+//
+// While nothing was discarded yet (run.skipped == 0), frameBuf[0] is the
+// position right after a decoded frame, where a frame or a tag is expected;
+// after a discard frameBuf[0] is arbitrary and a tag signature there would be
+// coincidence. firstFrameSeen keeps this to bytes after the audio has started.
+// A miss exactly where the trailing tags found at construction begin ends the
+// stream without reading or searching them. Otherwise the tag there raises the
+// budget; the allowance is recomputed on every miss before the first discard,
+// so a Lyrics3 end marker that arrives with the wider window is picked up.
+// Before each discard, each further tag that begins where the previous one
+// ends, within the bytes about to be discarded, raises it too.
+func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {
+	if run.skipped == 0 && d.firstFrameSeen {
+		if d.bufPos == d.trailerStart {
+			// finish still reports a source error the read-ahead has met.
+			return false, d.finish()
+		}
+		var size int64
+		run.allowance, size = trailerAllowance(d.frameBuf)
+		run.nextTag = -1
+		if size > 0 {
+			run.nextTag = d.bufPos + size
+		}
+	}
+	if d.readErr == nil && len(d.frameBuf) >= resyncWindowBytes {
+		d.followTags(run)
+	}
+	run.window, run.skipped, proceed, err = d.handleNoFrame(run.window, run.skipped, resyncBudgetBytes+run.allowance)
+	if err != nil || proceed {
+		return proceed, err
+	}
+	return false, d.finish() // clean end (or a latched read error)
+}
+
+// followTags raises run.allowance by each tag that begins at run.nextTag while
+// that lies in the bytes handleNoFrame is about to discard, so at least
+// resyncRetainBytes follow it, enough for any fixed tag header. No tag there
+// ends the chain; a Lyrics3 tag whose end is not in view adds the largest size
+// its format allows and ends it, since where it ends is unknown.
+func (d *Decoder) followTags(run *resyncRun) {
+	limit := d.bufPos + int64(len(d.frameBuf)-resyncRetainBytes)
+	for run.nextTag >= d.bufPos && run.nextTag < limit {
+		k, size := tag.At(d.frameBuf[run.nextTag-d.bufPos:])
+		switch {
+		case k == tag.None:
+			run.nextTag = -1
+			return
+		case k == tag.Lyrics3 && size == 0:
+			size = tag.MaxLyrics3Size
+			run.nextTag = -1
+		default:
+			run.nextTag += size // every tag has a positive size, so the chain advances
+		}
+		// Sum in int64: a declared size can reach 4 GiB, which an int sum
+		// would wrap on a 32-bit build.
+		run.allowance = int(min(int64(run.allowance)+size, maxTrailerAllowance))
+	}
+}
+
 // handleNoFrame decides what to do when mp3.DecodeFrame found no confirmable
 // frame in the buffered window (mid-stream garbage, a truncated final frame, or
 // a clean end). It returns the possibly-widened resync window, the running total
@@ -729,19 +783,20 @@ func (d *Decoder) handleNoFrame(window, skipped, budget int) (newWindow, newSkip
 // searched for the next frame when b, the bytes where that frame was expected,
 // begins with a tag: the size the tag declares, or tag.MaxLyrics3Size for a
 // Lyrics3 tag whose end is not yet in b, capped at maxTrailerAllowance. It is 0
-// when b does not begin with a recognized tag. Nothing is skipped: the tag's
-// bytes are still searched, so frames after the tag are found as before and a
-// trailer made of the tag ends the stream cleanly instead of overrunning the
-// budget.
-func trailerAllowance(b []byte) int {
+// when b does not begin with a recognized tag. size is the declared size, where
+// a further tag may begin, or 0 when there is no tag or its end is not in view.
+// Nothing is skipped: the tag's bytes are still searched, so frames after the
+// tag are found as before and a trailer made of the tag ends the stream cleanly
+// instead of overrunning the budget.
+func trailerAllowance(b []byte) (allowance int, size int64) {
 	k, size := tag.At(b)
 	switch {
 	case k == tag.None:
-		return 0
+		return 0, 0
 	case k == tag.Lyrics3 && size == 0:
-		size = tag.MaxLyrics3Size
+		return tag.MaxLyrics3Size, 0
 	}
-	return int(min(size, maxTrailerAllowance))
+	return int(min(size, maxTrailerAllowance)), size
 }
 
 // truncatedFrame reports whether buf begins with a valid MPEG frame header whose

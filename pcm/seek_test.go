@@ -230,6 +230,10 @@ func TestSeekLeadingNoSampleFrames(t *testing.T) {
 	cutTagged := slices.Concat(tagged[:audio], tagged[audio+tagOffs[1]:])
 	cutTagged = setInfoFrameCount(t, cutTagged, uint32(len(tagOffs)-1)) //nolint:gosec // G115: a fixture's frame count.
 
+	// The same stream with junk inserted after its leading no-sample frame.
+	leadEnd := audio + frameStarts(cutTagged[audio:])[1]
+	gapAfterLead := slices.Concat(cutTagged[:leadEnd], tagtest.Filler(1000), cutTagged[leadEnd:])
+
 	rows := []struct {
 		name   string
 		stream []byte
@@ -246,6 +250,10 @@ func TestSeekLeadingNoSampleFrames(t *testing.T) {
 		// frame size and samples per frame differ.
 		{"lead run of another format directly before the stream", slices.Concat(
 			noSampleRun(t, plainCBRFrames(t, sine44s32)), plain128)},
+		// A frame count and LAME window, one leading no-sample frame, then junk
+		// before the rest: the frame left behind when the anchor moves leaves
+		// the exact total and the gapless window too.
+		{"xing and lame, lead frame, then junk before the stream", gapAfterLead},
 	}
 	for _, row := range rows {
 		for _, garbageLen := range []int{0, 1000} {

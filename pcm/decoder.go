@@ -569,7 +569,7 @@ func (d *Decoder) decodeNextFrame() error {
 			d.firstFrameBytes = fi.FrameBytes - fi.FrameOffset
 			d.firstBitrate = fi.Bitrate
 			anchorRate = fi.SampleRate
-			d.producedSamples = 0
+			d.restartTimeline()
 		}
 		prevEnd = d.bufPos + int64(fi.FrameBytes)
 
@@ -612,6 +612,28 @@ func (d *Decoder) decodeNextFrame() error {
 		count := int(hi-lo) * fi.Channels
 		d.packOutput(d.sampleBuf[skip : skip+count])
 		return nil
+	}
+}
+
+// restartTimeline starts the raw timeline again at a new anchor frame. The
+// leading no-sample frames counted so far are left behind, so the gapless
+// window and an exact total, which a frame count and the LAME fields gave in
+// the old timeline, move with it: both window edges come down by the samples
+// left behind, and the total loses the part of them that lay inside the
+// window. A frame count also counts frames the bytes skipped before the new
+// anchor may have held; those cannot be known, as with junk later in a stream.
+func (d *Decoder) restartTimeline() {
+	left := d.producedSamples
+	d.producedSamples = 0
+	if left == 0 {
+		return
+	}
+	if d.totalExact {
+		d.info.TotalSamples -= min(d.info.TotalSamples, left-min(left, d.gaplessStart))
+	}
+	d.gaplessStart -= min(d.gaplessStart, left)
+	if d.gaplessEnd != math.MaxUint64 {
+		d.gaplessEnd -= min(d.gaplessEnd, left)
 	}
 }
 

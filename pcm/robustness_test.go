@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
@@ -216,21 +217,90 @@ func TestStreamingTruncatedFrameAtEOF(t *testing.T) {
 	}
 }
 
-// TestStreamingTrailingID3v1Clean appends a 128-byte ID3v1 trailer to a valid
-// stream. The trailer carries no frame sync, so it is trailing non-frame bytes,
-// not a truncated frame: the decode must end cleanly (no ErrCorruptStream).
-func TestStreamingTrailingID3v1Clean(t *testing.T) {
-	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
-	stream := make([]byte, 0, len(plain)+id3v1Size)
-	stream = append(stream, plain...)
-	stream = append(stream, id3v1Tag()...)
+// readerKinds wraps a stream as a seekable source and as a non-seekable one, so
+// a test covers both of the decoder's source paths.
+var readerKinds = []struct {
+	name string
+	wrap func([]byte) io.Reader
+}{
+	{"seekable", func(b []byte) io.Reader { return bytes.NewReader(b) }},
+	{"non-seekable", func(b []byte) io.Reader { return readerOnly{bytes.NewReader(b)} }},
+}
 
-	d, err := NewDecoder(bytes.NewReader(stream))
-	if err != nil {
-		t.Fatalf("NewDecoder: %v", err)
+// TestStreamingTrailerMatchesTagless appends a trailer that is not a frame to a
+// valid stream. The trailer is trailing non-frame bytes, not a truncated frame:
+// the decode must end cleanly, emit exactly the tagless stream's audio (the
+// last frame included, and the gapless tail trimmed from it as usual) and
+// report the same TotalSamples, seekable or not.
+func TestStreamingTrailerMatchesTagless(t *testing.T) {
+	tagged := readFixture(t, fixturesDir+"/sine44s_128.mp3") // Xing + LAME gapless tag
+	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
+	tests := []struct {
+		name    string
+		src     []byte
+		trailer []byte
+	}{
+		{"gapless id3v1", tagged, id3v1Tag()},
+		{"gapless 1 junk byte", tagged, []byte{0x55}},
+		{"plain cbr id3v1", plain, id3v1Tag()},
 	}
-	if _, err := readAllFromDecoder(d); err != nil {
-		t.Fatalf("trailing ID3v1 tag must decode cleanly, got %v", err)
+	for _, tt := range tests {
+		for _, rd := range readerKinds {
+			t.Run(tt.name+"/"+rd.name, func(t *testing.T) {
+				decode := func(b []byte) ([]byte, uint64) {
+					d, err := NewDecoder(rd.wrap(b))
+					if err != nil {
+						t.Fatalf("NewDecoder: %v", err)
+					}
+					out, err := readAllFromDecoder(d)
+					if err != nil {
+						t.Fatalf("decode must end cleanly, got %v", err)
+					}
+					return out, d.Info().TotalSamples
+				}
+				want, wantTotal := decode(tt.src)
+				got, gotTotal := decode(slices.Concat(tt.src, tt.trailer))
+				if !bytes.Equal(got, want) {
+					t.Errorf("output with trailer = %d bytes, want the tagless %d bytes", len(got), len(want))
+				}
+				if gotTotal != wantTotal {
+					t.Errorf("TotalSamples with trailer = %d, want the tagless %d", gotTotal, wantTotal)
+				}
+			})
+		}
+	}
+}
+
+// TestStreamingJunkAfterFrameMatchesFrameAPI inserts more junk than pcm's
+// steady read window at a frame boundary in the middle of a stream. pcm reads
+// the stream in windows while a whole-buffer frame API caller sees it at once;
+// for a stream whose headers carry the frame size, a frame's fate must not
+// depend on that split, so both must decode the same samples, seekable or not.
+func TestStreamingJunkAfterFrameMatchesFrameAPI(t *testing.T) {
+	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
+	at := 0
+	for at < len(plain)/2 { // the frame boundary at or after the middle
+		flen, ok := frameLength(plain[at:])
+		if !ok {
+			t.Fatalf("frame header at %d not decodable", at)
+		}
+		at += flen
+	}
+	stream := slices.Concat(plain[:at], junkBytes(3000), plain[at:])
+	want := decodeAllFloat32ViaFrameAPI(t, stream, 0, 0)
+
+	for _, rd := range readerKinds {
+		t.Run(rd.name, func(t *testing.T) {
+			d, err := NewDecoder(rd.wrap(stream), WithF32())
+			if err != nil {
+				t.Fatalf("NewDecoder: %v", err)
+			}
+			got, err := readAllFromDecoder(d)
+			if err != nil {
+				t.Fatalf("decode must end cleanly, got %v", err)
+			}
+			assertF32Equal(t, float32BytesFromLE(t, got), want, "pcm vs whole-buffer frame API")
+		})
 	}
 }
 
@@ -264,6 +334,16 @@ func TestStreamingID3v1TrailerDuration(t *testing.T) {
 	}
 }
 
+// junkBytes returns n deterministic filler bytes that hold no valid frame
+// header: 0xFF appears only before 0x06, which is not a header's second byte.
+func junkBytes(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*7 + 1)
+	}
+	return b
+}
+
 // buriedHeaderBlob returns a size-byte non-frame trailer whose first bytes carry
 // no sync word but which hides a byte-valid MPEG-1 Layer III header (128 kbps,
 // 44.1 kHz, declared length 417) close enough to the end that the declared frame
@@ -272,10 +352,7 @@ func TestStreamingID3v1TrailerDuration(t *testing.T) {
 // deep offset. The header lands at size-frameHeaderSize-2, so a scan that trusts
 // any offset sees "417 bytes promised, 6 present" and wrongly cries truncation.
 func buriedHeaderBlob(size int) []byte {
-	blob := make([]byte, size)
-	for i := range blob {
-		blob[i] = byte(i*7 + 1) // deterministic filler, never 0xFF at a sync position
-	}
+	blob := junkBytes(size)
 	copy(blob[size-frameHeaderSize-2:], []byte{0xFF, 0xFB, 0x90, 0x00})
 	return blob
 }
@@ -349,10 +426,11 @@ func TestTruncatedFrameOffsetZeroOnly(t *testing.T) {
 // that hides a byte-valid frame header near its end. The trailer is longer than
 // a resync window, so the discard-and-retain path drops the confirmed garbage
 // and the leftover the EOF check finally sees is pure junk: no sync at offset 0,
-// a valid-looking header deep inside. That is a clean end, and every frame the
-// resync did not swallow must already have been emitted. Scanning every offset
-// for a header instead reads the buried match as a promised-but-cut frame and
-// fails this healthy stream with mp3.ErrCorruptStream.
+// a valid-looking header deep inside. That is a clean end, and every frame of
+// the stream, the last one included, must already have been emitted. Scanning
+// every offset for a header instead reads the buried match as a
+// promised-but-cut frame and fails this healthy stream with
+// mp3.ErrCorruptStream.
 func TestStreamingTrailingBinaryBlobClean(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	clean := decodeAllBytes(t, bytes.NewReader(plain))
@@ -380,14 +458,10 @@ func TestStreamingTrailingBinaryBlobClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trailing binary blob must decode cleanly, got %v", err)
 	}
-	if !bytes.HasPrefix(clean, got) {
-		t.Fatalf("audio with trailing blob is not a prefix of the clean decode (%d vs %d bytes)", len(got), len(clean))
-	}
-	// The junk run costs at most the final frame, which mp3.DecodeFrame cannot
-	// confirm once unmatched bytes follow it; everything before must survive.
-	lost := len(clean) - len(got)
-	if maxLost := maxSamplesPerFrame * maxChannels * bytesPerS16Sample; lost > maxLost {
-		t.Errorf("trailing blob cost %d bytes of audio, want at most %d (one frame)", lost, maxLost)
+	// The last frame is decoded while the blob still fills the read window (the
+	// source is not at EOF yet), so the trailer costs no audio at all.
+	if !bytes.Equal(got, clean) {
+		t.Fatalf("audio with trailing blob = %d bytes, want the clean decode's %d bytes", len(got), len(clean))
 	}
 }
 

@@ -445,15 +445,15 @@ func TestSeekTrailerLandsAtEnd(t *testing.T) {
 	stream = append(stream, raw...)
 	stream = append(stream, id3v1Tag()...)
 
-	// S16 ground truth for the warm backward seek below (this decoder emits the
-	// default S16), taken from the trailer-carrying stream rather than the clean
-	// one. The two are not interchangeable: the header walk counts all 58 frames
-	// (a header needs no confirmation), but the decode drops the last one,
-	// because confirming a frame needs the header that follows it and the "TAG"
-	// trailer supplies none. That gap is pre-existing behaviour, orthogonal to
-	// the seek path; what matters here is that the warm seek reproduces the same
-	// bytes a full decode of this stream produces.
-	wantS16 := decodeAllBytes(t, bytes.NewReader(stream))
+	// S16 ground truth for the seeks below (this decoder emits the default S16),
+	// taken from the clean stream. The header walk counts all 58 frames (a header
+	// needs no confirmation) and the decode keeps the last frame although the
+	// "TAG" trailer follows it, so the trailer stream decodes to the same bytes
+	// and the walk's end is the decoded end.
+	wantS16 := decodeAllBytes(t, bytes.NewReader(raw))
+	if got := decodeAllBytes(t, bytes.NewReader(stream)); !bytes.Equal(got, wantS16) {
+		t.Fatalf("trailer stream decodes to %d bytes, want the clean stream's %d", len(got), len(wantS16))
+	}
 
 	d, err := NewDecoder(noLenSeeker{bytes.NewReader(stream)})
 	if err != nil {
@@ -492,6 +492,20 @@ func TestSeekTrailerLandsAtEnd(t *testing.T) {
 	}
 	if want := wantS16[back*int64(ch)*bytesPerS16Sample:]; !bytes.Equal(gotS16, want) {
 		t.Fatalf("warm backward seek decoded %d bytes, want %d (bit-exact tail of the clean decode)", len(gotS16), len(want))
+	}
+
+	// A seek into the final frame, which the "TAG" trailer follows, must land
+	// and read the clean stream's last samples.
+	nearEnd := trueEnd - 10
+	if landedEnd, eerr := d.SeekToSample(nearEnd); eerr != nil || landedEnd != nearEnd {
+		t.Fatalf("SeekToSample(%d) into the last frame = (%d, %v), want (%d, nil)", nearEnd, landedEnd, eerr, nearEnd)
+	}
+	gotEnd, err := io.ReadAll(d)
+	if err != nil {
+		t.Fatalf("ReadAll after the seek into the last frame: %v", err)
+	}
+	if want := wantS16[nearEnd*int64(ch)*bytesPerS16Sample:]; !bytes.Equal(gotEnd, want) {
+		t.Fatalf("seek into the last frame decoded %d bytes, want %d (the clean decode's last 10 samples)", len(gotEnd), len(want))
 	}
 }
 

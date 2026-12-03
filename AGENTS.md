@@ -7,13 +7,13 @@ Orientation for coding agents and automated reviewers working on this repository
 `github.com/tphakala/go-mp3` is a pure-Go MP3 codec: an MPEG-1/2/2.5 Layer III decoder and an MPEG-1 Layer III CBR encoder, without cgo. It is MIT licensed and a sibling to go-flac, go-opus, go-aac and go-wav. It aims to:
 
 1. **Build anywhere Go builds.** No cgo, no system codec library. SIMD kernels are optional and gated by a build tag.
-2. **Produce identical bytes on every architecture.** Decoder output is bit-exact against the pinned minimp3 oracle on amd64 and arm64; encoder output is bit-exact against committed goldens on both, with and without SIMD.
-3. **Stay clean-room.** The decoder derives only from minimp3 (CC0-1.0), the encoder only from ISO/IEC 11172-3 and published papers, so the whole module can be MIT.
+2. **Produce identical bytes on every architecture.** The decoder port's output is bit-exact against the pinned minimp3 oracle on amd64 and arm64, and the public decoder additionally keeps in-sync frames the oracle drops (see Decoder details); encoder output is bit-exact against committed goldens on both, with and without SIMD.
+3. **Stay clean-room.** The decoder port derives only from minimp3 (CC0-1.0), and the in-sync rule on top of it is the project's own; the encoder only from ISO/IEC 11172-3 and published papers, so the whole module can be MIT.
 
 | Component | Package | Status |
 |---|---|---|
-| Frame decoder | `mp3` (`NewDecoder`, `DecodeFrame` returning `(n, FrameInfo, error)`, `Reset`; sentinels `ErrCorruptStream`, `ErrUnsupported`) | complete: MPEG-1/2/2.5 Layer III to float PCM, bit-exact on amd64 and arm64 across the fixtures and the ISO conformance corpus, fuzzed, resync-tested, zero-alloc in steady state |
-| Streaming container | `pcm` (`NewDecoder`, `Read`, `WriteTo`, `SeekToSample`, `Reset`, `Info`, `WithF32`; `DecodeInterleaved`, `DecodeInterleavedLimit`) | complete: ID3v2 skip and ID3v1 trailer, S16 by default or float32 via `WithF32`, Xing/Info/VBRI/LAME tag parsing, gapless trim, bounded resync, clean-end and truncation detection, bit-exact `SeekToSample` |
+| Frame decoder | `mp3` (`NewDecoder`, `DecodeFrame` returning `(n, FrameInfo, error)`, `Reset`; sentinels `ErrCorruptStream`, `ErrUnsupported`) | complete: MPEG-1/2/2.5 Layer III to float PCM, the port bit-exact against the oracle on amd64 and arm64 across the fixtures and the ISO conformance corpus, plus the in-sync rule that keeps the last frame before a trailer, fuzzed, resync-tested, zero-alloc in steady state |
+| Streaming container | `pcm` (`NewDecoder`, `Read`, `WriteTo`, `SeekToSample`, `Reset`, `Info`, `WithF32`; `DecodeInterleaved`, `DecodeInterleavedLimit`) | complete: ID3v2 skip, trailing tags and junk decoded through once more than 10 frames precede them since the start or the last resync, with the exceptions the `DecodeFrame` godoc lists and a trailer over the resync budget (about 128 KiB) ending in `ErrCorruptStream` (ID3v1 excluded from the CBR duration estimate), S16 by default or float32 via `WithF32`, Xing/Info/VBRI/LAME tag parsing, gapless trim, bounded resync, clean-end and truncation detection, bit-exact `SeekToSample` |
 | Frame encoder | `mp3` (`NewEncoder`, `EncodeFrame`, `Reset`, `Drained`, `Delay`, `TotalDelay`, `Stats`, `EncoderConfig`) | complete: CBR MPEG-1 Layer III at 32/44.1/48 kHz, mono or L/R stereo, the 14 legal CBR bitrates; quality tuning is the open work |
 | Streaming encoder | `pcm` (`NewEncoder`, `EncodeInterleaved`, `EncodeInterleavedContext`, `Config`) | complete: writes a Xing/Info + LAME gapless tag by default, cancellable one-shot |
 | Quality harness | `tools/quality`, metrics in `internal/quality` | complete: black-box comparison against LAME (`lame` binary or ffmpeg's libmp3lame, `-reference auto\|lame\|ffmpeg`), plus a lame-free regression gate in CI |
@@ -23,6 +23,7 @@ Non-goals: Layer I and II decoding, VBR encoding.
 ### Decoder details
 
 - Gapless trim applies encoder delay plus the standard 529-sample decoder delay at the head and the padding less that delay at the tail, clamped at zero: the window ffmpeg and mpg123 apply. `Info` reports the raw tag fields, not the applied window.
+- In-sync rule (`internal/dec/insync.go`, outside the port, applied only by `mp3.Decoder.DecodeFrame`): a frame that matches the cached header and lies complete in the input is handed to the port as exactly its own bytes, so the fast path decodes it with the carried state even when non-frame bytes (a tag, padding, junk) follow it. minimp3 drops such a frame, so the public decoder differs from the oracle there, and on corrupt or spliced input; the oracle differentials exercise the port alone. A free-format frame is kept only when no header of the same format starts anywhere after its own header in the input, since the latched frame size may be stale in either direction; a lookalike header inside the frame's payload makes the rule defer, and the frame is then dropped as minimp3 drops it. Cold start is not covered: the first frame of a stream or after a resync still needs the port's chain of confirming headers, so a stream of 10 or fewer frames followed by a trailer may decode nothing.
 - Bounded resync surfaces `ErrCorruptStream`. A short final frame at true end of stream is reported as corruption, not silently accepted: at that point lost data and a legitimately short frame cannot be told apart.
 
 ### Encoder details
@@ -55,7 +56,7 @@ The design rules below are not part of this: they are the library's contract and
 
 A change that violates one is wrong even if tests pass.
 
-1. **MIT provenance.** The decoder derives only from the pinned minimp3 (CC0-1.0) vendored under `tools/oracle/`; the encoder derives only from ISO/IEC 11172-3 and published papers. Never open LAME, Shine, dist10, libmad, mpg123, FFmpeg or Helix source. LAME, ffmpeg, mpg123 and the harness's optional `visqol` and `peaq-odg` scorers are black-box binaries only. See PROVENANCE.md.
+1. **MIT provenance.** The decoder port derives only from the pinned minimp3 (CC0-1.0) vendored under `tools/oracle/`, and `internal/dec/insync.go` is the project's own addition with no other source; the encoder derives only from ISO/IEC 11172-3 and published papers. Never open LAME, Shine, dist10, libmad, mpg123, FFmpeg or Helix source. LAME, ffmpeg, mpg123 and the harness's optional `visqol` and `peaq-odg` scorers are black-box binaries only. See PROVENANCE.md.
 2. **Two separate provenance tracks.** `internal/enc` must never import `internal/dec`. The one sanctioned exception is test code in `internal/dec` (the `encx_*_test.go` files) that imports `internal/enc` to check the forward transforms against the decoder's inverse.
 3. **ISO conformance vectors are never committed.** They are fetched by `scripts/fetch-vectors.sh` into the gitignored `testdata/vectors/`.
 4. **Bit-exactness discipline for all DSP code.** Block FMA fusion with an explicit `float32(a*b)` (or `float64(a*b)`) conversion on any product feeding a `+` or `-`. A bare two-statement local (`t := a*b; t + c`) does NOT block fusion in Go: the compiler fuses across statements (verified via `GOARCH=arm64 go build -gcflags=-S`). The amd64 default `GOAMD64=v1` has no FMA instruction, so fusion bugs are invisible there and only the arm64 legs in CI catch them. Match C double-promotion and upstream operation order in the decoder port.
@@ -77,7 +78,8 @@ internal/bits/         Bit reader and writer
 internal/dec/          minimp3 port: header, sideinfo, scalefactors, huffman, stereo, reorder,
                        imdct, synth; dumps_test.go and conformance_test.go are the oracle and
                        ISO differentials; encx_*_test.go check encoder transforms against the
-                       decoder's inverse
+                       decoder's inverse; insync.go is the project's own in-sync rule, outside
+                       the port, used only by the public Decoder
 internal/enc/          Clean-room encoder: filterbank, mdct, psymodel (model 2), blockswitch,
                        stereo, quantize, loop (rate control), huffman, reservoir, frame;
                        detmath.go plus the *tables.go hex-float tables; SIMD kernels in
@@ -110,7 +112,7 @@ testdata/fixtures/     Committed LAME-encoded fixtures and two corrupt streams
 
 ## Testing approach
 
-- **Decoder oracle differentials.** Every decoder unit has an oracle dump hook (patch-based, in `tools/oracle/hooks.patch`, never editing the pristine `minimp3.h`) and a differential test that byte-compares Go output against the oracle. `task oracle:build` then `task oracle:dump` regenerates the gitignored dumps; the differential tests skip without them, or fail loudly under `MP3_REQUIRE_DUMPS=1`. `task diff` fetches vectors, builds and dumps the oracle, and runs the oracle and conformance tests. The Oracle workflow runs this on both arches.
+- **Decoder oracle differentials.** Every ported decoder unit has an oracle dump hook (patch-based, in `tools/oracle/hooks.patch`, never editing the pristine `minimp3.h`) and a differential test that byte-compares Go output against the oracle. `task oracle:build` then `task oracle:dump` regenerates the gitignored dumps; the differential tests skip without them, or fail loudly under `MP3_REQUIRE_DUMPS=1`. `task diff` fetches vectors, builds and dumps the oracle, and runs the oracle and conformance tests. The Oracle workflow runs this on both arches. `internal/dec/insync.go` is not a port and has no oracle counterpart, since minimp3 drops the frames it keeps; the public-API tests in `decoder_test.go` and `pcm` pin it against the tagless decode instead.
 - **Encoder goldens.** `TestEncodeGolden`, `TestEncodeGoldenTransient`, `TestEncodeGoldenForcedLR` and `TestEncodeGoldenShortPaths` in `internal/enc` (`encoder_test.go`, `encoder_lrguard_test.go`, `encoder_golden_short_test.go`) freeze sha256 of full encoded streams; the last one covers short-block runs (stereo, mismatched channel block types, M/S frames with short granules) through the rate loop. With them every encoder unit lands with a round-trip SNR gate, a zero-alloc `EncodeFrame` gate, structural validation, and the ffmpeg/mpg123 compat gate in CI.
 - **Quality gate.** `TestQualityBaseline` (`MP3_QUALITY_BASELINE=1`, `task quality:gate`) re-measures go-mp3's own objective quality on a small deterministic corpus and fails when a metric regresses past tolerance against `tools/quality/testdata/baseline.json`. It needs no external binary and runs in the test job on both arches. Refresh the baseline deliberately with `task quality:gate:update` on amd64 and review the diff. `TestQualityGateActivatedInCI` fails if the CI env line that enables the gate disappears, and a `TestMain` in `tools/quality` fails the CI test step when the gate env is set under GitHub Actions but `TestQualityBaseline` was filtered out (a step that drops `./tools/quality` from its package list is not caught).
 - **Throughput gate.** `TestThroughputGate` (`MP3_THROUGHPUT_GATE=1`, `task throughput:gate`) encodes four deterministic 3 s programs and fails when one is under its realtime-factor floor, aborting early so a failing run costs seconds. CI runs it in its own `-p 1` step on both arches; `TestThroughputGateActivatedInCI` fails if the ci.yml env line disappears. The floors and their measurements are documented in `throughput_gate_test.go`.
@@ -165,7 +167,7 @@ Flag these, they are real defects here:
 
 - Any break of the design rules above, above all a product feeding `+` or `-` without an explicit float conversion, a libm transcendental in `internal/enc`, or an `internal/enc` import of `internal/dec`.
 - A change to production encoder code that moves the goldens outside a declared quality-tuning PR, or a quality-tuning PR without a before/after `task quality` summary.
-- A decoder change without a matching oracle differential, or a differential that cannot fail.
+- A change to a ported decoder unit without a matching oracle differential, or a differential that cannot fail.
 - An allocation on the steady-state decode or encode path.
 - A SIMD kernel without a parity test against its pure-Go reference, or one that changes output with `-tags noasm`.
 - An exported API that diverges from the go-flac/go-opus/go-aac shape without a stated reason.

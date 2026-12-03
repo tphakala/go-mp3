@@ -32,8 +32,8 @@ type FrameInfo struct {
 	// SampleRate is the sample rate in samples per second.
 	SampleRate int
 	// Layer is the MPEG audio layer (1, 2, or 3) of a recognized frame
-	// header, or 0 if DecodeFrame found no frame header in data at all.
-	// This decoder produces samples only for Layer 3.
+	// header, or 0 if DecodeFrame could not confirm a frame in data (see
+	// DecodeFrame). This decoder produces samples only for Layer 3.
 	Layer int
 	// Bitrate is the frame's bitrate in kilobits per second.
 	Bitrate int
@@ -73,18 +73,38 @@ func NewDecoder() *Decoder {
 // the position reaches the end of the buffered data, whichever comes
 // first: a search that finds nothing consumes the rest of data in one
 // call, exactly like TestFullStreamMatchesOracle's loop in internal/dec).
+//
+// A frame that continues the stream the previous call decoded, and lies
+// complete in data, is decoded even when what follows it is not a frame
+// (an ID3v1 or APEv2 tag, padding, junk, the start of a different stream).
+// So the last frame before a trailer is returned, and the next call
+// consumes the trailer with info.Layer == 0. This rule is go-mp3's own
+// addition to the minimp3 port, which confirms a frame only by the header
+// after it. The first frame of a stream, or the first after a resync, still
+// needs confirming frames after it or must end exactly at the end of data,
+// so a stream of only a few frames followed by a trailer may decode
+// nothing. In a free-format stream, whose header does not carry the frame
+// size, this rule keeps the frame only when no header of the same format
+// starts anywhere after its own header in data. If a trailer happens to
+// begin with four bytes that form a valid header of the stream's own format
+// and is at least one frame long, those bytes are decoded as one more frame
+// (up to 1152 samples per channel of noise); ID3v1, APEv2 with a header,
+// Lyrics3, ID3v2 and zero padding never begin that way.
+//
 // The return values combine as follows:
 //
 //   - n > 0: a Layer III frame was decoded; pcm[:n*info.Channels] holds
 //     the interleaved samples, and err is nil.
 //   - n == 0, info.FrameBytes == 0: data was empty; there is nothing left
 //     to search. err is nil; this is the stream-end signal, not an error.
-//   - n == 0, info.FrameBytes > 0, info.Layer == 0: no frame header was
-//     recognized anywhere in data, so it was all treated as skippable
-//     bytes (e.g. leading garbage, an ID3 tag, or trailing padding). This
-//     is normal, not an error; err is nil, and the caller advances by
-//     info.FrameBytes as usual (a streaming caller would instead append
-//     more data and retry, since nothing conclusive was found).
+//   - n == 0, info.FrameBytes > 0, info.Layer == 0: no frame could be
+//     confirmed in data (no frame header at all, a frame cut short at the
+//     end of data, or a frame with no stream context and nothing after it
+//     confirming it), so it was all treated as skippable bytes (e.g.
+//     leading garbage, an ID3 tag, or trailing padding). This is normal,
+//     not an error; err is nil, and the caller advances by info.FrameBytes
+//     as usual (a streaming caller would instead append more data and
+//     retry, since nothing conclusive was found).
 //   - n == 0, info.FrameBytes > 0, info.Layer == 3: a Layer III frame was
 //     found and consumed but produced no samples. This is normal during
 //     MP3 resync (e.g. right after a stream cut) and is not an error; err
@@ -94,6 +114,9 @@ func NewDecoder() *Decoder {
 //     it. err is ErrUnsupported; the caller can still advance by
 //     info.FrameBytes to skip over it.
 func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo, err error) {
+	if size := d.d.InSyncFrameSize(data); size > 0 {
+		data = data[:size]
+	}
 	var di dec.FrameInfo
 	samples := d.d.DecodeFrame(data, pcm, &di)
 

@@ -14,6 +14,11 @@ oracle build). Dump hooks live only in tools/oracle/hooks.patch and are
 applied into a build-time copy; the decoder port derives from the
 pristine pin.
 
+internal/dec/insync.go is this project's own addition, not derived from
+minimp3 or any other decoder: it lets the public Decoder keep a frame that
+continues the stream when non-frame bytes follow it. The port's functions are
+unchanged by it.
+
 ## Oracle build
 
 Differential gates compare against a harness built from the vendored pin

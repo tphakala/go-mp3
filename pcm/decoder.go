@@ -638,8 +638,11 @@ func (d *Decoder) handleNoFrame(window, skipped int) (newWindow, newSkipped int,
 // The offset is the only usable signal: an adversarial trailer can carry a header
 // byte-identical to a real frame of this stream, so no sample-rate or side-info
 // check separates them, and a minimum-length check would wrongly reject a real
-// frame truncated down to a handful of bytes. A complete-but-unconfirmable final
-// frame (all its bytes present) still reports false, a clean end.
+// frame truncated down to a handful of bytes. A complete final frame that
+// continues the stream is decoded and consumed by mp3.DecodeFrame even when a
+// trailer follows it, so the leftover seen here then begins with the trailer. A
+// complete final frame with no stream context (all its bytes present, nothing
+// confirming it) still reports false, a clean end.
 func truncatedFrame(buf []byte) bool {
 	length, ok := frameLength(buf)
 	return ok && length > len(buf)

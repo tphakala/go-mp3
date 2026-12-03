@@ -94,9 +94,11 @@ func FuzzStreamDecode(f *testing.F) {
 	// A real, constructible stream paired with the seek-index extremes, so
 	// SeekToSample's saturate-rather-than-overflow arithmetic runs against a
 	// live Decoder even under plain `go test` (which only replays seeds,
-	// never mutates them): sampleIndex >= 0 and TotalSamples known clamps to
-	// seekToEnd; unknown total instead reaches rawTarget's own overflow
-	// check. sine44s_32.mp3 is a small, tag-less, exact-CBR fixture already
+	// never mutates them): its TotalSamples is an estimate, which never
+	// clamps, so MaxInt64 reaches rawTarget's own overflow check and the
+	// walk's saturated landing at the true end; the Info-tagged sine44s_128
+	// seed below has an exact total and takes the clamp to seekToEnd.
+	// sine44s_32.mp3 is a small, tag-less, exact-CBR fixture already
 	// relied on elsewhere in this package (robustness_test.go,
 	// decoder_test.go) for constructing cleanly. It is committed, so a read
 	// failure means a broken checkout, not an optional seed: fail loudly
@@ -108,6 +110,11 @@ func FuzzStreamDecode(f *testing.F) {
 	f.Add(bytes.Clone(liveStream), int64(math.MaxInt64))
 	f.Add(bytes.Clone(liveStream), int64(math.MinInt64))
 	f.Add(bytes.Clone(liveStream), int64(-1))
+	exactStream, err := os.ReadFile(sine44s128)
+	if err != nil {
+		f.Fatalf("reading %s: %v", sine44s128, err)
+	}
+	f.Add(exactStream, int64(math.MaxInt64))
 
 	// A short tagged stream: the first 3 frames of liveStream, then an APEv2
 	// tag and an ID3v1 tag, so the fuzzer starts from input the decoder's

@@ -107,123 +107,226 @@ func TestSeekToSampleWithTOC(t *testing.T) {
 	}
 }
 
-// TestSeekAfterLeadingGarbage prefixes a tag-less CBR stream with leading
-// garbage (no sync word). T6 makes such a stream decode by resyncing to the
-// first real frame; this asserts the seek path stays consistent. audioStart
-// must advance past the garbage so the frame-header walk starts at the first
-// real frame (otherwise frameOffsets reads a garbage byte as a header,
-// frameLength fails, and SeekToSample latches "undecodable frame header"), and
-// firstFrameBytes must exclude the garbage so the CBR total is right and the
-// target is not wrongly clamped. Landing must be bit-exact vs a clean decode.
-func TestSeekAfterLeadingGarbage(t *testing.T) {
-	raw := readFixture(t, sine44s32)
-	whole, ch, total := readAllFloat32(t, bytes.NewReader(raw))
-	if total == 0 {
-		t.Fatalf("%s has no known TotalSamples; the seek test needs one", sine44s32)
+// frameStarts returns the offset of every complete frame in b, walking frame
+// headers from offset 0 until one does not size or runs past the end.
+func frameStarts(b []byte) []int {
+	var offs []int
+	for p := 0; ; {
+		l, ok := frameLength(b[p:])
+		if !ok || p+l > len(b) {
+			return offs
+		}
+		offs = append(offs, p)
+		p += l
 	}
+}
 
-	garbage := make([]byte, 1000) // zero bytes: no frame sync anywhere
-	stream := make([]byte, 0, len(garbage)+len(raw))
-	stream = append(stream, garbage...)
-	stream = append(stream, raw...)
+// seekReadF32 seeks a fresh WithF32 decoder over src to target and returns the
+// sample it landed on and every sample Read emits after it, failing the test on
+// any error.
+func seekReadF32(t *testing.T, src io.Reader, target int64) (landed int64, out []float32) {
+	t.Helper()
+	d, err := NewDecoder(src, WithF32())
+	if err != nil {
+		t.Fatalf("NewDecoder(WithF32): %v", err)
+	}
+	landed, err = d.SeekToSample(target)
+	if err != nil {
+		t.Fatalf("SeekToSample(%d): %v", target, err)
+	}
+	b, err := io.ReadAll(d)
+	if err != nil {
+		t.Fatalf("ReadAll after SeekToSample(%d): %v", target, err)
+	}
+	return landed, float32BytesFromLE(t, b)
+}
 
-	for _, tc := range seekFractions {
-		t.Run(tc.name, func(t *testing.T) {
-			target := total * tc.num / tc.den
+// TestSeekAfterLeadingGarbage prefixes a tag-less CBR stream and a Xing+LAME
+// stream with leading garbage (no sync word), short enough that the first
+// frame is found in the first search window and long enough that it is not
+// (the decoder discards most of that window before it finds the frame). The
+// frame-header walk must start at the first real frame, so the CBR estimate,
+// the landing and the output equal the clean stream's.
+func TestSeekAfterLeadingGarbage(t *testing.T) {
+	for _, fixture := range []string{sine44s32, sine44s128} {
+		raw := readFixture(t, fixture)
+		whole, ch, total := readAllFloat32(t, bytes.NewReader(raw))
+		if total == 0 {
+			t.Fatalf("%s has no known TotalSamples; the seek test needs one", fixture)
+		}
+		for _, garbageLen := range []int{1000, 2 * resyncWindowBytes} {
+			stream := slices.Concat(make([]byte, garbageLen), raw) // zero bytes: no frame sync
+			for _, tc := range seekFractions {
+				t.Run(fmt.Sprintf("%s/garbage %d/%s", fixture, garbageLen, tc.name), func(t *testing.T) {
+					target := total * tc.num / tc.den
+					d, err := NewDecoder(bytes.NewReader(stream))
+					if err != nil {
+						t.Fatalf("NewDecoder: %v", err)
+					}
+					if got := int64(d.Info().TotalSamples); got != total {
+						t.Fatalf("TotalSamples with leading garbage = %d, want %d", got, total)
+					}
+					landed, got := seekReadF32(t, bytes.NewReader(stream), target)
+					if landed != target {
+						t.Fatalf("SeekToSample landed on %d, want %d", landed, target)
+					}
+					assertF32Equal(t, got, whole[target*int64(ch):],
+						fmt.Sprintf("post-seek decode after leading garbage at %d", target))
+				})
+			}
+		}
+	}
+}
 
-			d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+// TestSeekLeadingNoSampleFrames covers streams whose first frames decode to no
+// samples because their main data lies in a bit reservoir the stream does not
+// carry (a stream cut from a longer one). Read emits nothing for them, and the
+// seek timeline must agree: SeekToSample(s) lands on Read's sample s, bit for
+// bit, and an exact TotalSamples equals what Read emits.
+func TestSeekLeadingNoSampleFrames(t *testing.T) {
+	plain128 := plainCBRFrames(t, sine44s128)
+	cut5 := plain128[frameStarts(plain128)[5]:] // 2 leading no-sample frames
+
+	// The tagged stream with its first audio frame removed: the next frame
+	// relies on the reservoir, and the Info frame count is rewritten to the
+	// frames that remain, so the total is exact and the LAME window applies.
+	tagged := readFixture(t, sine44s128)
+	audio := len(tagged) - len(plain128) // offset of the first audio frame
+	tagOffs := frameStarts(tagged[audio:])
+	cutTagged := slices.Concat(tagged[:audio], tagged[audio+tagOffs[1]:])
+	cutTagged = setInfoFrameCount(t, cutTagged, uint32(len(tagOffs)-1)) //nolint:gosec // G115: a fixture's frame count.
+
+	rows := []struct {
+		name   string
+		stream []byte
+	}{
+		{"tagless 16 kHz, 1 lead frame", plainCBRFrames(t, sine44s32)},
+		{"44.1 kHz cut at frame 5, 2 lead frames", cut5},
+		{"xing and lame, first audio frame removed", cutTagged},
+		// Two no-sample frames confirmed on their own before a tag, then junk
+		// and the real stream: the anchor must move to the real stream.
+		{"lead run, tag and junk before the stream", slices.Concat(
+			cut5[:frameStarts(cut5)[2]], tagtest.ID3v1(), tagtest.Filler(20000), plain128)},
+	}
+	for _, row := range rows {
+		for _, garbageLen := range []int{0, 1000} {
+			t.Run(fmt.Sprintf("%s/garbage %d", row.name, garbageLen), func(t *testing.T) {
+				stream := slices.Concat(make([]byte, garbageLen), row.stream)
+				d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+				if err != nil {
+					t.Fatalf("NewDecoder: %v", err)
+				}
+				b, err := io.ReadAll(d)
+				if err != nil {
+					t.Fatalf("ReadAll: %v", err)
+				}
+				whole, ch := float32BytesFromLE(t, b), d.Info().Channels
+				emitted := int64(len(whole) / ch)
+				if got := int64(d.Info().TotalSamples); got != emitted {
+					t.Fatalf("TotalSamples = %d, want %d (what Read emits)", got, emitted)
+				}
+				spf := int64(samplesPerFrame(d.Info().SampleRate))
+				for _, s := range []int64{0, 1, spf - 1, spf, emitted / 2, emitted - 1} {
+					landed, got := seekReadF32(t, bytes.NewReader(stream), s)
+					if landed != s {
+						t.Fatalf("SeekToSample(%d) landed on %d", s, landed)
+					}
+					assertF32Equal(t, got, whole[s*int64(ch):], fmt.Sprintf("post-seek decode at %d", s))
+				}
+			})
+		}
+	}
+}
+
+// TestSeekEstimatedTotalIsNotTheEnd pins that a byte-length estimate of
+// TotalSamples never ends a seek: without a frame count the walk finds where
+// the frames end, so a seek lands on min(target, emitted) whether the
+// estimate is low or high, and the output equals Read's tail.
+func TestSeekEstimatedTotalIsNotTheEnd(t *testing.T) {
+	plain128 := plainCBRFrames(t, sine44s128)
+
+	// Frame 0 padded by one byte: dividing by its size undercounts, dividing
+	// by the nominal frame size does not.
+	paddedFirst := slices.Clone(plain128)
+	first := frameStarts(paddedFirst)[1]
+	paddedFirst[2] |= 0x02 // padding bit
+	paddedFirst = slices.Concat(paddedFirst[:first], []byte{0}, paddedFirst[first:])
+
+	// One 320 kbps frame, then the 128 kbps stream: the estimate divides by the
+	// large first frame and comes out far below what Read emits.
+	plain320 := plainCBRFrames(t, fixturesDir+"/sine44s_320.mp3")
+	bigFirst := slices.Concat(plain320[:frameStarts(plain320)[1]], plain128)
+
+	rows := []struct {
+		name       string
+		stream     []byte
+		exactTotal bool
+	}{
+		{"padded first frame", paddedFirst, true},
+		{"trailing junk", slices.Concat(plain128, tagtest.Filler(5000)), false},
+		{"large first frame", bigFirst, false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			d, err := NewDecoder(bytes.NewReader(row.stream), WithF32())
 			if err != nil {
-				t.Fatalf("NewDecoder(WithF32): %v", err)
+				t.Fatalf("NewDecoder: %v", err)
 			}
-			if got := int64(d.Info().TotalSamples); got != total {
-				t.Fatalf("TotalSamples with leading garbage = %d, want %d (garbage not excluded from the CBR span)", got, total)
-			}
-			landed, err := d.SeekToSample(target)
+			est := int64(d.Info().TotalSamples)
+			b, err := io.ReadAll(d)
 			if err != nil {
-				t.Fatalf("SeekToSample(%d): %v", target, err)
+				t.Fatalf("ReadAll: %v", err)
 			}
-			if landed != target {
-				t.Fatalf("SeekToSample landed on %d, want %d", landed, target)
+			whole, ch := float32BytesFromLE(t, b), d.Info().Channels
+			emitted := int64(len(whole) / ch)
+			if row.exactTotal && est != emitted {
+				t.Fatalf("TotalSamples = %d, want %d (what Read emits)", est, emitted)
 			}
-			gotBytes, err := io.ReadAll(d)
-			if err != nil {
-				t.Fatalf("ReadAll after seek: %v", err)
+			for _, s := range []int64{emitted - 1153, emitted - 1, emitted, est, est + 500} {
+				landed, got := seekReadF32(t, bytes.NewReader(row.stream), s)
+				if want := min(s, emitted); landed != want {
+					t.Fatalf("SeekToSample(%d) landed on %d, want %d (estimate %d, emitted %d)", s, landed, want, est, emitted)
+				}
+				assertF32Equal(t, got, whole[landed*int64(ch):], fmt.Sprintf("post-seek decode at %d", s))
 			}
-			assertF32Equal(t, float32BytesFromLE(t, gotBytes), whole[target*int64(ch):],
-				fmt.Sprintf("post-seek decode after leading garbage at %d", target))
 		})
 	}
 }
 
-// TestSeekAfterLeadingGarbageZeroFirstFrame covers the case the raw-fixture test
-// above misses: the first confirmed post-garbage frame decodes with n == 0.
-// plainCBRFrames strips the fixture's own frame 0, so the first remaining frame
-// is reservoir-dependent and yields no samples; with leading garbage, its
-// fi.FrameOffset (the garbage length) must still be folded into audioStart before
-// the n == 0 skip consumes it, or audioStart stays 0 (pointing into the garbage),
-// TotalSamples is inflated, and SeekToSample latches "undecodable frame header".
-//
-// It cannot assert "bit-exact vs decode-from-start-and-slice" the way the raw
-// test does: a leading n == 0 frame makes the CBR TotalSamples (which counts that
-// frame) exceed the emitted sample count, so SeekToSample's frame index is offset
-// by one frame from the sliced timeline even on a clean decode (a pre-existing
-// limitation, orthogonal to this fix). Instead it asserts the garbage stream is
-// indistinguishable from the clean one: identical TotalSamples and identical seek
-// landing and output, which isolates exactly the leading-garbage handling.
-func TestSeekAfterLeadingGarbageZeroFirstFrame(t *testing.T) {
-	base := plainCBRFrames(t, sine44s32)
+// failingSeeker implements io.Seeker but fails every Seek, as a pipe *os.File
+// does.
+type failingSeeker struct{ r io.Reader }
 
-	clean, err := NewDecoder(bytes.NewReader(base))
+func (f failingSeeker) Read(p []byte) (int, error) { return f.r.Read(p) }
+
+func (failingSeeker) Seek(int64, int) (int64, error) {
+	return 0, errors.New("pcm_test: illegal seek")
+}
+
+// TestSeekUnknownPositionUnsupported pins that a source that implements
+// io.Seeker but cannot report its position is treated as not seekable:
+// SeekToSample returns ErrSeekUnsupported without touching it, no length is
+// estimated, and the decoder stays usable.
+func TestSeekUnknownPositionUnsupported(t *testing.T) {
+	raw := readFixture(t, sine44s32)
+	want := decodeAllBytes(t, readerOnly{bytes.NewReader(raw)})
+
+	d, err := NewDecoder(failingSeeker{bytes.NewReader(raw)})
 	if err != nil {
-		t.Fatalf("NewDecoder(clean): %v", err)
+		t.Fatalf("NewDecoder: %v", err)
 	}
-	total := int64(clean.Info().TotalSamples)
-	if total == 0 {
-		t.Fatalf("plainCBRFrames(%s) has no TotalSamples", sine44s32)
+	if got := d.Info().TotalSamples; got != 0 {
+		t.Fatalf("TotalSamples = %d, want 0 (length unknown)", got)
 	}
-
-	garbage := make([]byte, 1000) // zero bytes: no frame sync anywhere
-	stream := make([]byte, 0, len(garbage)+len(base))
-	stream = append(stream, garbage...)
-	stream = append(stream, base...)
-
-	garb, err := NewDecoder(bytes.NewReader(stream))
+	if _, err := d.SeekToSample(1000); !errors.Is(err, ErrSeekUnsupported) {
+		t.Fatalf("SeekToSample = %v, want ErrSeekUnsupported", err)
+	}
+	got, err := readAllFromDecoder(d)
 	if err != nil {
-		t.Fatalf("NewDecoder(garbage): %v", err)
+		t.Fatalf("Read after the refused seek: %v", err)
 	}
-	if got := int64(garb.Info().TotalSamples); got != total {
-		t.Fatalf("TotalSamples with leading garbage + n==0 first frame = %d, want %d (garbage not excluded)", got, total)
-	}
-
-	seekRead := func(src []byte, target int64) (int64, []byte) {
-		t.Helper()
-		d, err := NewDecoder(bytes.NewReader(src), WithF32())
-		if err != nil {
-			t.Fatalf("NewDecoder(WithF32): %v", err)
-		}
-		landed, err := d.SeekToSample(target)
-		if err != nil {
-			t.Fatalf("SeekToSample(%d): %v", target, err)
-		}
-		out, err := io.ReadAll(d)
-		if err != nil {
-			t.Fatalf("ReadAll after seek: %v", err)
-		}
-		return landed, out
-	}
-
-	for _, tc := range seekFractions {
-		t.Run(tc.name, func(t *testing.T) {
-			target := total * tc.num / tc.den
-			wantLanded, wantOut := seekRead(base, target)
-			gotLanded, gotOut := seekRead(stream, target)
-			if gotLanded != wantLanded {
-				t.Fatalf("seek landed = %d, want %d (clean-stream landing)", gotLanded, wantLanded)
-			}
-			if !bytes.Equal(gotOut, wantOut) {
-				t.Fatalf("post-seek output differs from clean stream: got %d bytes, want %d", len(gotOut), len(wantOut))
-			}
-		})
+	if !bytes.Equal(got, want) {
+		t.Fatalf("decode after the refused seek: %d bytes, want %d equal to a clean decode", len(got), len(want))
 	}
 }
 

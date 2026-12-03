@@ -406,16 +406,16 @@ func TestStreamingBytesAfterFrameMatchesFrameAPI(t *testing.T) {
 
 // TestStreamingTagTrailerDuration checks that the tags trailing the audio are
 // excluded from the CBR byte span, so they do not inflate the estimated frame
-// count. The audio is trimmed to the largest remainder modulo the frame size,
-// so any trailer byte counted as audio rolls the frame count up by one.
+// count. The audio is trimmed to just short of a whole number of nominal
+// frames, so a trailer counted as audio rolls the frame count up by one.
 func TestStreamingTagTrailerDuration(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	flen, ok := frameLength(plain)
 	if !ok {
 		t.Fatalf("frame header not decodable")
 	}
-	// Land base's length one byte short of a frame boundary so that a
-	// mis-counted trailer byte crosses into the next frame.
+	// 32525 bytes: 77.8 nominal frames of 417.96 bytes (128 kbps at 44.1 kHz),
+	// so the 128-byte ID3v1 tag counted as audio crosses into frame 78.
 	base := plain[:len(plain)-len(plain)%flen-1]
 
 	tests := []struct {

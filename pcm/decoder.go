@@ -191,23 +191,40 @@ type Decoder struct {
 	producedSamples uint64
 
 	// initialOffset is the source's absolute byte position when Reset ran,
-	// captured before any read when the source is an io.Seeker (0 otherwise).
-	// audioStart is the absolute offset where the first real audio frame
-	// begins: initialOffset plus the ID3v2 tag and any consumed Xing/Info tag
-	// frame. firstFrameBytes is the FrameBytes of the first frame emitted as
-	// audio. All three feed the CBR duration fallback (Step 3b) when no Xing
-	// tag supplies a frame count; anchoring on initialOffset makes the byte
-	// span correct for a pre-positioned file or an io.SectionReader, not just
-	// a source that starts at 0.
+	// captured before any read on a seekable source (0 otherwise). bufPos is
+	// the source offset of frameBuf[0]: it starts at initialOffset plus the
+	// leading ID3v2 tag and moves with every byte that leaves the front of
+	// frameBuf (consume, handleNoFrame's clear, reseek). Anchoring on
+	// initialOffset keeps every offset right for a pre-positioned file or an
+	// io.SectionReader, not just a source that starts at 0.
+	//
+	// audioStart is the source offset of the anchor frame: the first frame of
+	// the run that reaches the first frame yielding samples with no byte gap and
+	// no format change (see decodeNextFrame), so it skips leading junk and tag
+	// frames and may be a leading frame that decodes to no samples. The seek
+	// walk counts frames from it and the length estimate measures bytes from
+	// it. firstFrameBytes and firstBitrate (kbps, 0 for free format) are the
+	// anchor frame's size and bitrate, which the estimate divides by.
 	initialOffset   int64
+	bufPos          int64
 	audioStart      int64
 	firstFrameBytes int
+	firstBitrate    int
 
-	// firstFrameSeen marks that the first confirmed (non-tag) frame has been
-	// accounted for, so audioStart and firstFrameBytes are captured from it
-	// exactly once, whether or not it yielded samples (a reservoir-dependent
-	// first frame decodes with n == 0). See decodeNextFrame.
+	// firstFrameSeen marks that an anchor frame has been taken. leadSamples is
+	// the raw sample span of the leading frames that decoded to no samples:
+	// they emit nothing but keep their place in the raw timeline (see
+	// playStart).
 	firstFrameSeen bool
+	leadSamples    uint64
+
+	// totalExact marks that Info.TotalSamples comes from a Xing or VBRI frame
+	// count rather than the byte-length estimate; only an exact total ends a
+	// seek. trailerStart is the source offset where the tags recognized at the
+	// end of a seekable stream begin, or -1 when none were found or the length
+	// could not be measured.
+	totalExact   bool
+	trailerStart int64
 
 	// src is the raw source retained from Reset so SeekToSample can re-seek it
 	// (bufio.Reader alone cannot). seeker is that same source viewed as an
@@ -290,17 +307,24 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 	d.gaplessEnd = math.MaxUint64 // no tail trim until a LAME tag with a known total arms one
 	d.producedSamples = 0
 	d.initialOffset = 0
+	d.bufPos = 0
 	d.audioStart = 0
 	d.firstFrameBytes = 0
+	d.firstBitrate = 0
 	d.firstFrameSeen = false
+	d.leadSamples = 0
+	d.totalExact = false
+	d.trailerStart = -1
 
-	// Anchor the CBR byte-span accounting on the source's true starting
-	// position, captured before any read, so a pre-positioned file or an
-	// io.SectionReader is measured correctly. A SectionReader reports 0 here
-	// (its offsets are relative to the section), which is exactly right.
+	// Anchor every source offset on the source's true starting position,
+	// captured before any read, so a pre-positioned file or an io.SectionReader
+	// is measured correctly. A SectionReader reports 0 here (its offsets are
+	// relative to the section), which is exactly right. A source that cannot
+	// report its position (a pipe *os.File implements io.Seeker but fails every
+	// Seek) cannot be positioned by absolute offsets, so it is not seekable.
 	if seeker, ok := r.(io.Seeker); ok {
-		d.seeker = seeker
 		if cur, serr := seeker.Seek(0, io.SeekCurrent); serr == nil {
+			d.seeker = seeker
 			d.initialOffset = cur
 		}
 	}
@@ -310,7 +334,7 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 		d.err = err
 		return d.err
 	}
-	d.audioStart = d.initialOffset + skipped
+	d.bufPos = d.initialOffset + skipped
 
 	// Eagerly decode the first audio frame so Info() is valid immediately and
 	// its samples are queued for the first Read. decodeNextFrame checks the
@@ -324,18 +348,28 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 		return d.err // decodeNextFrame already latched d.err
 	}
 
-	// No Xing or VBRI tag frame count to derive TotalSamples from: fall back to
-	// a CBR estimate from the audio byte length, when the source allows it.
-	if (d.xing == nil || d.xing.frames == 0) && (d.vbri == nil || d.vbri.frames == 0) {
-		d.estimateCBRDuration(r)
+	// A frame count counts the leading frames that decode to no samples, which
+	// Read does not emit; leave them out so an exact total equals what Read
+	// emits. playStart() - gaplessStart is 0 unless they outlast the head trim.
+	if d.totalExact {
+		d.info.TotalSamples -= min(d.info.TotalSamples, d.playStart()-d.gaplessStart)
+	}
+
+	if d.seeker != nil {
+		d.probeEnd()
 		if d.err != nil {
-			// estimateCBRDuration latched a position-restore failure; surface it
-			// rather than returning a decoder that would read from a bad offset.
+			// probeEnd latched a position-restore failure; surface it rather
+			// than returning a decoder that would read from a bad offset.
 			return d.err
 		}
 	}
 	return nil
 }
+
+// playStart is the raw sample position of the first sample Read emits: the
+// head trim, or the end of the leading frames that decode to no samples when
+// they reach further. Playable sample s is raw sample s + playStart().
+func (d *Decoder) playStart() uint64 { return max(d.gaplessStart, d.leadSamples) }
 
 // Info returns the stream configuration. Valid after NewDecoder or Reset.
 func (d *Decoder) Info() Info { return d.info }
@@ -412,10 +446,12 @@ func (d *Decoder) fillTo(target int) {
 // Reslicing forward instead (frameBuf = frameBuf[n:]) would shrink the
 // capacity below maxFrameBytes, forcing the next fill to re-allocate the whole
 // buffer every frame; compaction keeps the steady-state decode allocation-free
-// and is the same retain-the-tail operation Task 6's resync window needs.
+// and is the same retain-the-tail operation Task 6's resync window needs. bufPos
+// advances by n, so it stays the source offset of frameBuf[0].
 func (d *Decoder) consume(n int) {
 	remaining := copy(d.frameBuf, d.frameBuf[n:])
 	d.frameBuf = d.frameBuf[:remaining]
+	d.bufPos += int64(n)
 }
 
 // finish reports the terminal outcome once no further frames can be produced
@@ -441,9 +477,12 @@ func (d *Decoder) finish() error {
 // unsupported layer).
 //
 // The very first Layer III frame it sees (per Reset call) is checked for a
-// Xing/Info tag before being consumed. A tag frame is metadata, not audio:
-// applyXing records it and the loop continues to the next frame without ever
-// packing its (meaningless) decoded samples into pending.
+// Xing/Info or VBRI tag before being consumed. A tag frame is metadata, not
+// audio: applyTagFrame records it and resets the frame decoder, and the loop
+// continues to the next frame without ever packing its (meaningless) decoded
+// samples into pending. Until a frame yields samples it also places the
+// anchor (audioStart) and counts the leading frames that decode to no samples
+// into the raw timeline.
 func (d *Decoder) decodeNextFrame() error {
 	if d.done {
 		return io.EOF
@@ -464,13 +503,30 @@ func (d *Decoder) decodeNextFrame() error {
 	// next frame was expected (see trailerAllowance). All three reset the moment
 	// a real frame is found.
 	window, garbageSkipped, allowance := d.decodeWindow(), 0, 0
+	// While no frame has yielded samples (only in Reset's first call, which
+	// returns only after emitting): prevEnd is the source offset where the
+	// previous confirmed non-tag frame ended and anchorRate the anchor frame's
+	// sample rate, so a gap or a format change moves the anchor. afterTag hands
+	// the frame after a Xing or VBRI tag frame to the reset decoder alone.
+	var prevEnd int64
+	var anchorRate int
+	afterTag := false
 	for {
 		d.fillTo(window)
 		if len(d.frameBuf) == 0 {
 			return d.finish() // reader exhausted, nothing buffered
 		}
 
-		n, fi, err := d.dec.DecodeFrame(d.frameBuf, d.sampleBuf)
+		in := d.frameBuf
+		if afterTag {
+			// A frame that fills its input is accepted without the confirming
+			// headers a short stream lacks, as after a reseek (decodeRawFrame).
+			afterTag = false
+			if l, ok := frameLength(in); ok && l <= len(in) {
+				in = in[:l]
+			}
+		}
+		n, fi, err := d.dec.DecodeFrame(in, d.sampleBuf)
 		if err != nil {
 			// A Layer I/II frame yields mp3.ErrUnsupported. This is terminal by
 			// choice: skipping and continuing would mask a malformed or mixed
@@ -508,57 +564,43 @@ func (d *Decoder) decodeNextFrame() error {
 
 		if !d.xingChecked && fi.Layer == 3 {
 			d.xingChecked = true
-			// The frame's own bytes start at fi.FrameOffset, not index 0: with
-			// leading garbage (or bytes DecodeFrame skipped to resync) the header
-			// is offset, so every tag parse must slice from there.
-			frame := d.frameBuf[fi.FrameOffset:fi.FrameBytes]
-			if xh, ok := parseXing(frame, fi.SampleRate, fi.Channels); ok {
-				d.applyXing(xh, fi.SampleRate)
-				// A LAME extension may follow the Xing fields; its encoder
-				// delay/padding arm the gapless trim. applyXing has already set
-				// the pre-trim TotalSamples applyLAME reads.
-				if delay, padding, lok := parseLAME(frame, xh.lameStart); lok {
-					d.applyLAME(delay, padding)
-				}
-				// The tag frame is not audio: exclude its bytes from the CBR
-				// audio-byte span so the Step-3b estimate does not count it.
-				d.audioStart += int64(fi.FrameBytes)
-				d.consume(fi.FrameBytes)
+			if d.applyTagFrame(fi) {
+				afterTag = true
 				continue // tag frame: metadata only, never emitted as audio
-			}
-			// A Fraunhofer VBRI tag sits at a fixed offset (36) rather than after
-			// the side info, so it is a distinct check. Like a Xing tag frame it
-			// carries metadata, not audio, and is excluded the same way.
-			if vh, ok := parseVBRI(frame); ok {
-				d.applyVBRI(vh, fi.SampleRate)
-				d.audioStart += int64(fi.FrameBytes)
-				d.consume(fi.FrameBytes)
-				continue // VBRI tag frame: metadata only, never emitted as audio
 			}
 		}
 
-		// Account for the first confirmed (non-tag) frame exactly once, BEFORE the
-		// n == 0 skip below consumes it. fi.FrameOffset is the leading garbage
-		// DecodeFrame skipped to resync onto this frame, and fi.FrameBytes -
-		// fi.FrameOffset is the frame's own size (a valid CBR divisor). audioStart
-		// must point at this frame's start so the T4 seek header-walk begins on a
-		// real sync word, not in the garbage where frameLength fails. This must run
-		// here, not in the SampleRate block, because a reservoir-dependent first
-		// frame decodes with n == 0 (common when frame 0 was stripped, or right
-		// after a resync): the n == 0 continue would otherwise consume it and drop
-		// its offset before SampleRate is ever established, leaving audioStart in
-		// the garbage. Such a frame still counts as a frame in the stream, so
-		// audioStart points at it and later frames are contiguous (FrameOffset ==
-		// 0). Tag frames continue above; normal streams have FrameOffset == 0, so
-		// both updates are no-ops.
-		if !d.firstFrameSeen {
+		// Take the anchor at the first confirmed non-tag frame, and move it while
+		// no frame has yielded samples whenever bytes were skipped since the
+		// previous frame or the format changed: the port resets all its state in
+		// either case (internal/dec/decode.go, header.go hdrCompare), so the
+		// frames before carry nothing into the frames after, and the seek walk
+		// can neither cross a gap nor size two formats with one spf. This runs
+		// before the n == 0 skip below, because a reservoir-dependent first frame
+		// decodes with n == 0 and still anchors the walk.
+		start := d.bufPos + int64(fi.FrameOffset)
+		if d.startsRun(fi, start, prevEnd, anchorRate) {
 			d.firstFrameSeen = true
-			d.audioStart += int64(fi.FrameOffset)
+			d.audioStart = start
 			d.firstFrameBytes = fi.FrameBytes - fi.FrameOffset
+			d.firstBitrate = fi.Bitrate
+			anchorRate = fi.SampleRate
+			d.producedSamples = 0
+			d.leadSamples = 0
 		}
+		prevEnd = d.bufPos + int64(fi.FrameBytes)
 
 		d.consume(fi.FrameBytes)
 		if n == 0 {
+			if d.info.SampleRate == 0 {
+				// A leading frame that decodes to no samples emits nothing, as
+				// minimp3 and the ISO references drop it, but keeps its place in
+				// the raw timeline the gapless window, a frame count and the seek
+				// walk all count in.
+				spf := uint64(samplesPerFrame(fi.SampleRate))
+				d.producedSamples += spf
+				d.leadSamples += spf
+			}
 			continue // valid-but-skippable frame; keep looking for audio
 		}
 		if d.info.SampleRate == 0 {
@@ -582,13 +624,7 @@ func (d *Decoder) decodeNextFrame() error {
 			d.done = true
 			return io.EOF
 		}
-		lo, hi := frameStart, frameEnd
-		if lo < d.gaplessStart {
-			lo = d.gaplessStart
-		}
-		if hi > d.gaplessEnd {
-			hi = d.gaplessEnd
-		}
+		lo, hi := max(frameStart, d.gaplessStart), min(frameEnd, d.gaplessEnd)
 		if lo >= hi {
 			// Degenerate window (e.g. a malformed tag with delay >= end): no
 			// playable audio remains from here on.
@@ -600,6 +636,53 @@ func (d *Decoder) decodeNextFrame() error {
 		d.packOutput(d.sampleBuf[skip : skip+count])
 		return nil
 	}
+}
+
+// startsRun reports whether the confirmed non-tag frame fi, starting at source
+// offset start, takes the anchor: the first such frame, or while no frame has
+// yielded samples, one that does not start at prevEnd (where the previous one
+// ended) or whose sample rate or free-format-ness differs from the anchor's.
+func (d *Decoder) startsRun(fi mp3.FrameInfo, start, prevEnd int64, anchorRate int) bool {
+	if !d.firstFrameSeen {
+		return true
+	}
+	if d.info.SampleRate != 0 {
+		return false
+	}
+	return start != prevEnd || fi.SampleRate != anchorRate || (fi.Bitrate == 0) != (d.firstBitrate == 0)
+}
+
+// applyTagFrame checks the stream's first Layer III frame, described by fi and
+// buffered in frameBuf, for a Xing/Info or VBRI tag. A tag frame is metadata,
+// not audio: its fields are applied, the frame is consumed and the frame
+// decoder is reset, and applyTagFrame reports true. The reset matters because
+// decoding the tag frame saved its payload (the tag bytes) as bit reservoir,
+// which the first audio frame would otherwise decode from whenever its
+// main_data_begin is non-zero; SeekToSample resets the decoder after the tag
+// frame, so both paths must start the audio from the reset state.
+func (d *Decoder) applyTagFrame(fi mp3.FrameInfo) bool {
+	// The frame's own bytes start at fi.FrameOffset, not index 0: with leading
+	// garbage (or bytes DecodeFrame skipped to resync) the header is offset, so
+	// every tag parse must slice from there.
+	frame := d.frameBuf[fi.FrameOffset:fi.FrameBytes]
+	if xh, ok := parseXing(frame, fi.SampleRate, fi.Channels); ok {
+		d.applyXing(xh, fi.SampleRate)
+		// A LAME extension may follow the Xing fields; its encoder delay and
+		// padding arm the gapless trim. applyXing has already set the pre-trim
+		// TotalSamples applyLAME reads.
+		if delay, padding, lok := parseLAME(frame, xh.lameStart); lok {
+			d.applyLAME(delay, padding)
+		}
+	} else if vh, ok := parseVBRI(frame); ok {
+		// A Fraunhofer VBRI tag sits at a fixed offset (36) rather than after
+		// the side info, so it is a distinct check.
+		d.applyVBRI(vh, fi.SampleRate)
+	} else {
+		return false
+	}
+	d.consume(fi.FrameBytes)
+	d.dec.Reset()
+	return true
 }
 
 // handleNoFrame decides what to do when mp3.DecodeFrame found no confirmable
@@ -638,7 +721,7 @@ func (d *Decoder) handleNoFrame(window, skipped, budget int) (newWindow, newSkip
 		d.err = wrapTruncation()
 		return window, skipped, false, d.err
 	}
-	d.frameBuf = d.frameBuf[:0]
+	d.consume(len(d.frameBuf))
 	return window, skipped, false, nil
 }
 
@@ -713,14 +796,15 @@ func wrapTruncation() error {
 // (verified against several fixtures' raw header bytes: the field exactly
 // equals the on-disk frame count minus the tag frame, with no further
 // adjustment needed), so no further arithmetic is needed here beyond the
-// samples-per-frame multiply. When the flag is absent (or present but
-// zero), TotalSamples is left for Reset's CBR fallback.
+// samples-per-frame multiply, and the total is marked exact. When the flag is
+// absent (or present but zero), TotalSamples is left for the length estimate.
 func (d *Decoder) applyXing(xh *xingHeader, sampleRate int) {
 	d.xing = xh
 	if xh.frames == 0 {
 		return
 	}
 	d.info.TotalSamples = uint64(xh.frames) * uint64(samplesPerFrame(sampleRate))
+	d.totalExact = true
 }
 
 // applyVBRI records a detected Fraunhofer VBRI tag and, when its frame count is
@@ -733,6 +817,7 @@ func (d *Decoder) applyVBRI(vh *vbriHeader, sampleRate int) {
 	d.vbri = vh
 	if d.info.TotalSamples == 0 && vh.frames > 0 {
 		d.info.TotalSamples = uint64(vh.frames) * uint64(samplesPerFrame(sampleRate))
+		d.totalExact = true
 	}
 }
 
@@ -796,39 +881,30 @@ func (d *Decoder) applyLAME(delay, padding int) {
 	}
 }
 
-// estimateCBRDuration fills Info.TotalSamples from the audio byte length
-// when no Xing/VBRI tag supplied a frame count. It requires the original
-// source r to be an io.Seeker; anything else leaves TotalSamples at 0
-// (unknowable without a full scan).
+// probeEnd measures a seekable source once at construction: it records where
+// the tags recognized at the end of the stream begin (trailerStart), and when
+// no frame count supplied TotalSamples, estimates it from the byte length.
 //
-// This is a CBR ESTIMATE: it assumes every audio frame is the same size as
-// the first, so the audio byte span divides evenly by firstFrameBytes into a
-// frame count. That is close for CBR streams, but at sample rates where a
-// padding byte makes some frames one byte longer (44.1 kHz and its halves) the
-// error grows with the stream's length, up to about one part in the frame
-// size; for VBR without a tag it is only a guess. It is used solely as the
-// fallback when no usable frame count exists. The span excludes non-audio
-// bytes at both ends: it is end, less the trailing tags tag.TrailerStart finds
-// (ID3v1, APEv2 with or without a header, Lyrics3, an appended ID3v2 tag with
-// a "3DI" footer), minus audioStart, where audioStart is the absolute offset
-// of the first audio frame past the ID3v2 header, any Xing/VBRI tag frame, and
-// any leading garbage skipped to resync. So the span is measured correctly
-// even when the source did not start at byte 0, for the trailing tags listed
-// above. Trailing bytes that are not a tag still count as audio, so such a
-// stream's estimate can be high by up to their length over the frame size.
+// The length is an ESTIMATE. The span runs from the anchor frame to the
+// trailing tags tag.TrailerStart finds (ID3v1, APEv2 with or without a header,
+// Lyrics3, an appended ID3v2 tag with a "3DI" footer). Dividing it by the
+// nominal frame size of the anchor frame's bitrate with one byte of slack makes
+// the frame count exact for a CBR stream whose padding keeps the average frame
+// size, as LAME's does (any run of n frames stays within one byte of n times
+// the nominal size), and trailing bytes short of a frame do not round up. A
+// free-format stream divides by the anchor frame's own size instead. The
+// leading frames that decode to no samples and the head trim are left out
+// through playStart, as Read leaves them out. Trailing bytes that are not a tag
+// count as audio, and a VBR stream without a frame count is only approximated.
+// SeekToSample never treats the estimate as the stream end.
 //
-// The probe seeks r to measure its length and then restores r's exact prior
-// read position, so it does not disturb decoding: bufio and frameBuf already
-// hold everything read so far, and reading resumes from precisely where r
-// was left.
-func (d *Decoder) estimateCBRDuration(r io.Reader) {
-	// r is typed io.Reader, so implementing io.Seeker is equivalent to
-	// implementing io.ReadSeeker; assert the latter once and reuse it for both
-	// the length probe and the trailing tag reads.
-	rs, ok := r.(io.ReadSeeker)
-	if !ok || d.firstFrameBytes <= 0 || d.info.TotalSamples != 0 {
-		// A VBRI (or any) tag may already have supplied the length; never let the
-		// CBR estimate overwrite a total derived from a real frame count.
+// The probe moves the source and then restores its exact prior read position,
+// so it does not disturb decoding: bufio and frameBuf already hold everything
+// read so far, and reading resumes from precisely where the source was left.
+func (d *Decoder) probeEnd() {
+	// The caller guarantees d.seeker != nil, so the source is an io.ReadSeeker.
+	rs, ok := d.src.(io.ReadSeeker)
+	if !ok {
 		return
 	}
 	cur, err := rs.Seek(0, io.SeekCurrent)
@@ -839,11 +915,9 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 	if err != nil {
 		return
 	}
-	// Trailing tags are metadata, not audio; exclude them so the CBR frame count
-	// is not inflated. TrailerStart never returns an offset at or below
-	// audioStart, so a false match on a very short file cannot zero out the
-	// span. Its reads move the source; the SeekStart below restores the read
-	// position regardless.
+	// TrailerStart never returns an offset at or below audioStart, so a false
+	// match on a very short file cannot zero out the span. Its reads move the
+	// source; the SeekStart below restores the read position regardless.
 	audioEnd := tag.TrailerStart(seekReaderAt{rs}, d.audioStart, end)
 	if _, err := rs.Seek(cur, io.SeekStart); err != nil {
 		// The trailer probe moved the source and it could not be put back.
@@ -852,27 +926,32 @@ func (d *Decoder) estimateCBRDuration(r io.Reader) {
 		d.err = fmt.Errorf("go-mp3/pcm: restoring read position after length probe: %w", err)
 		return
 	}
+	if audioEnd < end {
+		// Only found tags mark the end: a source that grows after construction
+		// (a file still being written) is never cut at its old length.
+		d.trailerStart = audioEnd
+	}
 
+	if d.totalExact || d.firstFrameBytes <= 0 {
+		return
+	}
 	audioBytes := audioEnd - d.audioStart
 	if audioBytes <= 0 {
 		return
 	}
-	frames := audioBytes / int64(d.firstFrameBytes)
+	sampleRate := int64(d.info.SampleRate)
+	spf := int64(samplesPerFrame(d.info.SampleRate))
+	var frames int64
+	if d.firstBitrate > 0 && audioBytes < math.MaxInt64/(8*48000) {
+		frames = (audioBytes + 1) * 8 * sampleRate / (spf * int64(d.firstBitrate) * 1000)
+	} else {
+		frames = audioBytes / int64(d.firstFrameBytes)
+	}
 	if frames <= 0 {
 		return
 	}
-	total := uint64(frames) * uint64(samplesPerFrame(d.info.SampleRate))
-	// A LAME tag with no frame count still armed the head trim, and those
-	// samples are never emitted, so the byte-length estimate loses them too;
-	// otherwise it would overstate the emitted count by exactly gaplessStart
-	// on top of the estimate's own error. The tail stays open on this path
-	// (gaplessEnd is math.MaxUint64), so there is no tail term.
-	if total > d.gaplessStart {
-		total -= d.gaplessStart
-	} else {
-		total = 0
-	}
-	d.info.TotalSamples = total
+	//nolint:gosec // G115: frames and spf are positive.
+	d.info.TotalSamples = uint64(frames*spf) - min(uint64(frames*spf), d.playStart())
 }
 
 // packOutput packs the given interleaved float32 samples (a sub-slice of

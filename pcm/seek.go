@@ -31,8 +31,18 @@ const seekPrimeFrames = 16
 // starting at sampleIndex, counted in the playable (gapless-trimmed) per-channel
 // timeline that Read emits, where sample 0 is the first playable sample. It
 // returns the sample actually positioned at, which equals sampleIndex on
-// success. Seeking to or past the known total lands at the stream end and
-// returns the total (the next read is io.EOF).
+// success. When TotalSamples is non-zero and comes from a frame count, a seek to
+// or past it lands at the stream end and returns it (the next read is io.EOF).
+// Otherwise the frame-header walk finds where the stream ends, and a seek to or
+// past that lands there and returns the samples that exist; an estimated
+// TotalSamples is not used.
+//
+// Sample 0 is the first sample Read emits. Frames at the start of a stream
+// that decode to no samples (a stream cut where its first frames rely on the
+// bit reservoir) are decoded as lead-in, so both timelines agree. A frame in
+// the middle of a stream that decodes to no samples is dropped by Read but
+// counted by the walk, so a seek past it lands that many frames after Read's
+// position, and junk in the middle of a stream ends the walk like a trailer.
 //
 // It returns ErrSeekUnsupported when the source is not an io.Seeker, or when the
 // stream cannot be positioned by the frame-header walk (a free-format stream,
@@ -59,23 +69,24 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 		return 0, ErrInvalidSeek
 	}
 
-	// Clamp a seek at or past the known playable length to the stream end.
-	if total := d.info.TotalSamples; total != 0 && total <= math.MaxInt64 &&
+	// Clamp a seek at or past an exact playable length (a frame count) to the
+	// stream end. An estimated length is never the end: the walk below finds it.
+	if total := d.info.TotalSamples; d.totalExact && total != 0 && total <= math.MaxInt64 &&
 		sampleIndex >= int64(total) { //nolint:gosec // G115: guarded total <= math.MaxInt64.
 		return d.seekToEnd(int64(total)) //nolint:gosec // G115: same guard.
 	}
 
 	// Work in the raw (pre-gapless-trim) timeline: playable sample s maps to raw
-	// sample s+gaplessStart, and every Layer III frame holds exactly spf samples
+	// sample s+playStart(), and every Layer III frame holds exactly spf samples
 	// per channel, so the landing frame index and the intra-frame drop follow
-	// directly. rawTarget >= gaplessStart (sampleIndex >= 0), so the head trim is
-	// already satisfied at the landing sample.
+	// directly. rawTarget >= playStart() (sampleIndex >= 0), so the head trim
+	// and the leading no-sample frames are already passed at the landing sample.
 	spf := int64(samplesPerFrame(d.info.SampleRate))
-	rawTarget := sampleIndex + int64(d.gaplessStart) //nolint:gosec // G115: gaplessStart is the small LAME delay plus the 529-sample decoder delay.
+	rawTarget := sampleIndex + int64(d.playStart()) //nolint:gosec // G115: playStart is the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 	if rawTarget < sampleIndex {
-		// int64 overflow: sampleIndex plus the (small) gapless delay wrapped past
-		// math.MaxInt64. Only an unknown length (TotalSamples == 0) reaches here
-		// for such an index, since a known length clamps above. Saturate rather
+		// int64 overflow: sampleIndex plus the (small) playStart wrapped past
+		// math.MaxInt64. Only a length that is not exact reaches here for such
+		// an index, since an exact length clamps above. Saturate rather
 		// than let a negative rawTarget drive a negative slice index during
 		// priming: targetFrame is then huge-positive, the frame walk runs to EOF,
 		// and the !reached branch lands at the true end.
@@ -109,10 +120,10 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 		return d.seekFailed(err)
 	}
 	if !reached {
-		// The stream ends before the target frame: a seek past the true end of an
-		// unknown-length stream (a known length would have clamped above). Land at
-		// the end, reporting the playable samples that do exist.
-		end := max(avail*spf-int64(d.gaplessStart), 0) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay.
+		// The stream ends before the target frame: a seek past the true end of a
+		// stream without an exact length (an exact one would have clamped above).
+		// Land at the end, reporting the playable samples that do exist.
+		end := max(avail*spf-int64(d.playStart()), 0) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 		return d.seekToEnd(end)
 	}
 	if err := d.reseek(primeOff); err != nil {
@@ -126,8 +137,10 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 }
 
 // frameOffsets walks frame headers from audioStart and returns the absolute
-// byte offset of frame prime (0-based over real audio frames, frame 0 at
-// audioStart), reporting whether the stream actually reaches frame target. It
+// byte offset of frame prime (0-based over the frames from the anchor frame,
+// frame 0 at audioStart; leading frames that decode to no samples count, as
+// they do in the raw timeline), reporting whether the stream actually reaches
+// frame target. It
 // reads only each frame's four header bytes and derives the frame length from
 // the MPEG header fields, seeking over the body, so it is far cheaper than
 // decoding. When the stream ends before frame target, reached is false and
@@ -147,8 +160,8 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 	// The caller guarantees d.seeker != nil (SeekToSample's pre-flight check).
 	//
 	// Seed the cache with frame 0's offset. audioStart is final by the time
-	// SeekToSample can run: Reset's eager first-frame decode has already folded
-	// in any tag frames and resync offset, and its guards fire once per Reset.
+	// SeekToSample can run: Reset's first decode returns only after a frame
+	// yielded samples, and the anchor moves only before that.
 	if len(d.frameOff) == 0 {
 		d.frameOff = append(d.frameOff, d.audioStart)
 	}
@@ -182,9 +195,9 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 		// Frame target is present only when its header sizes, so a trailer at the
 		// target (an ID3v1 "TAG" right where the frame count ends) lands at the
 		// end below instead of being decoded as the landing frame. Frame 0 is the
-		// exception: the construction decode already confirmed a frame at
-		// audioStart, and a free-format first frame cannot be sized but can still
-		// be landed on.
+		// exception: audioStart is the source offset of a frame the construction
+		// decode confirmed, and a free-format first frame cannot be sized but can
+		// still be landed on.
 		if i == target && (lok || i == 0) {
 			return primeOff, target, true, nil // frame target present
 		}
@@ -219,8 +232,8 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 
 // reseek repositions the source at absolute offset pos and rebinds the decode
 // path there: it resets the wrapped mp3.Decoder (dropping stale reservoir and
-// overlap), drops the bufio buffer and the frame buffer, and clears the
-// end/error state so decoding resumes cleanly from pos.
+// overlap), drops the bufio buffer and the frame buffer, rebinds bufPos to pos,
+// and clears the end/error state so decoding resumes cleanly from pos.
 func (d *Decoder) reseek(pos int64) error {
 	// The caller guarantees d.seeker != nil (SeekToSample's pre-flight check).
 	if _, err := d.seeker.Seek(pos, io.SeekStart); err != nil {
@@ -229,6 +242,7 @@ func (d *Decoder) reseek(pos int64) error {
 	d.dec.Reset()
 	d.br.Reset(d.src)
 	d.frameBuf = d.frameBuf[:0]
+	d.bufPos = pos
 	d.pending = nil
 	d.readErr = nil
 	d.done = false
@@ -328,7 +342,7 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 		d.pending = nil
 	}
 
-	return rawTarget - int64(d.gaplessStart), nil //nolint:gosec // G115: gaplessStart is the small LAME delay plus the 529-sample decoder delay.
+	return rawTarget - int64(d.playStart()), nil //nolint:gosec // G115: playStart is the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 }
 
 // seekToEnd positions the decoder at end-of-stream so the next read is io.EOF,

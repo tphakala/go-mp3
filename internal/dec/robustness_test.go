@@ -411,39 +411,67 @@ func TestCraftedInputsMatchOracle(t *testing.T) {
 }
 
 // TestResetMatchesFreshDecoder pins Reset's contract that the next decode
-// behaves as on a fresh decoder, on the input where scratch carries over:
-// an MPEG-2.5 8 kHz mixed-block frame whose count1 region reaches band 36
-// reads scf[36..38], which its own scalefactors do not write. A pure short
-// block decoded before Reset writes those entries, so a Reset that left
-// scratch alone would scale band 36 by the earlier stream's gain.
+// behaves as on a fresh decoder, on inputs whose reads see scratch the
+// current frame did not write (see mp3Scratch). Each case decodes a prior
+// frame that writes those scratch entries, then Reset, then a stream that
+// reads them; a Reset that left that scratch alone would carry the prior
+// stream's values into the output.
 func TestResetMatchesFreshDecoder(t *testing.T) {
-	hdr := testL3Header(testMPEG25, 8, 2, 3, 0) // mono, 64 kbps, 8 kHz
-	short := buildL3Frame(hdr, []testGranule{{globalGain: 200, blockType: shortBlockType}}, nil)
-
-	// 126 count1 quads (code 0000, four sign bits) cover samples 0..503,
-	// past band 36 at sample 498.
-	const quads = 126
-	mainData := make([]byte, quads)
-	for i := range mainData {
-		mainData[i] = byte(i*37) & 0x0F
-	}
-	mixed := buildL3Frame(hdr, []testGranule{{part23Length: 8 * quads, globalGain: 150, blockType: shortBlockType, mixed: 1, count1Table: 1}}, mainData)
-
-	// The synthesis filterbank delays a granule's high band into the next
-	// frame's output, so decode the mixed frame twice.
-	stream := append(bytes.Clone(mixed), mixed...)
-	want := decodeAllFrames(NewDecoder(), stream, nil)
-	if len(want) != 2*576 {
-		t.Fatalf("fresh decoder decoded %d samples, want %d", len(want), 2*576)
+	// count1 quads: table B code 0000 (four nonzero values) and four sign bits.
+	quads := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(i*37) & 0x0F
+		}
+		return b
 	}
 
-	d := NewDecoder()
-	var info FrameInfo
-	if n := d.DecodeFrame(short, make([]float32, maxSamplesPerFrame), &info); n != 576 {
-		t.Fatalf("short frame decoded %d samples, want 576", n)
+	// scf[36..38]: an MPEG-2.5 8 kHz mixed block writes 36 scalefactors but
+	// its Huffman decode reads band 36 (sample 498) once 126 quads reach
+	// sample 503; a pure short block writes all 39.
+	mpeg25 := testL3Header(testMPEG25, 8, 2, 3, 0) // mono, 64 kbps, 8 kHz
+	short8k := buildL3Frame(mpeg25, []testGranule{{globalGain: 200, blockType: shortBlockType}}, nil)
+	mixed8k := buildL3Frame(mpeg25, []testGranule{{part23Length: 8 * 126, globalGain: 150, blockType: shortBlockType, mixed: 1, count1Table: 1}}, quads(126))
+
+	// istPos[0][16..20]: the first private bit of an MPEG-1 mono frame
+	// becomes granule 0's scfsi for partition 3 (l3ReadSideInfo), so its
+	// scalefactors are copied from istPos, which the prior frame's
+	// scalefactors wrote.
+	mpeg1 := testL3Header(testMPEG1, 9, 0, 3, 0) // mono, 128 kbps, 44.1 kHz
+	payload := make([]byte, 400)
+	fillDeterministic(payload, 1)
+	withScf := testGranule{part23Length: 300, scalefacCompress: 15, globalGain: 150}
+	scfFrame := buildL3Frame(mpeg1, []testGranule{withScf, withScf}, payload)
+	scfsiFrame := buildL3Frame(mpeg1, []testGranule{{part23Length: 8 * 140, globalGain: 150, count1Table: 1}, {globalGain: 150}}, quads(140))
+	scfsiFrame[5] |= 0x40 // the first private bit, after the 9-bit main_data_begin
+
+	tests := []struct {
+		name         string
+		prior, frame []byte
+	}{
+		{"scf tail on the 8 kHz mixed table", short8k, mixed8k},
+		{"istPos copied by a private-bit scfsi", scfFrame, scfsiFrame},
 	}
-	d.Reset()
-	compareBitExact(t, "mixed frames after Reset", decodeAllFrames(d, stream, nil), want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The synthesis filterbank delays a granule's high band into the
+			// next frame's output, so decode the frame twice.
+			stream := append(bytes.Clone(tt.frame), tt.frame...)
+			samples := 2 * int(hdrFrameSamples(tt.frame))
+			want := decodeAllFrames(NewDecoder(), stream, nil)
+			if len(want) != samples {
+				t.Fatalf("fresh decoder decoded %d samples, want %d", len(want), samples)
+			}
+
+			d := NewDecoder()
+			var info FrameInfo
+			if n := d.DecodeFrame(tt.prior, make([]float32, maxSamplesPerFrame), &info); n != int(hdrFrameSamples(tt.prior)) {
+				t.Fatalf("prior frame decoded %d samples, want %d", n, hdrFrameSamples(tt.prior))
+			}
+			d.Reset()
+			compareBitExact(t, "stream after Reset", decodeAllFrames(d, stream, nil), want)
+		})
+	}
 }
 
 // TestSideInfoSweepNoPanic decodes one frame per combination of version

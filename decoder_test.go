@@ -644,6 +644,11 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 		{tagShort, false, 2},                        // which this one has
 		{long, false, len(offs) - 1},                // minimp3's own search allows the scan again
 		{junkShort, false, 2},
+		// The scan was used and the last call missed, so a run at the start
+		// of data needs a leading tag the lead step can step over: a Lyrics3
+		// tag is searched for its end marker within 16 KiB only.
+		{slices.Concat(tagtest.Lyrics3v2(16341), short), false, 0}, // a 16,385-byte tag
+		{slices.Concat(tagtest.Lyrics3v2(16340), short), false, 2}, // a 16,384-byte tag
 		{padded, true, 1},     // Reset forgets the miss
 		{junkShort, false, 2}, // Reset allowed the scan again, and the run at the start of data kept it allowed
 		// After the scan supplied a frame that ends the buffer, minimp3

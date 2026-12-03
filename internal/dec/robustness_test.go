@@ -235,8 +235,8 @@ func recoveryMutations(t *testing.T) []mutatedInput {
 // block. On that table the short-block reorder walks 24 floats past the
 // channel (see l3ReorderSpill), so the stereo frames carry channel 1's low
 // coefficients into channel 0 and channel 1's scalefactor gains into
-// channel 1's high band, and the mono frames read the channel-1 half the
-// previous granule cleared.
+// channel 1's high band, and in the mono frames channel 0's walk reads the
+// channel-1 half that the per-granule clear of grbuf zeroed.
 //
 // Each channel codes 124 count1 quads (table B code 0000, four nonzero
 // values, then four sign bits) and no scalefactor bits. 124 quads end at
@@ -393,8 +393,9 @@ func compareMutatedWithOracle(t *testing.T, m mutatedInput) []float32 {
 // TestCraftedInputsMatchOracle byte-compares Go's decode of craftedInputs
 // against the oracle. For crafted-mixed8k.mp3 it pins the exact effect of
 // minimp3's short-block reorder running 24 floats past the channel on the
-// MPEG-2.5 8 kHz mixed table, in both directions (channel 0 into channel
-// 1's spectrum, channel 1 into scf), and across the stereo-to-mono switch.
+// MPEG-2.5 8 kHz mixed table: channel 0's walk reading and overwriting the
+// start of channel 1's spectrum, channel 1's walk reading scf, and the
+// stereo-to-mono switch.
 // It is separate from TestRobustnessRecoveryMatchesOracle because a missing
 // dump skips the whole test, and a checkout whose dumps predate this input
 // would otherwise skip the recovery comparisons too.

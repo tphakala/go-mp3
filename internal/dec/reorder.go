@@ -48,11 +48,14 @@ func l3Reorder(grbuf, scratch []float32, gr *grInfo) {
 // passes an unbounded pointer (tools/oracle/minimp3.h:1265) into
 // mp3dec_scratch_t, whose grbuf[2][576] is followed directly by scf[40]
 // (tools/oracle/minimp3.h:237): channel 0's walk reads and writes
-// grbuf[1][0..23], channel 1's reads and writes scf[0..23]. Those values
-// reach the decoded output, so they are part of the oracle's result. The
-// stage rebuilds that adjacent layout from s.grbuf and s.scf, runs the
-// unchanged l3Reorder on it and copies both parts back, so the port matches
-// upstream bit for bit while every other stage keeps its 576-float bounds.
+// grbuf[1][0..23], channel 1's reads and writes scf[0..23]. Channel 0's
+// reads and writes and channel 1's reads reach the decoded output, so they
+// are part of the oracle's result. Channel 1's write into scf does not: a
+// later granule's scalefactors rewrite every entry below 24 its Huffman
+// decode reads. The stage rebuilds that adjacent layout from s.grbuf and
+// s.scf, runs the unchanged l3Reorder on it and copies both parts back, so
+// the port matches upstream bit for bit while every other stage keeps its
+// 576-float bounds.
 //
 // It is kept out of line so the 4,768-byte stage stays out of l3Decode's
 // stack frame on this rare path.

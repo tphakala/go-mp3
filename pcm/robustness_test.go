@@ -313,6 +313,54 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 	}
 }
 
+// errAtEOFReader reads its source and reports err where the source would report
+// io.EOF, standing in for a source that fails right after its last byte.
+type errAtEOFReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e errAtEOFReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = e.err
+	}
+	return n, err
+}
+
+// TestStreamingGaplessEndReportsReadError pins what the gapless early end does
+// with a source failure. The stream's LAME tag and frame count say where the
+// audio ends, and junk follows it; the source then fails instead of reporting
+// io.EOF, and the decoder's read-ahead meets that failure while the last frames
+// decode. Every playable sample must still come out, and the failure must then
+// be reported: the early end stops the decoder from searching and reading the
+// trailer, but it does not hide an error the source has already returned.
+func TestStreamingGaplessEndReportsReadError(t *testing.T) {
+	tagged := readFixture(t, fixturesDir+"/sine44s_128.mp3") // Xing + LAME gapless tag
+	clean, err := NewDecoder(bytes.NewReader(tagged))
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	want, err := readAllFromDecoder(clean)
+	if err != nil {
+		t.Fatalf("clean decode: %v", err)
+	}
+
+	errSource := errors.New("source failed")
+	src := slices.Concat(tagged, tagtest.Filler(1000))
+	d, err := NewDecoder(errAtEOFReader{bytes.NewReader(src), errSource})
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	got, err := readAllFromDecoder(d)
+	if !errors.Is(err, errSource) {
+		t.Errorf("decode ended with %v, want the source's error", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("decoded %d bytes before the error, want all %d playable bytes", len(got), len(want))
+	}
+}
+
 // TestStreamingBytesAfterFrameMatchesFrameAPI inserts non-frame bytes at a frame
 // boundary in the middle of a stream: more junk than pcm's steady read window,
 // and a tag larger than the resync budget. pcm reads the stream in windows

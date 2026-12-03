@@ -452,6 +452,8 @@ func (d *Decoder) decodeNextFrame() error {
 		// A LAME tag and a frame count armed the tail trim and the last playable
 		// sample is out: every later sample would be dropped by the tail trim
 		// anyway, so the trailer is neither searched nor read any further.
+		// finish still reports a source failure the read-ahead has already
+		// met: the early end does not hide an error the source returned.
 		return d.finish()
 	}
 	// window is the byte span handed to DecodeFrame: resyncWindowBytes until the

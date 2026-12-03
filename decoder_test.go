@@ -475,7 +475,8 @@ func TestDecodeFrameManyShortRunsLinear(t *testing.T) {
 // TestDecodeFrameColdStartReopens drives one Decoder over buffers in turn.
 // After the cold-start rule supplied the first short stream, the second finds
 // it closed; the long stream's first frame, which minimp3 finds on its own
-// after losing sync, opens it again, and so does Reset.
+// after losing sync, opens it again, as does a stream it finds after skipped
+// bytes while a header is cached, and Reset.
 func TestDecodeFrameColdStartReopens(t *testing.T) {
 	data, err := os.ReadFile(sine44s32Fixture)
 	if err != nil {
@@ -484,6 +485,10 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 	steps := walkFrames(t, data)
 	short := slices.Concat(data[:steps[2].pos], tagtest.ID3v1())
 	long := slices.Concat(data, tagtest.ID3v1())
+	// A single frame after a leading tag ends the buffer, so the header stays
+	// cached; the next buffer's stream is then found after skipped junk.
+	tagged := slices.Concat(tagtest.ID3v2(100, false), data[:steps[1].pos])
+	junkLong := slices.Concat(tagtest.Filler(500), long)
 
 	d := mp3.NewDecoder()
 	for i, c := range []struct {
@@ -497,6 +502,9 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 		{short, false, 2},
 		{short, false, 0},
 		{short, true, 2},
+		{tagged, true, 1},
+		{junkLong, false, len(steps)},
+		{short, false, 2},
 	} {
 		if c.reset {
 			d.Reset()

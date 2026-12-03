@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/tag"
@@ -134,6 +135,12 @@ func TestTrailerStart(t *testing.T) {
 	copy(badLyrics, "XYRICSBEGIN")
 	// An APEv2 footer claiming the largest size its field holds.
 	hugeAPE := apeBlock(2000, 0xFFFFFFFF, 0)
+	// "TAG" 128 bytes before the end of an APEv2 tag, inside its value.
+	tagInAPE := tagtest.APEv2(512, true)
+	copy(tagInAPE[len(tagInAPE)-128:], "TAG")
+	// A Lyrics3 v1 tag whose lyrics hold "TAG" 128 bytes before its end.
+	tagInLyrics := []byte("LYRICSBEGIN" + strings.Repeat("A", 200) + "LYRICSEND")
+	copy(tagInLyrics[len(tagInLyrics)-128:], "TAG")
 
 	tests := []struct {
 		name    string
@@ -144,6 +151,11 @@ func TestTrailerStart(t *testing.T) {
 		{"id3v1 alone", tagtest.ID3v1(), 1000},
 		{"apev2 with header", tagtest.APEv2(64, true), 1000},
 		{"apev2 footer only", tagtest.APEv2(64, false), 1000},
+		// "APETAGEX"[3:6] is "TAG", so a 131-byte APEv2 tag has "TAG" at end-128.
+		{"apev2 of 131 bytes", tagtest.APEv2(53, true), 1000},
+		{"apev2 with TAG in its value at end-128", tagInAPE, 1000},
+		{"apev2 of 131 bytes and id3v1", cat(tagtest.APEv2(53, true), tagtest.ID3v1()), 1000},
+		{"lyrics3v1 with TAG in its lyrics at end-128, and id3v1", cat(tagInLyrics, tagtest.ID3v1()), 1000},
 		{"lyrics3v2 and id3v1", cat(tagtest.Lyrics3v2(5), tagtest.ID3v1()), 1000},
 		{"lyrics3v1 and id3v1", cat(tagtest.Lyrics3v1(), tagtest.ID3v1()), 1000},
 		{"appended id3v2", tagtest.ID3v2(200, true), 1000},

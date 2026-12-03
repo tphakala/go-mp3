@@ -10,7 +10,8 @@ const maxTrailerTags = 8
 
 // TrailerStart returns the offset at which the tags at the end of a stream
 // begin, given r over the stream and end, the stream's length; it returns end
-// when there are none. It never returns an offset at or below lo.
+// when there are none. It returns end when end <= lo, and otherwise never an
+// offset at or below lo.
 //
 // It peels one tag at a time off the end, at most 8: an ID3v1 tag, an APEv2
 // tag by its footer, a Lyrics3 v2 or v1 tag, or an ID3v2 tag appended with a
@@ -58,21 +59,24 @@ func (t *trailerReader) hasPrefixAt(off int64, p []byte) bool {
 }
 
 // peel returns the start of the tag that ends at end, trying each format in
-// turn.
+// turn. ID3v1 goes last: the 3-byte "TAG" it starts with also occurs inside
+// other tags, for example at end-128 of every 131-byte APEv2 tag, since
+// "APETAGEX" contains it, while each other format is confirmed by a longer
+// end marker or by the header its size points to.
 func (t *trailerReader) peel(lo, end int64) (int64, bool) {
-	if start, ok := t.id3v1(lo, end); ok {
-		return start, true
-	}
 	if start, ok := t.apev2(lo, end); ok {
 		return start, true
 	}
 	if start, ok := t.lyrics3v2(lo, end); ok {
 		return start, true
 	}
+	if start, ok := t.id3v2(lo, end); ok {
+		return start, true
+	}
 	if start, ok := t.lyrics3v1(lo, end); ok {
 		return start, true
 	}
-	return t.id3v2(lo, end)
+	return t.id3v1(lo, end)
 }
 
 // id3v1 matches "TAG" at end-128.

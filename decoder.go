@@ -128,12 +128,15 @@ func NewDecoder() *Decoder {
 // once until minimp3 again finds a frame by its own search, or until Reset,
 // which keeps a loop over one large buffer linear in its length: after a run
 // it supplied, a later run that follows junk is not decoded until then.
-// Still not decoded: frames after junk that end in junk or padding; a single
-// frame after junk before an APEv2 tag without a header; a run after junk
-// once the second step was used; after a call that found no frame, a single
-// frame at the start of data that ends in junk, unless data begins with a
-// recognized tag; runs after a Lyrics3 tag longer than 16 KiB, except by the
-// second step; free-format and Layer I/II short streams.
+// Still not decoded: frames after junk that end in junk or padding; a run
+// after junk when minimp3 confirms a later stream in data (through pcm, also
+// a stream its read window cuts); a single frame after junk before an APEv2
+// tag without a header; a run after junk once the second step was used;
+// after a call that found no frame, including a retry of the same position
+// with more data appended, a run at the start of data without a leading tag
+// only by the second step: not after that step was used, and never a single
+// frame that ends in junk; runs after a Lyrics3 tag longer than 16 KiB,
+// except by the second step; free-format and Layer I/II short streams.
 //
 // The return values combine as follows:
 //
@@ -148,8 +151,9 @@ func NewDecoder() *Decoder {
 //     either), so it was all treated as skippable bytes (e.g. leading
 //     garbage, an ID3 tag, or trailing padding). This is normal,
 //     not an error; err is nil, and the caller advances by info.FrameBytes
-//     as usual (a streaming caller would instead append more data and
-//     retry, since nothing conclusive was found).
+//     as usual (a streaming caller would instead append more data and retry,
+//     since nothing conclusive was found; for a stream without a leading tag
+//     that retry decodes less, as listed above).
 //   - n == 0, info.FrameBytes > 0, info.Layer == 3: a Layer III frame was
 //     found and consumed but produced no samples. This is normal during
 //     MP3 resync (e.g. right after a stream cut) and is not an error; err

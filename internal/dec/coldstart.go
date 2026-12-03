@@ -39,6 +39,10 @@ const maxLeadingTags = 8
 // header.go). Decoding reads only the frame's own bytes, so the samples equal
 // those of the same frame in any buffer.
 //
+// Its caller applies it at most once per loss of sync (see
+// mp3.Decoder.DecodeFrame), so a caller looping over one large buffer is not
+// handed run after run, each found by a new scan of the rest.
+//
 // It reads no decoder state. It is exported only because package mp3's public
 // Decoder, the one caller, is in another package.
 func ColdStartSpan(mp3 []byte) (off, end int) {
@@ -62,17 +66,23 @@ func ColdStartSpan(mp3 []byte) (off, end int) {
 // than maxLeadingTags tags follow one another.
 func leadingTagsEnd(mp3 []byte) (int, bool) {
 	lead := 0
-	for i := 0; ; i++ {
+	for range maxLeadingTags {
 		k, size := tag.At(mp3[lead:])
 		if k == tag.None {
 			return lead, true
 		}
 		// Compare in int64: an APEv2 size can exceed int on 32-bit targets.
-		if i == maxLeadingTags || size == 0 || size >= int64(len(mp3)-lead) {
+		if size == 0 || size >= int64(len(mp3)-lead) {
 			return 0, false
 		}
 		lead += int(size)
 	}
+	// A ninth tag: only its kind is needed, so a Lyrics3 tag there costs no
+	// search for its end marker.
+	if tagAt(mp3[lead:]) {
+		return 0, false
+	}
+	return lead, true
 }
 
 // coldStartChain walks the frames from the header at mp3[j] and returns the

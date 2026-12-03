@@ -51,11 +51,18 @@ type FrameInfo struct {
 
 // Decoder decodes MPEG-1/2/2.5 Layer III (MP3) audio frame by frame. It
 // carries state between calls (bit reservoir, filterbank and overlap
-// memory, and a cached header for fast resync), so frames from the same
-// stream must be decoded in order with the same Decoder. A Decoder is not
-// safe for concurrent use; use one per goroutine.
+// memory, a cached header for fast resync, and whether the cold-start rule
+// described at DecodeFrame may be applied), so frames from the same stream
+// must be decoded in order with the same Decoder. Reset clears all of it. A
+// Decoder is not safe for concurrent use; use one per goroutine.
 type Decoder struct {
 	d *dec.Decoder
+	// coldStarted is set when the cold-start rule supplied the frame of the
+	// last cold call. It is cleared by Reset, and when minimp3 finds a frame
+	// by its own search: with no cached header, or after skipping bytes (a
+	// search at offset 0 right after a synced frame is not detected and leaves
+	// it set). While it is set the rule is not tried.
+	coldStarted bool
 }
 
 // NewDecoder returns a new Decoder with no stream state.
@@ -100,7 +107,12 @@ func NewDecoder() *Decoder {
 // begins; or frames right after a leading tag that end exactly at the end of
 // data. A single frame followed by junk or padding, a single frame after
 // junk, frames after junk that end in junk, and free-format or Layer I/II
-// short streams may still decode nothing.
+// short streams may still decode nothing. The cold-start rule supplies at
+// most one run until minimp3 again finds a frame on its own after losing
+// sync, or until Reset: after a run it supplied, a later short run is not
+// decoded until then, whether it is a second short stream or the tail of the
+// first one after a corrupt gap. This keeps a loop over one large buffer
+// linear in its length.
 //
 // The return values combine as follows:
 //
@@ -126,12 +138,19 @@ func NewDecoder() *Decoder {
 //     it. err is ErrUnsupported; the caller can still advance by
 //     info.FrameBytes to skip over it.
 func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo, err error) {
+	cold := !d.d.HeaderCached() // sync was lost, so minimp3 searches from a reset state
 	if size := d.d.InSyncFrameSize(data); size > 0 {
 		data = data[:size]
 	}
 	var di dec.FrameInfo
 	samples := d.d.DecodeFrame(data, pcm, &di)
-	if di.Layer == 0 && di.FrameBytes > 0 {
+	switch {
+	case di.Layer != 0 && (cold || di.FrameOffset > 0):
+		// minimp3 found this frame by its own search (the fast path needs a
+		// cached header and skips no bytes), so the cold-start rule may
+		// supply a run again after the next loss of sync.
+		d.coldStarted = false
+	case di.Layer == 0 && di.FrameBytes > 0 && !d.coldStarted:
 		// minimp3 found no frame in data: try the cold-start rule, and keep
 		// the miss (which consumes all of data) when it finds nothing either.
 		if off, end := dec.ColdStartSpan(data); end > 0 {
@@ -140,6 +159,7 @@ func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo
 				ci.FrameBytes += off
 				ci.FrameOffset += off
 				samples, di = n, ci
+				d.coldStarted = true
 			}
 		}
 	}
@@ -164,4 +184,5 @@ func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo
 // unrelated stream with the same Decoder.
 func (d *Decoder) Reset() {
 	d.d.Reset()
+	d.coldStarted = false
 }

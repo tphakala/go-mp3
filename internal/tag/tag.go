@@ -80,8 +80,10 @@ func At(b []byte) (k Kind, size int64) {
 		size, _ := ID3v2Size(b)
 		return ID3v2, size
 	case len(b) >= apeBlockSize && bytes.HasPrefix(b, apeMagic):
+		// The size counts the items and the footer but not the header, so a
+		// tag without a footer may declare fewer than apeBlockSize bytes.
 		version, size, flags := apeBlock(b)
-		if version != 2000 || size < apeBlockSize || flags&apeIsHeader == 0 {
+		if version != 2000 || flags&apeIsHeader == 0 {
 			return None, 0
 		}
 		return APEv2, apeBlockSize + int64(size)

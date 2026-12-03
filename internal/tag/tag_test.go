@@ -56,7 +56,10 @@ func TestAt(t *testing.T) {
 		{"apev2 header", ape, tag.APEv2, int64(len(ape))},
 		{"apev2 footer block", tagtest.APEv2(10, false), tag.None, 0},
 		{"apev2 version 1000", apeBlock(1000, 64, headerBlock), tag.None, 0},
-		{"apev2 size 31", apeBlock(2000, 31, headerBlock), tag.None, 0},
+		// A header's size counts the items and the footer, not the header, so a
+		// tag without a footer may declare fewer than 32 bytes.
+		{"apev2 header-only size 31", apeBlock(2000, 31, headerBlock), tag.APEv2, 32 + 31},
+		{"apev2 header-only size 0", apeBlock(2000, 0, headerBlock), tag.APEv2, 32},
 		{"apev2 size 0xFFFFFFFF", apeBlock(2000, 0xFFFFFFFF, headerBlock), tag.APEv2, 32 + 4294967295},
 		{"apev2 header cut to 31", ape[:31], tag.None, 0},
 		{"lyrics3v2", lyrics3v2, tag.Lyrics3, int64(len(lyrics3v2))},

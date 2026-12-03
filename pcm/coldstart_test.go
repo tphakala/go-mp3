@@ -109,6 +109,12 @@ func TestColdStartShortStream(t *testing.T) {
 			}
 			return append(bytes.Clone(enc), tagtest.ID3v1()...), decode(t, enc)
 		}},
+		{"one audio frame before three stray bytes", func(t *testing.T) ([]byte, []byte) {
+			t.Helper()
+			enc := encode(t, 1152)
+			cut := enc[:offsets(t, enc)[2]] // the Info frame and the first audio frame
+			return append(bytes.Clone(cut), 0xFF, 0xFB, 0x90), decode(t, cut)
+		}},
 		{"one audio frame before zero padding", func(t *testing.T) ([]byte, []byte) {
 			t.Helper()
 			enc := encode(t, 1152)

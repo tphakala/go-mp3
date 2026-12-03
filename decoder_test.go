@@ -355,9 +355,15 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 		// The cold-start rule supplies one run per loss of sync: the second
 		// short stream is consumed with the trailer.
 		{"second short stream after a first", nil, 2, slices.Concat(tagtest.ID3v1(), data[:steps[2].pos], tagtest.ID3v1()), true},
+		{"ID3v2 then one frame before ID3v1", tagtest.ID3v2(100, false), 1, tagtest.ID3v1(), true},
+		{"ID3v2 then two frames before zero padding", tagtest.ID3v2(100, false), 2, make([]byte, 300), true},
+		{"one frame before Lyrics3v2 and ID3v1", nil, 1, slices.Concat(tagtest.Lyrics3v2(5), tagtest.ID3v1()), true},
+		{"one frame before an appended ID3v2", nil, 1, tagtest.ID3v2(100, true), true},
 		{"eight leading tags then one frame", slices.Repeat(tagtest.ID3v2(0, false), 8), 1, nil, true},
 		// Guard rows, passing before and after the rule.
 		{"one frame before zero padding", nil, 1, make([]byte, 300), false},
+		{"ID3v2 and junk then one frame", slices.Concat(tagtest.ID3v2(100, false), tagtest.Filler(500)), 1, nil, false},
+		{"one frame before two stray bytes", nil, 1, []byte{0xFF, 0xFB}, false},
 		{"nine leading tags then one frame", slices.Repeat(tagtest.ID3v2(0, false), 9), 1, nil, false},
 		{"one frame after junk before ID3v1", tagtest.Filler(500), 1, tagtest.ID3v1(), false},
 		{"three frames after junk before zero padding", tagtest.Filler(500), 3, make([]byte, 300), false},

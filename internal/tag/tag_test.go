@@ -67,6 +67,9 @@ func TestAt(t *testing.T) {
 		{"lyrics3v2 150 KiB", bigLyrics3v2, tag.Lyrics3, int64(len(bigLyrics3v2))},
 		{"lyrics3v2 bad size", with(lyrics3v2, func(b []byte) { b[len(b)-10]++ }), tag.Lyrics3, 0},
 		{"lyrics3v2 non-digit size", with(lyrics3v2, func(b []byte) { b[len(b)-10] = 'x' }), tag.Lyrics3, 0},
+		// Field text may hold "LYRICS200"; the end marker is the one whose
+		// six preceding digits give their own offset.
+		{"lyrics3v2 with LYRICS200 in a field", []byte("LYRICSBEGIN" + "LYR00009" + "LYRICS200" + "000028" + "LYRICS200"), tag.Lyrics3, 43},
 		{"lyrics3v1", v1, tag.Lyrics3, int64(len(v1))},
 		{"lyrics3 begin without end", append([]byte("LYRICSBEGIN"), tagtest.Filler(100)...), tag.Lyrics3, 0},
 		{"frame header", frame, tag.None, 0},

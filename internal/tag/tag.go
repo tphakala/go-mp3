@@ -94,14 +94,25 @@ func At(b []byte) (k Kind, size int64) {
 }
 
 // lyrics3Size returns the size of the Lyrics3 tag that begins b, or 0 when its
-// end is not within b. A v2 end marker counts only when the six digits before
-// it give the offset at which they start; otherwise a v1 end marker within the
-// v1 bound counts.
+// end is not within b. The first v2 end marker whose six preceding digits give
+// the offset at which they start counts; without one, a v1 end marker within
+// the v1 bound counts.
 func lyrics3Size(b []byte) int64 {
-	if i := bytes.Index(b[:min(len(b), MaxLyrics3Size)], lyrics200); i >= len(lyricsBegin)+6 {
-		if s, ok := digits6(b[i-6 : i]); ok && s == int64(i-6) {
-			return int64(i + lyricsSuffix)
+	// Field text may hold "LYRICS200" too, so try each one in turn. Every
+	// search starts after the previous hit, so the scan stays linear.
+	w := b[:min(len(b), MaxLyrics3Size)]
+	for off := 0; ; {
+		i := bytes.Index(w[off:], lyrics200)
+		if i < 0 {
+			break
 		}
+		i += off
+		if i >= len(lyricsBegin)+6 {
+			if s, ok := digits6(b[i-6 : i]); ok && s == int64(i-6) {
+				return int64(i + lyricsSuffix)
+			}
+		}
+		off = i + 1
 	}
 	window := lyrics3v1Span + lyricsSuffix
 	if j := bytes.Index(b[:min(len(b), window)], lyricsEnd); j >= len(lyricsBegin) {

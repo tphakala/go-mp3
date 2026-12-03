@@ -325,16 +325,6 @@ func TestDecodeFrameTrailingBytes(t *testing.T) {
 	}
 }
 
-// junkBytes returns n deterministic filler bytes that hold no valid frame
-// header: 0xFF appears only before 0x06, which is not a header's second byte.
-func junkBytes(n int) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(i*7 + 1)
-	}
-	return b
-}
-
 // TestDecodeFrameKeepsFrameBeforeJunk inserts junk at a frame boundary in the
 // middle of a stream. The frame before the junk is intact and continues the
 // stream, so it must decode exactly as in the clean stream; the decoder then
@@ -352,7 +342,13 @@ func TestDecodeFrameKeepsFrameBeforeJunk(t *testing.T) {
 	k := len(cleanSteps) / 2 // the junk goes before frame k
 	at := cleanSteps[k].pos
 
-	spliced := slices.Concat(data[:at], junkBytes(500), data[at:])
+	// Deterministic junk with no valid frame header: 0xFF appears only before
+	// 0x06, which is not a header's second byte.
+	junk := make([]byte, 500)
+	for i := range junk {
+		junk[i] = byte(i*7 + 1)
+	}
+	spliced := slices.Concat(data[:at], junk, data[at:])
 	got := decodedFrames(walkFrames(t, spliced))
 
 	if len(got) < k {

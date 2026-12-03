@@ -217,6 +217,16 @@ func TestStreamingTruncatedFrameAtEOF(t *testing.T) {
 	}
 }
 
+// readerKinds wraps a stream as a seekable source and as a non-seekable one, so
+// a test covers both of the decoder's source paths.
+var readerKinds = []struct {
+	name string
+	wrap func([]byte) io.Reader
+}{
+	{"seekable", func(b []byte) io.Reader { return bytes.NewReader(b) }},
+	{"non-seekable", func(b []byte) io.Reader { return readerOnly{bytes.NewReader(b)} }},
+}
+
 // TestStreamingTrailerMatchesTagless appends a trailer that is not a frame to a
 // valid stream. The trailer is trailing non-frame bytes, not a truncated frame:
 // the decode must end cleanly, emit exactly the tagless stream's audio (the
@@ -234,15 +244,8 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 		{"gapless 1 junk byte", tagged, []byte{0x55}},
 		{"plain cbr id3v1", plain, id3v1Tag()},
 	}
-	readers := []struct {
-		name string
-		wrap func([]byte) io.Reader
-	}{
-		{"seekable", func(b []byte) io.Reader { return bytes.NewReader(b) }},
-		{"non-seekable", func(b []byte) io.Reader { return readerOnly{bytes.NewReader(b)} }},
-	}
 	for _, tt := range tests {
-		for _, rd := range readers {
+		for _, rd := range readerKinds {
 			t.Run(tt.name+"/"+rd.name, func(t *testing.T) {
 				decode := func(b []byte) ([]byte, uint64) {
 					d, err := NewDecoder(rd.wrap(b))
@@ -283,19 +286,12 @@ func TestStreamingJunkAfterFrameMatchesFrameAPI(t *testing.T) {
 		}
 		at += flen
 	}
-	junk := make([]byte, 3000)
-	for i := range junk {
-		junk[i] = byte(i*7 + 1) // 0xFF only before 0x06: no frame header
-	}
-	stream := slices.Concat(plain[:at], junk, plain[at:])
+	stream := slices.Concat(plain[:at], junkBytes(3000), plain[at:])
 	want := decodeAllFloat32ViaFrameAPI(t, stream, 0, 0)
 
-	for name, r := range map[string]io.Reader{
-		"seekable":     bytes.NewReader(stream),
-		"non-seekable": readerOnly{bytes.NewReader(stream)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			d, err := NewDecoder(r, WithF32())
+	for _, rd := range readerKinds {
+		t.Run(rd.name, func(t *testing.T) {
+			d, err := NewDecoder(rd.wrap(stream), WithF32())
 			if err != nil {
 				t.Fatalf("NewDecoder: %v", err)
 			}
@@ -338,6 +334,16 @@ func TestStreamingID3v1TrailerDuration(t *testing.T) {
 	}
 }
 
+// junkBytes returns n deterministic filler bytes that hold no valid frame
+// header: 0xFF appears only before 0x06, which is not a header's second byte.
+func junkBytes(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*7 + 1)
+	}
+	return b
+}
+
 // buriedHeaderBlob returns a size-byte non-frame trailer whose first bytes carry
 // no sync word but which hides a byte-valid MPEG-1 Layer III header (128 kbps,
 // 44.1 kHz, declared length 417) close enough to the end that the declared frame
@@ -346,10 +352,7 @@ func TestStreamingID3v1TrailerDuration(t *testing.T) {
 // deep offset. The header lands at size-frameHeaderSize-2, so a scan that trusts
 // any offset sees "417 bytes promised, 6 present" and wrongly cries truncation.
 func buriedHeaderBlob(size int) []byte {
-	blob := make([]byte, size)
-	for i := range blob {
-		blob[i] = byte(i*7 + 1) // deterministic filler, never 0xFF at a sync position
-	}
+	blob := junkBytes(size)
 	copy(blob[size-frameHeaderSize-2:], []byte{0xFF, 0xFB, 0x90, 0x00})
 	return blob
 }

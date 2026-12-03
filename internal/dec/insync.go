@@ -42,7 +42,7 @@ func (d *Decoder) InSyncFrameSize(mp3 []byte) int {
 		// size can be stale (a following stream with another frame size). Keep
 		// the frame only when nothing after it looks like a frame of this stream.
 		for j := size; j+hdrSize <= n; j++ {
-			if mp3[j] == 0xff && hdrCompare(mp3, mp3[j:]) {
+			if mp3[j] == 0xff && hdrCompare(mp3, mp3[j:]) { // sync byte first: a cheap prefilter
 				return 0
 			}
 		}

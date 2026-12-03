@@ -121,6 +121,10 @@ func FuzzStreamDecode(f *testing.F) {
 		short += l
 	}
 	f.Add(slices.Concat(liveStream[:short], tagtest.APEv2(64, true), tagtest.ID3v1()), int64(0))
+	// Three short streams back to back, each the same 3 frames and an ID3v1
+	// tag, so the fuzzer starts from input the cold-start rule supplies run
+	// after run.
+	f.Add(slices.Repeat(slices.Concat(liveStream[:short], tagtest.ID3v1()), 3), int64(0))
 
 	f.Fuzz(func(t *testing.T, data []byte, seekIdx int64) {
 		for _, f32 := range [...]bool{false, true} {

@@ -138,20 +138,31 @@ func TestDecodeFrameEmptyInput(t *testing.T) {
 // cases walk the file up to its last frame, then hand DecodeFrame that frame
 // followed by an ID3v1 tag: the header stays cached across runs, so every
 // measured call keeps the frame although no header follows it. The cold-start
-// case hands a reset decoder one frame followed by an ID3v1 tag, so every
-// measured call misses in the port and decodes the frame through the
-// cold-start rule.
+// cases hand a reset decoder a short stream minimp3 cannot confirm, so every
+// measured call decodes its first frame through the cold-start rule: a single
+// frame before an ID3v1 tag or before zero padding (the side information and
+// CRC checks), and two frames after junk (the scan after minimp3 missed).
 func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 	tests := []struct {
 		name      string
 		path      string
 		keptFrame bool
-		cold      bool
+		// cold, when set, builds the input from the fixture's frame offsets
+		// (fixtureFrames), and d is Reset before every measured call.
+		cold func(data []byte, offs []int) []byte
 	}{
-		{"fast path", sine44s128Fixture, false, false},
-		{"kept last frame", sine44s128Fixture, true, false},
-		{"kept last frame free format", sine44sFree168Fixture, true, false},
-		{"cold start before a tag", sine44s32Fixture, false, true},
+		{"fast path", sine44s128Fixture, false, nil},
+		{"kept last frame", sine44s128Fixture, true, nil},
+		{"kept last frame free format", sine44sFree168Fixture, true, nil},
+		{"cold start before a tag", sine44s32Fixture, false, func(data []byte, offs []int) []byte {
+			return slices.Concat(data[:offs[1]], tagtest.ID3v1())
+		}},
+		{"cold start of a CRC frame before zero padding", "testdata/fixtures/short44s_128crc.mp3", false, func(data []byte, offs []int) []byte {
+			return slices.Concat(data[offs[1]:offs[2]], make([]byte, 300))
+		}},
+		{"cold start after junk", sine44s32Fixture, false, func(data []byte, offs []int) []byte {
+			return slices.Concat(tagtest.Filler(50), data[:offs[2]], tagtest.ID3v1())
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -174,8 +185,9 @@ func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 				input = append(bytes.Clone(data[last.pos:]), tagtest.ID3v1()...)
 				wantFrameBytes = last.info.FrameBytes
 			}
-			if tt.cold {
-				input = append(bytes.Clone(data[:walkFrames(t, data)[1].pos]), tagtest.ID3v1()...)
+			if tt.cold != nil {
+				_, offs := fixtureFrames(t, tt.path)
+				input = tt.cold(data, offs)
 			}
 
 			if _, _, err := d.DecodeFrame(input, pcm); err != nil { // warmup
@@ -183,7 +195,7 @@ func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 			}
 
 			avg := testing.AllocsPerRun(50, func() {
-				if tt.cold {
+				if tt.cold != nil {
 					d.Reset()
 				}
 				n, info, err := d.DecodeFrame(input, pcm)
@@ -193,7 +205,7 @@ func TestDecodeFrameSteadyStateAllocs(t *testing.T) {
 				if tt.keptFrame && (n == 0 || info.FrameBytes != wantFrameBytes) {
 					t.Fatalf("kept frame: n=%d FrameBytes=%d, want n>0 and FrameBytes=%d", n, info.FrameBytes, wantFrameBytes)
 				}
-				if tt.cold && n == 0 {
+				if tt.cold != nil && n == 0 {
 					t.Fatalf("cold start: n=0 %+v, want a decoded frame", info)
 				}
 			})
@@ -307,23 +319,41 @@ func TestDecodeFrameTrailingBytes(t *testing.T) {
 	}
 }
 
+// fixtureFrames reads a fixture and returns its bytes and the offset of every
+// frame a walk over it finds, followed by len(data), so frames i to j-1 are
+// data[offs[i]:offs[j]].
+func fixtureFrames(t *testing.T, path string) (data []byte, offs []int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range walkFrames(t, data) {
+		if s.info.Layer != 0 {
+			offs = append(offs, s.pos+s.info.FrameOffset)
+		}
+	}
+	return data, append(offs, len(data))
+}
+
 // TestDecodeFrameShortStreamBeforeTrailer checks the cold-start rule on short
 // streams: with no cached header, minimp3 confirms a frame only by a chain of
 // following headers, so 10 or fewer frames followed by a tag or junk decode to
 // nothing without the rule. The decoding rows must walk exactly like the bare
 // frames (the first call shifted by the prefix) and then consume the trailer
-// in one Layer 0 call. The guard rows pass before and after the rule: each is
-// a shape the rule must not accept, so the walk is a single Layer 0 call.
+// in one Layer 0 call. The guard rows are shapes the rule must not accept, so
+// the walk is a single Layer 0 call.
 func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
-	data, err := os.ReadFile(sine44s32Fixture)
-	if err != nil {
-		t.Fatal(err)
+	data, offs := fixtureFrames(t, sine44s32Fixture)
+	if len(offs) != 59 || offs[1] != 144 || walkFrames(t, data)[0].n != 576 {
+		t.Fatalf("precondition: %d frames, frame 1 at %d; want 58 frames of 144 bytes, 576 samples", len(offs)-1, offs[1])
 	}
-	steps := walkFrames(t, data)
-	if len(steps) != 58 || steps[1].pos != 144 || steps[0].n != 576 {
-		t.Fatalf("precondition: %d calls, frame 1 at %d, frame 0 n=%d; want 58 frames of 144 bytes, 576 samples",
-			len(steps), steps[1].pos, steps[0].n)
-	}
+	const (
+		sine11m  = "testdata/fixtures/sine11m_32.mp3"      // MPEG-2.5 11.025 kHz mono, Info frame first
+		crc44s   = "testdata/fixtures/short44s_128crc.mp3" // MPEG-1 joint stereo, CRC, Info frame first
+		crc11m   = "testdata/fixtures/short11m_32crc.mp3"  // MPEG-2.5 mono, CRC, Info frame first
+		paddingN = 300
+	)
 
 	// Two MPEG-1 Layer II frames: 160 kbps, 44.1 kHz, no padding, no CRC,
 	// 1152*160*125/44100 = 522 bytes each with a zero body.
@@ -340,43 +370,70 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 	}
 	coveringID3v2 := tagtest.ID3v2(200<<10, false)[:10] // declares a 200 KiB body
 
+	// An MPEG-2 Layer III frame, 8 kbps at 24 kHz, 24 bytes, whose side
+	// information is invalid: alone it is consumed as Layer 3 with no samples.
+	badSideInfo := make([]byte, 24)
+	copy(badSideInfo, []byte{0xFF, 0xF3, 0x14, 0x00, 0xFF, 0xFB, 0x00})
+	if n, fi, err := mp3.NewDecoder().DecodeFrame(badSideInfo, pcm); err != nil || n != 0 || fi.Layer != 3 {
+		t.Fatalf("precondition: the invalid frame alone gives n=%d %+v, %v; want n=0, Layer 3", n, fi, err)
+	}
+	// The first audio frame of the MPEG-1 CRC fixture with its CRC word
+	// changed: alone it still decodes, so only the CRC check rejects it.
+	// cut returns frames from to from+n-1 of the fixture at path.
+	cut := func(path string, from, n int) []byte {
+		src, srcOffs := fixtureFrames(t, path)
+		return src[srcOffs[from]:srcOffs[from+n]]
+	}
+	badCRC := bytes.Clone(cut(crc44s, 1, 1))
+	badCRC[5] ^= 0x01
+	if n, _, err := mp3.NewDecoder().DecodeFrame(badCRC, pcm); err != nil || n == 0 {
+		t.Fatalf("precondition: the frame with a wrong CRC alone gives n=%d, %v; want samples", n, err)
+	}
+	// Frame 1 of sine44s_32 continues frame 0's main data, so alone it
+	// decodes to nothing.
+	if n, _, _ := mp3.NewDecoder().DecodeFrame(data[offs[1]:offs[2]], pcm); n != 0 {
+		t.Fatalf("precondition: frame 1 of %s alone gives n=%d, want 0", sine44s32Fixture, n)
+	}
+
 	tests := []struct {
 		name    string
+		frames  []byte
 		prefix  []byte
-		n       int
 		trailer []byte
 		decodes bool
 	}{
-		{"one frame before ID3v1", nil, 1, tagtest.ID3v1(), true},
-		{"ten frames before APEv2 and ID3v1", nil, 10, append(tagtest.APEv2(5, true), tagtest.ID3v1()...), true},
-		{"two frames before zero padding", nil, 2, make([]byte, 300), true},
-		{"two frames after junk before ID3v1", tagtest.Filler(500), 2, tagtest.ID3v1(), true},
-		{"ID3v2 then one frame", tagtest.ID3v2(100, false), 1, nil, true},
-		// The cold-start rule supplies one run per loss of sync: the second
-		// short stream is consumed with the trailer.
-		{"second short stream after a first", nil, 2, slices.Concat(tagtest.ID3v1(), data[:steps[2].pos], tagtest.ID3v1()), true},
-		{"ID3v2 then one frame before ID3v1", tagtest.ID3v2(100, false), 1, tagtest.ID3v1(), true},
-		{"ID3v2 then two frames before zero padding", tagtest.ID3v2(100, false), 2, make([]byte, 300), true},
-		{"one frame before Lyrics3v2 and ID3v1", nil, 1, slices.Concat(tagtest.Lyrics3v2(5), tagtest.ID3v1()), true},
-		{"one frame before an appended ID3v2", nil, 1, tagtest.ID3v2(100, true), true},
-		{"eight leading tags then one frame", slices.Repeat(tagtest.ID3v2(0, false), 8), 1, nil, true},
-		// Guard rows, passing before and after the rule.
-		{"one frame before zero padding", nil, 1, make([]byte, 300), false},
-		{"ID3v2 and junk then one frame", slices.Concat(tagtest.ID3v2(100, false), tagtest.Filler(500)), 1, nil, false},
-		{"one frame before two stray bytes", nil, 1, []byte{0xFF, 0xFB}, false},
-		{"nine leading tags then two frames before ID3v1", slices.Repeat(tagtest.ID3v2(0, false), 9), 2, tagtest.ID3v1(), false},
-		{"one frame after junk before ID3v1", tagtest.Filler(500), 1, tagtest.ID3v1(), false},
-		{"three frames after junk before zero padding", tagtest.Filler(500), 3, make([]byte, 300), false},
-		{"ID3v2 header that covers the input", coveringID3v2, 2, tagtest.ID3v1(), false},
-		{"Layer II frames before ID3v1", nil, 0, tagtest.ID3v1(), false}, // n 0: two crafted Layer II frames
+		{name: "one frame before ID3v1", frames: data[:offs[1]], trailer: tagtest.ID3v1(), decodes: true},
+		{name: "ten frames before APEv2 and ID3v1", frames: data[:offs[10]], trailer: append(tagtest.APEv2(5, true), tagtest.ID3v1()...), decodes: true},
+		{name: "two frames before zero padding", frames: data[:offs[2]], trailer: make([]byte, paddingN), decodes: true},
+		{name: "two frames after junk before ID3v1", frames: data[:offs[2]], prefix: tagtest.Filler(500), trailer: tagtest.ID3v1(), decodes: true},
+		{name: "ID3v2 then one frame", frames: data[:offs[1]], prefix: tagtest.ID3v2(100, false), decodes: true},
+		{name: "ID3v2 then one frame before ID3v1", frames: data[:offs[1]], prefix: tagtest.ID3v2(100, false), trailer: tagtest.ID3v1(), decodes: true},
+		{name: "ID3v2 then two frames before zero padding", frames: data[:offs[2]], prefix: tagtest.ID3v2(100, false), trailer: make([]byte, paddingN), decodes: true},
+		{name: "one frame before Lyrics3v2 and ID3v1", frames: data[:offs[1]], trailer: slices.Concat(tagtest.Lyrics3v2(5), tagtest.ID3v1()), decodes: true},
+		{name: "one frame before an appended ID3v2", frames: data[:offs[1]], trailer: tagtest.ID3v2(100, true), decodes: true},
+		{name: "eight leading tags then one frame", frames: data[:offs[1]], prefix: slices.Repeat(tagtest.ID3v2(0, false), 8), decodes: true},
+		{name: "one frame before zero padding", frames: data[:offs[1]], trailer: make([]byte, paddingN), decodes: true},
+		{name: "one frame before two stray bytes", frames: data[:offs[1]], trailer: []byte{0xFF, 0xFB}, decodes: true},
+		{name: "one frame after junk before ID3v1", frames: data[:offs[1]], prefix: tagtest.Filler(500), trailer: tagtest.ID3v1(), decodes: true},
+		{name: "ID3v2 and junk then one frame", frames: data[:offs[1]], prefix: slices.Concat(tagtest.ID3v2(100, false), tagtest.Filler(500)), decodes: true},
+		{name: "MPEG-2.5: one frame before zero padding", frames: cut(sine11m, 1, 1), trailer: make([]byte, paddingN), decodes: true},
+		{name: "MPEG-2.5: three frames before ID3v1", frames: cut(sine11m, 1, 3), trailer: tagtest.ID3v1(), decodes: true},
+		{name: "CRC, MPEG-1 stereo: one frame before zero padding", frames: cut(crc44s, 1, 1), trailer: make([]byte, paddingN), decodes: true},
+		{name: "CRC, MPEG-2.5 mono: one frame before zero padding", frames: cut(crc11m, 1, 1), trailer: make([]byte, paddingN), decodes: true},
+		{name: "CRC, MPEG-2.5: three frames before ID3v1", frames: cut(crc11m, 1, 3), trailer: tagtest.ID3v1(), decodes: true},
+		// Guard rows.
+		{name: "one frame needing earlier data before ID3v1", frames: data[offs[1]:offs[2]], trailer: tagtest.ID3v1()},
+		{name: "one frame with invalid side info before zero padding", frames: badSideInfo, trailer: make([]byte, paddingN)},
+		{name: "CRC frame with a wrong CRC before zero padding", frames: badCRC, trailer: make([]byte, paddingN)},
+		{name: "one frame after junk before junk", frames: data[:offs[1]], prefix: tagtest.Filler(500), trailer: tagtest.Filler(paddingN)},
+		{name: "nine leading tags then two frames before ID3v1", frames: data[:offs[2]], prefix: slices.Repeat(tagtest.ID3v2(0, false), 9), trailer: tagtest.ID3v1()},
+		{name: "three frames after junk before zero padding", frames: data[:offs[3]], prefix: tagtest.Filler(500), trailer: make([]byte, paddingN)},
+		{name: "ID3v2 header that covers the input", frames: data[:offs[2]], prefix: coveringID3v2, trailer: tagtest.ID3v1()},
+		{name: "Layer II frames before ID3v1", frames: layer2(2), trailer: tagtest.ID3v1()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			frames := data[:steps[tt.n].pos]
-			if tt.n == 0 {
-				frames = layer2(2)
-			}
-			input := slices.Concat(tt.prefix, frames, tt.trailer)
+			input := slices.Concat(tt.prefix, tt.frames, tt.trailer)
 			got := walkFrames(t, input)
 
 			if !tt.decodes {
@@ -387,28 +444,105 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 				return
 			}
 
-			want := walkFrames(t, frames)
-			want[0].info.FrameOffset += len(tt.prefix)
-			want[0].info.FrameBytes += len(tt.prefix)
-			wantCalls := len(want)
-			if len(tt.trailer) > 0 {
-				wantCalls++
-			}
-			if len(got) != wantCalls {
-				t.Fatalf("walk made %d calls (first n=%d %+v), want %d", len(got), got[0].n, got[0].info, wantCalls)
-			}
-			for i, w := range want {
-				g := got[i]
-				if g.n != w.n || g.info != w.info || !slices.Equal(g.samples, w.samples) {
-					t.Fatalf("call %d: got n=%d %+v, want n=%d %+v (samples equal: %v)",
-						i, g.n, g.info, w.n, w.info, slices.Equal(g.samples, w.samples))
+			assertShortStreamWalk(t, got, tt.frames, tt.prefix, tt.trailer)
+		})
+	}
+}
+
+// assertShortStreamWalk checks that got, the walk over prefix, frames and
+// trailer, decodes exactly like the walk over frames alone, with the first call
+// shifted by the prefix, and then consumes the trailer in one Layer 0 call.
+func assertShortStreamWalk(t *testing.T, got []walkStep, frames, prefix, trailer []byte) {
+	t.Helper()
+	want := walkFrames(t, frames)
+	if want[0].n == 0 {
+		t.Fatalf("precondition: the first frame alone gives n=0 %+v, want samples", want[0].info)
+	}
+	want[0].info.FrameOffset += len(prefix)
+	want[0].info.FrameBytes += len(prefix)
+	wantCalls := len(want)
+	if len(trailer) > 0 {
+		wantCalls++
+	}
+	if len(got) != wantCalls {
+		t.Fatalf("walk made %d calls (first n=%d %+v), want %d", len(got), got[0].n, got[0].info, wantCalls)
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.n != w.n || g.info != w.info || !slices.Equal(g.samples, w.samples) {
+			t.Fatalf("call %d: got n=%d %+v, want n=%d %+v (samples equal: %v)",
+				i, g.n, g.info, w.n, w.info, slices.Equal(g.samples, w.samples))
+		}
+	}
+	if len(trailer) > 0 {
+		end := got[len(want)]
+		if end.n != 0 || end.info.Layer != 0 || end.info.FrameBytes != len(trailer) || end.info.FrameOffset != 0 {
+			t.Fatalf("trailer call: n=%d %+v, want n=0, Layer 0, FrameBytes %d, FrameOffset 0",
+				end.n, end.info, len(trailer))
+		}
+	}
+}
+
+// TestDecodeFrameConcatenatedStreams walks buffers made of short streams and
+// longer ones back to back. Each part must decode exactly as it decodes alone,
+// in order and sample for sample: a short stream at the start of data or after
+// a tag is neither dropped after another short stream nor skipped in front of
+// a stream minimp3 can confirm, and it decodes from a cleared state even when
+// it has the format of the stream before it.
+func TestDecodeFrameConcatenatedStreams(t *testing.T) {
+	s128, s128Offs := fixtureFrames(t, sine44s128Fixture)
+	chirp, chirpOffs := fixtureFrames(t, "testdata/fixtures/chirp44m_128.mp3")
+	s48, s48Offs := fixtureFrames(t, sine48m128Fixture)
+	s32, s32Offs := fixtureFrames(t, sine44s32Fixture)
+
+	aBare := s128[s128Offs[1]:s128Offs[4]]
+	a := slices.Concat(aBare, tagtest.ID3v1())
+	// b has a's version and sample rate, so without clearing the state its
+	// first frame would continue a's stream.
+	b := slices.Concat(chirp[chirpOffs[1]:chirpOffs[4]], tagtest.ID3v1())
+	// bd starts with a frame that needs earlier main data.
+	bd := slices.Concat(chirp[chirpOffs[20]:chirpOffs[23]], tagtest.ID3v1())
+	if n := len(decodedFrames(walkFrames(t, bd))); n >= 3 {
+		t.Fatalf("precondition: frames 20 to 22 of the chirp alone decode %d frames, want fewer than 3", n)
+	}
+	c := s48[s48Offs[1]:s48Offs[4]]
+	long := s128[s128Offs[1]:]
+	tagged := slices.Concat(tagtest.ID3v2(100, false), s32[:s32Offs[1]], tagtest.ID3v1())
+	padded := slices.Concat(s32[:s32Offs[1]], make([]byte, 300))
+	junk := tagtest.Filler(200)
+	g := slices.Concat(s128[s128Offs[10]:s128Offs[13]], tagtest.ID3v1())
+
+	tests := []struct {
+		name  string
+		parts [][]byte
+	}{
+		{"short streams of two formats", [][]byte{a, b}},
+		{"short streams of two formats, reversed", [][]byte{b, a}},
+		{"one short stream three times", [][]byte{a, a, a}},
+		{"short stream needing earlier data between two", [][]byte{a, bd, a}},
+		{"untagged short stream before another format", [][]byte{aBare, c}},
+		{"short stream before a long one", [][]byte{a, long}},
+		{"tagged single frame before a long stream", [][]byte{tagged, long}},
+		{"single frame and padding before a long stream", [][]byte{padded, long}},
+		{"short stream, junk, short stream", [][]byte{aBare, junk, g}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want [][]float32
+			for i, p := range tt.parts {
+				alone := decodedFrames(walkFrames(t, p))
+				if len(alone) == 0 && !bytes.Equal(p, junk) {
+					t.Fatalf("precondition: part %d alone decodes no frame", i)
 				}
+				want = append(want, alone...)
 			}
-			if len(tt.trailer) > 0 {
-				end := got[len(want)]
-				if end.n != 0 || end.info.Layer != 0 || end.info.FrameBytes != len(tt.trailer) || end.info.FrameOffset != 0 {
-					t.Fatalf("trailer call: n=%d %+v, want n=0, Layer 0, FrameBytes %d, FrameOffset 0",
-						end.n, end.info, len(tt.trailer))
+			got := decodedFrames(walkFrames(t, slices.Concat(tt.parts...)))
+			if len(got) != len(want) {
+				t.Fatalf("decoded %d frames, want %d (each part alone)", len(got), len(want))
+			}
+			for i := range want {
+				if !slices.Equal(got[i], want[i]) {
+					t.Fatalf("frame %d differs from the frame its part decodes alone", i)
 				}
 			}
 		})
@@ -416,17 +550,15 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 }
 
 // TestDecodeFrameManyShortRunsLinear loops DecodeFrame over one large buffer
-// of short runs separated by tags or junk, none of which minimp3 confirms. The
-// cold-start rule must supply only the first run; the miss after it then
-// consumes the rest, as minimp3's miss does, instead of advancing one run per
-// call while every miss rescans the remainder. The call count stands in for
-// the work, since each miss is one linear scan.
+// of short runs separated by tags or junk, none of which minimp3 confirms. A
+// run at a tag is supplied before minimp3 searches and without a scan, so
+// every frame decodes at one call per frame. A run after junk is found only by
+// a scan of the rest after minimp3 missed, which is taken once: the miss after
+// it then consumes the rest, as minimp3's miss does, instead of advancing one
+// run per call while every miss rescans the remainder. The call count stands
+// in for the work.
 func TestDecodeFrameManyShortRunsLinear(t *testing.T) {
-	data, err := os.ReadFile(sine44s32Fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := walkFrames(t, data)
+	data, offs := fixtureFrames(t, sine44s32Fixture)
 	// Two MPEG-1 Layer III frames: 128 kbps, 44.1 kHz, no padding, 417 bytes
 	// each with a zero body.
 	l3 := make([]byte, 2*417)
@@ -444,15 +576,18 @@ func TestDecodeFrameManyShortRunsLinear(t *testing.T) {
 	}
 
 	tests := []struct {
-		name   string
-		unit   []byte
-		frames int // frames decoded from the first run
-		calls  int // at most
+		name     string
+		unit     []byte
+		perUnit  int  // frames in each unit
+		allUnits bool // every unit decodes, at one call per frame plus the last tag; else only the first
+		calls    int  // at most, when only the first unit decodes
 	}{
-		{"one-frame runs at tags", slices.Concat(data[:steps[1].pos], tagtest.ID3v1()), 1, 2},
-		{"two-frame runs at tags", slices.Concat(l3, tagtest.ID3v1()), 2, 3},
-		{"two-frame runs after junk", slices.Concat(tagtest.Filler(50), data[:steps[2].pos], tagtest.ID3v1()), 2, 3},
-		{"runs of frames with invalid side info", slices.Concat(badRun, tagtest.ID3v2(0, false)), 0, 2},
+		{"one-frame runs at tags", slices.Concat(data[:offs[1]], tagtest.ID3v1()), 1, true, 0},
+		{"two-frame runs at tags", slices.Concat(l3, tagtest.ID3v1()), 2, true, 0},
+		{"two-frame runs after junk", slices.Concat(tagtest.Filler(50), data[:offs[2]], tagtest.ID3v1()), 2, false, 3},
+		// The first nine frames of two runs are supplied as a chain; the tenth
+		// of each is a single frame and fails the side information check.
+		{"runs of frames with invalid side info", slices.Concat(badRun, tagtest.ID3v2(0, false)), 0, false, 21},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -461,34 +596,38 @@ func TestDecodeFrameManyShortRunsLinear(t *testing.T) {
 				input = append(input, tt.unit...)
 			}
 			got := walkFrames(t, input)
-			if len(got) > tt.calls || len(decodedFrames(got)) != tt.frames {
-				t.Fatalf("walk made %d calls and decoded %d frames; want at most %d calls and %d frames",
-					len(got), len(decodedFrames(got)), tt.calls, tt.frames)
+			frames, calls := tt.perUnit, tt.calls
+			if tt.allUnits {
+				frames = tt.perUnit * len(input) / len(tt.unit)
+				calls = frames + 1
 			}
-			if tt.frames == 0 && (got[0].n != 0 || got[0].info.Layer != 3) {
+			if len(got) > calls || len(decodedFrames(got)) != frames {
+				t.Fatalf("walk made %d calls and decoded %d frames; want at most %d calls and %d frames",
+					len(got), len(decodedFrames(got)), calls, frames)
+			}
+			if frames == 0 && (got[0].n != 0 || got[0].info.Layer != 3) {
 				t.Fatalf("first call: n=%d %+v, want n=0, Layer 3", got[0].n, got[0].info)
 			}
 		})
 	}
 }
 
-// TestDecodeFrameColdStartReopens drives one Decoder over buffers in turn.
-// After the cold-start rule supplied the first short stream, the second finds
-// it closed; the long stream's first frame, which minimp3 finds on its own
-// after losing sync, opens it again, as does a stream it finds after skipped
-// bytes while a header is cached, and Reset.
+// TestDecodeFrameColdStartReopens drives one Decoder over buffers in turn. The
+// scan for a run after junk is taken once until minimp3 finds a frame by its
+// own search, or Reset; a run at the start of data is decoded whatever the
+// scan's state, but after a call that found no frame only when data begins
+// with a tag, since data may then start anywhere. A run minimp3 confirms by
+// itself at the start of data is left to it, so its search allows the scan
+// again.
 func TestDecodeFrameColdStartReopens(t *testing.T) {
-	data, err := os.ReadFile(sine44s32Fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := walkFrames(t, data)
-	short := slices.Concat(data[:steps[2].pos], tagtest.ID3v1())
+	data, offs := fixtureFrames(t, sine44s32Fixture)
+	short := slices.Concat(data[:offs[2]], tagtest.ID3v1())
+	junkShort := slices.Concat(tagtest.Filler(500), short)
+	tagShort := slices.Concat(tagtest.ID3v1(), short)
 	long := slices.Concat(data, tagtest.ID3v1())
-	// A single frame after a leading tag ends the buffer, so the header stays
-	// cached; the next buffer's stream is then found after skipped junk.
-	tagged := slices.Concat(tagtest.ID3v2(100, false), data[:steps[1].pos])
-	junkLong := slices.Concat(tagtest.Filler(500), long)
+	padded := slices.Concat(data[:offs[1]], make([]byte, 300))
+	junkOne := slices.Concat(tagtest.Filler(500), data[:offs[1]])
+	other, otherOffs := fixtureFrames(t, sine44s128Fixture)
 
 	d := mp3.NewDecoder()
 	for i, c := range []struct {
@@ -496,15 +635,29 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 		reset bool // Reset d before this buffer
 		want  int
 	}{
-		{short, false, 2},
-		{short, false, 0},
-		{long, false, len(steps)},
-		{short, false, 2},
-		{short, false, 0},
-		{short, true, 2},
-		{tagged, true, 1},
-		{junkLong, false, len(steps)},
-		{short, false, 2},
+		{tagtest.Filler(200), false, 0},             // a miss; the scan is still allowed
+		{padded, false, 0},                          // after a miss, no single frame that ends in junk
+		{slices.Concat(junkShort, short), false, 4}, // the scan, then the run at the start of data
+		{junkShort, false, 0},                       // the run at the start of data did not allow the scan again
+		{short, false, 0},                           // after a miss, a run at the start of data needs a tag
+		{tagShort, false, 2},                        // which this one has
+		{long, false, len(offs) - 1},                // minimp3's own search allows the scan again
+		{junkShort, false, 2},
+		{padded, true, 1},     // Reset forgets the miss
+		{junkShort, false, 2}, // Reset allowed the scan again, and the run at the start of data kept it allowed
+		// After the scan supplied a frame that ends the buffer, minimp3
+		// confirms each next buffer at the start of data on its own: five
+		// frames that chain to the end, two frames and two stray bytes, one
+		// frame that fills data.
+		{junkOne, true, 1},
+		{other[otherOffs[1]:otherOffs[6]], false, 5},
+		{junkShort, false, 2},
+		{junkOne, true, 1},
+		{slices.Concat(other[otherOffs[1]:otherOffs[3]], []byte{0, 0}), false, 2},
+		{junkShort, false, 2},
+		{junkOne, true, 1},
+		{other[otherOffs[1]:otherOffs[2]], false, 1},
+		{junkShort, false, 2},
 	} {
 		if c.reset {
 			d.Reset()

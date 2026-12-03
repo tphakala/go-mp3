@@ -51,18 +51,23 @@ type FrameInfo struct {
 
 // Decoder decodes MPEG-1/2/2.5 Layer III (MP3) audio frame by frame. It
 // carries state between calls (bit reservoir, filterbank and overlap
-// memory, a cached header for fast resync, and whether the cold-start rule
-// described at DecodeFrame may be applied), so frames from the same stream
+// memory, a cached header for fast resync, and the cold-start rule's state
+// described at DecodeFrame), so frames from the same stream
 // must be decoded in order with the same Decoder. Reset clears all of it. A
 // Decoder is not safe for concurrent use; use one per goroutine.
 type Decoder struct {
 	d *dec.Decoder
-	// coldStarted is set when the cold-start rule supplies a frame, and stays
-	// set across later misses. It is cleared by Reset, and when minimp3 finds
-	// a frame by its own search: with no cached header, or after skipping
-	// bytes (a search at offset 0 right after a synced frame is not detected
-	// and leaves it set). While it is set the rule is not tried.
+	// coldStarted is set when the cold-start rule's search step supplies a
+	// frame, and stays set across later misses. It is cleared by Reset and when
+	// minimp3 finds a frame by its own search. While it is set the search step
+	// is not tried; the lead step still is.
 	coldStarted bool
+	// missed is set when the last call with non-empty data found no frame, so
+	// the caller may hand the next call any position (pcm discards all but the
+	// tail of a garbage window). It is cleared when a call returns a frame and
+	// by Reset. While it is set the lead step needs a recognized tag at the
+	// start of data.
+	missed bool
 }
 
 // NewDecoder returns a new Decoder with no stream state.
@@ -98,22 +103,37 @@ func NewDecoder() *Decoder {
 // With no frame before it (the first frame of a stream, or the first after a
 // resync), minimp3 accepts a frame only when 10 frame headers of the same
 // stream follow it, or fewer that run up to the end of data, or when it
-// fills data exactly. When it finds no frame that way, go-mp3's own
-// cold-start rule also accepts the first frame of a short run of Layer III
-// frames: 1 to 10 frames at the start of data, or right after one or more
-// leading tags, that end where a recognized tag begins (ID3v1, ID3v2, APEv2
-// with a header, Lyrics3), or, for 2 or more frames, at bytes that are not a
-// frame; 2 to 10 frames anywhere in data that end where a recognized tag
-// begins; or frames right after a leading tag that end exactly at the end of
-// data. A single frame followed by junk or padding, a single frame after
-// junk, frames after junk that end in junk, and free-format or Layer I/II
-// short streams may still decode nothing. The cold-start rule supplies at
-// most one run until minimp3 again finds a frame by its own search, with no
-// frame before it or after skipping bytes, or until Reset: after a run it
-// supplied, a later short run is not decoded until then, whether it is a
-// second short stream, whatever lies between, or the tail of the first one
-// after a corrupt gap. This keeps a loop over one large buffer linear in its
-// length.
+// fills data exactly, so it decodes nothing of a short stream followed by a
+// tag or junk, and its search skips a short stream in front of one it can
+// confirm. go-mp3's own cold-start rule adds runs of 1 to 10 Layer III
+// frames, each starting where the previous one ends. First, before minimp3
+// searches, whenever the rule above for continuing frames does not apply: a
+// run at the start of data, or right after up to 8 leading tags (ID3v1,
+// ID3v2, APEv2 with a header, Lyrics3), that ends where a recognized tag
+// begins, at the end of data, or at bytes that are not a frame of the run,
+// unless minimp3's own rule above accepts it there. The run is decoded as a
+// fresh Decoder decodes the same bytes: the decoder state is cleared first,
+// as minimp3 clears it whenever it searches. So short streams back to back
+// each decode, and a short stream in front of a longer one is not skipped.
+// After a call that found no frame, data may start anywhere, so this step is
+// taken then only when data begins with a recognized tag. Second, only when
+// minimp3 finds no frame in data: a run of 2 to 10 frames at the start of
+// data or right after its leading tags, whatever follows it; a run anywhere
+// in data that ends where a recognized tag begins; or a single frame that
+// ends at the end of data. A run of one frame is accepted only when its side
+// information is valid, its main_data_begin is 0 (it needs no earlier
+// frame's data, as the first frame of a stream does) and, when it carries a
+// CRC, the CRC matches; random bytes where a frame is expected pass these
+// checks about once in 96 million times. The second step is taken at most
+// once until minimp3 again finds a frame by its own search, or until Reset,
+// which keeps a loop over one large buffer linear in its length: after a run
+// it supplied, a later run that follows junk is not decoded until then.
+// Still not decoded: frames after junk that end in junk or padding; a single
+// frame after junk before an APEv2 tag without a header; a run after junk
+// once the second step was used; after a call that found no frame, a single
+// frame at the start of data that ends in junk, unless data begins with a
+// recognized tag; runs after a Lyrics3 tag longer than 16 KiB, except by the
+// second step; free-format and Layer I/II short streams.
 //
 // The return values combine as follows:
 //
@@ -139,30 +159,50 @@ func NewDecoder() *Decoder {
 //     it. err is ErrUnsupported; the caller can still advance by
 //     info.FrameBytes to skip over it.
 func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo, err error) {
-	cold := !d.d.HeaderCached() // sync was lost, so minimp3 searches from a reset state
-	if size := d.d.InSyncFrameSize(data); size > 0 {
-		data = data[:size]
-	}
 	var di dec.FrameInfo
-	samples := d.d.DecodeFrame(data, pcm, &di)
+	var samples int
+	size := d.d.InSyncFrameSize(data)
+	var off, end int
+	if size == 0 {
+		off, end = dec.ColdStartLead(data, d.missed)
+	}
 	switch {
-	case di.Layer != 0 && (cold || di.FrameOffset > 0):
-		// minimp3 found this frame by its own search (the fast path needs a
-		// cached header and skips no bytes), so the cold-start rule may
-		// supply a run again after the next loss of sync.
-		d.coldStarted = false
-	case di.Layer == 0 && di.FrameBytes > 0 && !d.coldStarted:
-		// minimp3 found no frame in data: try the cold-start rule, and keep
-		// the miss (which consumes all of data) when it finds nothing either.
-		if off, end := dec.ColdStartSpan(data); end > 0 {
-			var ci dec.FrameInfo
-			if n := d.d.DecodeFrame(data[off:end], pcm, &ci); ci.Layer != 0 {
-				ci.FrameBytes += off
-				ci.FrameOffset += off
-				samples, di = n, ci
-				d.coldStarted = true
+	case size > 0:
+		// The frame continues the stream: the fast path decodes it with the
+		// carried state.
+		samples = d.d.DecodeFrame(data[:size], pcm, &di)
+	case end > 0:
+		// A short run at the start of data or after its leading tags: decode
+		// its first frame as a fresh Decoder decodes these bytes. Clearing the
+		// state is what minimp3 does whenever it searches; without it a run of
+		// the previous stream's format would take the fast path with that
+		// stream's reservoir and overlap.
+		d.d.Reset()
+		samples = d.decodeSpan(data, off, end, pcm, &di)
+	default:
+		samples = d.d.DecodeFrame(data, pcm, &di)
+		switch {
+		case di.Layer != 0:
+			// minimp3 found this frame by its own search, so the search step
+			// may supply a run again after the next loss of sync. A lead step
+			// or fast-path decode must not reopen it: a loop over runs after
+			// junk would then scan the rest of the buffer once per run.
+			d.coldStarted = false
+		case di.FrameBytes > 0 && !d.coldStarted:
+			// minimp3 found no frame in data: try the search step, and keep
+			// the miss (which consumes all of data) when it finds nothing
+			// either.
+			if off, end := dec.ColdStartSpan(data); end > 0 {
+				var ci dec.FrameInfo
+				if n := d.decodeSpan(data, off, end, pcm, &ci); ci.Layer != 0 {
+					samples, di = n, ci
+					d.coldStarted = true
+				}
 			}
 		}
+	}
+	if di.FrameBytes > 0 {
+		d.missed = di.Layer == 0
 	}
 
 	info = FrameInfo{
@@ -180,10 +220,20 @@ func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo
 	return samples, info, err
 }
 
+// decodeSpan decodes the first frame of the run data[off:end] that the
+// cold-start rule supplied, and reports it as consumed from the start of data.
+func (d *Decoder) decodeSpan(data []byte, off, end int, pcm []float32, di *dec.FrameInfo) int {
+	n := d.d.DecodeFrame(data[off:end], pcm, di)
+	di.FrameBytes += off
+	di.FrameOffset += off
+	return n
+}
+
 // Reset clears all stream state, so the next DecodeFrame call behaves as if
 // d were freshly returned by NewDecoder. Call it before decoding an
 // unrelated stream with the same Decoder.
 func (d *Decoder) Reset() {
 	d.d.Reset()
 	d.coldStarted = false
+	d.missed = false
 }

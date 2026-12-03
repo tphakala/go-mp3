@@ -425,6 +425,7 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 		{name: "one frame needing earlier data before ID3v1", frames: data[offs[1]:offs[2]], trailer: tagtest.ID3v1()},
 		{name: "one frame with invalid side info before zero padding", frames: badSideInfo, trailer: make([]byte, paddingN)},
 		{name: "CRC frame with a wrong CRC before zero padding", frames: badCRC, trailer: make([]byte, paddingN)},
+		{name: "CRC frame with a wrong CRC after junk before ID3v1", frames: badCRC, prefix: tagtest.Filler(500), trailer: tagtest.ID3v1()},
 		{name: "one frame after junk before junk", frames: data[:offs[1]], prefix: tagtest.Filler(500), trailer: tagtest.Filler(paddingN)},
 		{name: "nine leading tags then two frames before ID3v1", frames: data[:offs[2]], prefix: slices.Repeat(tagtest.ID3v2(0, false), 9), trailer: tagtest.ID3v1()},
 		{name: "three frames after junk before zero padding", frames: data[:offs[3]], prefix: tagtest.Filler(500), trailer: make([]byte, paddingN)},

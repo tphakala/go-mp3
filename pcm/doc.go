@@ -30,11 +30,17 @@
 // Trailing metadata or junk after the last frame (an ID3v1, APEv2 or Lyrics3
 // tag, padding) ends the stream after the last frame's audio unless one of the
 // exceptions mp3.Decoder.DecodeFrame lists applies (a short stream its
-// cold-start rule cannot confirm, for example a single frame followed by junk).
-// After a short stream the cold-start rule confirmed, a later short stream, or
-// the rest of that stream after a corrupt gap, may be skipped without an error
-// until the decoder again finds a stream by its own search or is Reset (see the
-// cold-start rule at mp3.Decoder.DecodeFrame). A tag that begins where the next
+// cold-start rule cannot confirm, for example frames after junk that end in
+// padding). Short streams back to back decode one after another, as the frame
+// API decodes them; the Xing/Info and LAME tags are read from the first stream
+// only, so a gapless tag there ends the output at the end of that stream, and a
+// later stream's tag frame is decoded as audio. A short stream that follows
+// junk, or a tag larger than the decoder's 16 KiB search window, is found only
+// by the cold-start rule's search step, which runs only when no stream the
+// decoder confirms by itself follows in the window, and then supplies one
+// stream until the decoder again finds a stream by its own search or is Reset,
+// so such a stream may be skipped without an error (see
+// mp3.Decoder.DecodeFrame). A tag that begins where the next
 // frame was expected (an ID3v1 or ID3v2 tag, an APEv2 tag with a header, a
 // Lyrics3 tag) raises the resync budget by the size it declares (for a Lyrics3
 // tag whose end is not yet in view, the largest size its format allows), so a

@@ -25,6 +25,12 @@ lame --quiet -b 128 -m m /tmp/fixsrc/sine48m.wav testdata/fixtures/sine48m_mono1
 lame --quiet -b 192 -m d /tmp/fixsrc/noise32s.wav testdata/fixtures/noise32s_dual192.mp3
 lame --quiet --freeformat -b 168 /tmp/fixsrc/sine44s.wav testdata/fixtures/sine44s_free168.mp3
 enc sine44s 32          # low-rate joint stereo, stresses joint-stereo decisions
+# short CRC-protected streams (lame -p) for the cold-start tests: MPEG-1 joint
+# stereo (32-byte side info) and MPEG-2.5 mono (9-byte side info)
+ffmpeg -y -f lavfi -i "sine=frequency=440" -t 0.1 -ar 44100 -ac 2 /tmp/fixsrc/short44s.wav
+ffmpeg -y -f lavfi -i "sine=frequency=3000" -t 0.15 -ar 11025 -ac 1 /tmp/fixsrc/short11m.wav
+lame --quiet -p -b 128 /tmp/fixsrc/short44s.wav testdata/fixtures/short44s_128crc.mp3
+lame --quiet -p -b 32 /tmp/fixsrc/short11m.wav testdata/fixtures/short11m_32crc.mp3
 # deterministic corrupt fixtures for Task 12 (committed; self-generated)
 head -c 4000 testdata/fixtures/sine44s_128.mp3 > testdata/fixtures/corrupt_truncated.mp3
 python3 - <<'PY'

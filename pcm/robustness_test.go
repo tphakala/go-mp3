@@ -426,6 +426,22 @@ func TestSeekNearEndReportsReadError(t *testing.T) {
 		}
 	}
 
+	t.Run("trailing tag", func(t *testing.T) {
+		// The stream ends where the end probe found the tag, and the source
+		// failure the read-ahead met is still reported.
+		d, err := NewDecoder(&failingEndSeeker{r: bytes.NewReader(slices.Concat(plain, tagtest.ID3v1())), err: errSource})
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		got, err := readAllFromDecoder(d)
+		if !errors.Is(err, errSource) {
+			t.Errorf("decode ended with %v, want the source's error", err)
+		}
+		if !bytes.Equal(got, whole) {
+			t.Errorf("decoded %d bytes before the error, want all %d", len(got), len(whole))
+		}
+	})
+
 	t.Run("no length, past the end", func(t *testing.T) {
 		d, err := NewDecoder(&failingEndSeeker{r: bytes.NewReader(plain), err: errSource, noLen: true})
 		if err != nil {

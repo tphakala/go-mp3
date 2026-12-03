@@ -154,10 +154,19 @@ func TestSeekAfterLeadingGarbage(t *testing.T) {
 		if total == 0 {
 			t.Fatalf("%s has no known TotalSamples; the seek test needs one", fixture)
 		}
-		for _, garbageLen := range []int{1000, 2 * resyncWindowBytes} {
-			stream := slices.Concat(make([]byte, garbageLen), raw) // zero bytes: no frame sync
+		// Zero bytes carry no frame sync; a leading ID3v2 tag is skipped before
+		// the search starts.
+		for _, lead := range []struct {
+			name  string
+			bytes []byte
+		}{
+			{"garbage 1000", make([]byte, 1000)},
+			{"garbage 32768", make([]byte, 2*resyncWindowBytes)},
+			{"id3v2 then garbage 32768", slices.Concat(tagtest.ID3v2(1000, false), make([]byte, 2*resyncWindowBytes))},
+		} {
+			stream := slices.Concat(lead.bytes, raw)
 			for _, tc := range seekFractions {
-				t.Run(fmt.Sprintf("%s/garbage %d/%s", fixture, garbageLen, tc.name), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/%s/%s", fixture, lead.name, tc.name), func(t *testing.T) {
 					target := total * tc.num / tc.den
 					d, err := NewDecoder(bytes.NewReader(stream))
 					if err != nil {
@@ -872,6 +881,11 @@ func TestSeekCacheInvalidatedByReset(t *testing.T) {
 	if err := d.Reset(cs, WithF32()); err != nil {
 		t.Fatalf("Reset onto the second stream: %v", err)
 	}
+	// The first stream's total was exact and the second has none: Reset must
+	// not carry that over, so the second stream gets its own estimate.
+	if got := int64(d.Info().TotalSamples); got != totalB {
+		t.Fatalf("TotalSamples after Reset = %d, want %d (the second stream's estimate)", got, totalB)
+	}
 
 	target := totalB / 2
 	cs.seeks = 0
@@ -983,7 +997,9 @@ func TestDecoderExcludesVBRITagFrame(t *testing.T) {
 		t.Fatalf("frameLength(first frame header) failed; fixture layout changed")
 	}
 
-	const vbriFrames = 58 // sine44s_32 holds 58 audio frames on disk
+	// sine44s_32 holds 58 audio frames on disk; a different count shows the
+	// total comes from the VBRI tag, not from the byte-length estimate.
+	const vbriFrames = 40
 	tag := buildVBRITagFrame(orig[:4], flen, vbriFrames)
 	constructed := append(bytes.Clone(tag), orig...)
 
@@ -1002,6 +1018,10 @@ func TestDecoderExcludesVBRITagFrame(t *testing.T) {
 	if wantTotal := uint64(vbriFrames) * 576; d.Info().TotalSamples != wantTotal {
 		t.Errorf("Info().TotalSamples = %d, want %d (from the VBRI frame count)",
 			d.Info().TotalSamples, wantTotal)
+	}
+	// An exact total is the stream end for SeekToSample.
+	if landed, err := d.SeekToSample(math.MaxInt64); err != nil || landed != vbriFrames*576 {
+		t.Errorf("SeekToSample(MaxInt64) = (%d, %v), want (%d, nil): the VBRI total clamps", landed, err, vbriFrames*576)
 	}
 }
 

@@ -85,14 +85,17 @@ const (
 	maxTrailerAllowance = 1 << 30
 )
 
-// Info describes the decoded stream. SampleRate and Channels are populated at
-// construction from the first audio frame; the remaining fields are filled by
-// later tasks (Xing/VBRI/LAME parsing) and stay at their zero values here.
+// Info describes the decoded stream. SampleRate and Channels come from the
+// first audio frame.
 type Info struct {
 	SampleRate int // samples per second
 	Channels   int // number of channels (1 or 2)
-	// TotalSamples is per channel: from a Xing or VBRI frame count, else
-	// estimated from the byte length on a seekable source, 0 when unknown.
+	// TotalSamples is the number of samples per channel Read emits: exact
+	// when the stream carries a Xing or VBRI frame count, otherwise estimated
+	// from the byte length on a seekable source (the package documentation
+	// says what the estimate counts), and 0 when unknown. Only an exact total
+	// is the stream end for SeekToSample; an estimate serves Duration and
+	// never stops decoding or seeking.
 	TotalSamples uint64
 	// EncoderDelay and EncoderPadding are the RAW LAME tag fields, 0 when
 	// absent. They are not the window the decoder applies: the tag's delay
@@ -254,7 +257,11 @@ type Decoder struct {
 
 // NewDecoder reads enough of r to establish the stream configuration and
 // returns a Decoder with Info populated. A nil reader, or a stream with no
-// decodable MP3 frame, returns an error.
+// decodable MP3 frame, returns an error. Bytes before the first frame that are
+// not a leading ID3v2 tag are skipped, up to the resync budget of about
+// 128 KiB; more leading junk than that returns mp3.ErrCorruptStream. A source
+// that implements io.Seeker but cannot report its position (a pipe) is
+// treated as not seekable.
 func NewDecoder(r io.Reader, opts ...Option) (*Decoder, error) {
 	d := &Decoder{}
 	if err := d.Reset(r, opts...); err != nil {

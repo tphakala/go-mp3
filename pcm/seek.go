@@ -53,7 +53,9 @@ const seekPrimeFrames = 16
 // landing there rather than failing. Any other mid-seek failure (a Seek or read
 // error, or a landing frame that decodes to no samples) latches sticky, so a
 // later Read returns it rather than resuming from an indeterminate position; a
-// subsequent successful seek clears it.
+// subsequent successful seek clears it. When the source fails while the walk
+// reads a frame header, also right after the last frame, SeekToSample returns
+// that error and latches it: the walk cannot tell where the stream ends.
 //
 // Landing is exact rather than merely frame-accurate: SeekToSample recovers the
 // target frame's exact index by an inexpensive frame-header walk from the first

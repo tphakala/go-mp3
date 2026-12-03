@@ -121,6 +121,31 @@ func frameStarts(b []byte) []int {
 	}
 }
 
+// noSampleRun returns two copies of the first frame of stream that, decoded
+// back to back by a fresh frame decoder, both yield no samples: the frame's
+// main data starts further back in the bit reservoir than one such frame can
+// supply.
+func noSampleRun(t *testing.T, stream []byte) []byte {
+	t.Helper()
+	offs := frameStarts(stream)
+	pcm := make([]float32, 1152*2)
+	for i := range len(offs) - 1 {
+		frame := stream[offs[i]:offs[i+1]]
+		run := slices.Concat(frame, frame)
+		d := mp3.NewDecoder()
+		n1, fi, err := d.DecodeFrame(run, pcm)
+		if err != nil || fi.Layer != 3 || n1 != 0 {
+			continue
+		}
+		n2, fi2, err := d.DecodeFrame(run[fi.FrameBytes:], pcm)
+		if err == nil && fi2.Layer == 3 && n2 == 0 {
+			return run
+		}
+	}
+	t.Fatal("no frame in the stream decodes to no samples twice in a row")
+	return nil
+}
+
 // seekReadF32 seeks a fresh WithF32 decoder over src to target and returns the
 // sample it landed on and every sample Read emits after it, failing the test on
 // any error.
@@ -216,6 +241,11 @@ func TestSeekLeadingNoSampleFrames(t *testing.T) {
 		// and the real stream: the anchor must move to the real stream.
 		{"lead run, tag and junk before the stream", slices.Concat(
 			cut5[:frameStarts(cut5)[2]], tagtest.ID3v1(), tagtest.Filler(20000), plain128)},
+		// Two no-sample frames of another format with the stream right behind
+		// them, no byte between: the anchor must move to the stream, whose
+		// frame size and samples per frame differ.
+		{"lead run of another format directly before the stream", slices.Concat(
+			noSampleRun(t, plainCBRFrames(t, sine44s32)), plain128)},
 	}
 	for _, row := range rows {
 		for _, garbageLen := range []int{0, 1000} {

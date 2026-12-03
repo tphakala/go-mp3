@@ -25,12 +25,17 @@ type FrameInfo struct {
 // (tools/oracle/minimp3.h:232-239): the per-decode working buffers. Upstream
 // declares one on the stack per mp3dec_decode_frame call; here it is a field
 // of Decoder, reused across calls to stay allocation-free in steady state.
-// Every field is written before it is read within a single frame's decode
-// (grbuf is cleared per granule, maindata/scf/syn are overwritten in place,
-// istPos is written by l3ReadScalefactors before l3StereoProcess reads it),
-// so a persistent buffer produces byte-identical output to upstream's fresh
-// stack scratch, which is itself deterministic only because of that same
-// write-before-read discipline.
+// On valid streams every field is written before it is read within a single
+// frame's decode (grbuf is cleared per granule, maindata/scf/syn are
+// overwritten in place, istPos is written by l3ReadScalefactors before
+// l3StereoProcess reads it), so a persistent buffer produces byte-identical
+// output to upstream's fresh stack scratch. Crafted input breaks that in two
+// places: on the MPEG-2.5 8 kHz mixed table the Huffman decode can read
+// scf[36..38], which the channel's scalefactors do not write, and intensity
+// stereo can read istPos[1] entries past those channel 1's scalefactors
+// wrote. Upstream reads uninitialized stack there, so the oracle defines no
+// output for such input, and the port's output is whatever this persistent
+// scratch holds.
 type mp3Scratch struct {
 	maindata [maxBitreservoirBytes + maxL3FramePayloadBytes]byte
 	grInfo   [4]grInfo
@@ -77,8 +82,8 @@ func (d *Decoder) initState() {
 // reset mirrors the `memset(dec, 0, sizeof(mp3dec_t))` in mp3dec_decode_frame
 // (tools/oracle/minimp3.h:1730): when the fast-path header check misses, the
 // whole persistent state is zeroed before resyncing. It clears exactly the
-// mp3dec_t fields (not scratch, which is not part of mp3dec_t and is
-// rewritten each frame).
+// mp3dec_t fields (not scratch, which is not part of mp3dec_t; see
+// mp3Scratch).
 func (d *Decoder) reset() {
 	d.mdctOverlap = [2][288]float32{}
 	d.qmfState = [960]float32{}

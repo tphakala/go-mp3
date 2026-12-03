@@ -44,12 +44,26 @@ func craftedFuzzSeeds() [][]byte {
 		0xFF, 0xFB, 0x00, 0xFF, 0xFB, 0x00, 0x00,
 		0, 0, 0, 0, 0, 0, 0, 0, 0,
 	}
+	// One MPEG-2.5 8 kHz stereo frame, both channels mixed short blocks, with
+	// a pseudo-random main-data payload: the combination whose reorder walks
+	// past the channel (l3ReorderSpill), so the fuzzer mutates from inside
+	// that space (other payloads, intensity stereo, mismatched layouts).
+	mixed := testGranule{
+		part23Length: 2000, bigValues: 120, globalGain: 140, scalefacCompress: 100,
+		blockType: shortBlockType, mixed: 1, tableSelect: [3]uint32{7, 13, 0},
+	}
+	payload := make([]byte, 576)
+	fillDeterministic(payload, 0x38_6b_6d78)
+	mixed8k := buildL3Frame(testL3Header(testMPEG25, 8, 2, 0, 0), []testGranule{mixed, mixed}, payload)
+
 	return [][]byte{
 		{},                       // empty
 		{0xFF},                   // one sync byte
 		{0xFF, 0xFB},             // partial header
 		{0xFF, 0xFB, 0x90, 0x64}, // exactly a header, no payload
 		freeFormat,
+		mixed8k,
+		craftedInputs()[0].data, // 8 kHz mixed blocks, stereo then mono
 	}
 }
 

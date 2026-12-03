@@ -667,8 +667,9 @@ func (d *Decoder) applyTagFrame(fi mp3.FrameInfo) bool {
 // decoded (see decodeWindow) and while skipping garbage, then the small
 // maxFrameBytes for the steady decode. skipped is the running total of bytes
 // discarded during the search, bounded by resyncBudgetBytes plus allowance,
-// the sizes of the tags that begin where the next frame was expected and of
-// each further tag that begins where the previous one ends. nextTag is the
+// the sizes of the tag that begins where the next frame was expected (or right
+// after one unaccepted frame there) and of each further tag that begins where
+// the previous one ends. nextTag is the
 // source offset where such a further tag may begin, -1 when none is followed.
 type resyncRun struct {
 	window, skipped, allowance int
@@ -685,7 +686,8 @@ type resyncRun struct {
 // coincidence. firstFrameSeen keeps this to bytes after the audio has started.
 // A miss exactly where the trailing tags found at construction begin ends the
 // stream without searching them past the window that reached them. Otherwise
-// the tag there raises the budget; the allowance is recomputed on every miss
+// the tag there raises the budget, and so does a tag that begins right after
+// one unaccepted frame there; the allowance is recomputed on every miss
 // before the first discard, so a Lyrics3 end marker that arrives with the wider
 // window is picked up.
 // Before each discard, each further tag that begins where the previous one
@@ -696,11 +698,22 @@ func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {
 			// finish still reports a source error the read-ahead has met.
 			return false, d.finish()
 		}
-		var size int64
-		run.allowance, size = trailerAllowance(d.frameBuf)
+		at := 0
+		allowance, size := trailerAllowance(d.frameBuf)
+		if allowance == 0 {
+			// A single frame the frame decoder did not accept (one that fails
+			// its cold-start checks) with a tag right behind it: the tag still
+			// raises the budget, and the frame's own bytes count with it.
+			if l, ok := frameLength(d.frameBuf); ok && l < len(d.frameBuf) {
+				if a, sz := trailerAllowance(d.frameBuf[l:]); a > 0 {
+					at, allowance, size = l, min(a+l, maxTrailerAllowance), sz
+				}
+			}
+		}
+		run.allowance = allowance
 		run.nextTag = -1
 		if size > 0 {
-			run.nextTag = d.bufPos + size
+			run.nextTag = d.bufPos + int64(at) + size
 		}
 	}
 	if d.readErr == nil && len(d.frameBuf) >= resyncWindowBytes {

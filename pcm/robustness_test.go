@@ -525,12 +525,19 @@ func TestStreamingBytesAfterFrameMatchesFrameAPI(t *testing.T) {
 		}
 		at += flen
 	}
+	other := plainCBRFrames(t, fixturesDir+"/sine44s_32.mp3") // 16 kHz
+	otherOffs := frameStarts(other)
 	tests := []struct {
 		name   string
 		insert []byte
 	}{
 		{"3000 junk bytes", tagtest.Filler(3000)},
 		{"ID3v2 tag over the resync budget", tagtest.ID3v2(200<<10, false)},
+		// A single frame of another format that the decoder does not accept
+		// (its main data lies in a bit reservoir it does not have), then the
+		// tag: the tag still raises the budget.
+		{"an unaccepted frame, then an ID3v2 tag over the resync budget",
+			slices.Concat(other[otherOffs[1]:otherOffs[2]], tagtest.ID3v2(200<<10, false))},
 	}
 	for _, tt := range tests {
 		stream := slices.Concat(plain[:at], tt.insert, plain[at:])

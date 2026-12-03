@@ -50,8 +50,9 @@
 // are found when the decoder is created or Reset, so frames appended behind
 // them later may not be decoded. On any source, a tag that begins where the
 // next frame was expected (an ID3v1 or ID3v2 tag, an APEv2 tag with a header, a
-// Lyrics3 tag), and each further such tag that begins where the previous one
-// ends, raises the resync budget by the size it declares (for a Lyrics3 tag
+// Lyrics3 tag), or right after a single frame there that the decoder does not
+// accept, and each further such tag that begins where the previous one ends,
+// raises the resync budget by the size it declares (for a Lyrics3 tag
 // whose end is not yet in view, the largest size its format allows, and no
 // further tag is followed); their bytes are still searched for frames, so a
 // stream that continues after a tag decodes as before. Other trailing bytes are

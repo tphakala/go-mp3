@@ -274,8 +274,8 @@ func TestStreamingTrailerMatchesTagless(t *testing.T) {
 // TestStreamingJunkAfterFrameMatchesFrameAPI inserts more junk than pcm's
 // steady read window at a frame boundary in the middle of a stream. pcm reads
 // the stream in windows while a whole-buffer frame API caller sees it at once;
-// a frame's fate must not depend on that split, so both must decode the same
-// samples, seekable or not.
+// for a stream whose headers carry the frame size, a frame's fate must not
+// depend on that split, so both must decode the same samples, seekable or not.
 func TestStreamingJunkAfterFrameMatchesFrameAPI(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
 	at := 0

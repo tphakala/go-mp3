@@ -5,8 +5,8 @@ implemented without cgo. MIT licensed.
 
 The decoder is usable today. Its port is validated bit-exactly against a
 pinned minimp3 C oracle across amd64 and arm64; the public `Decoder` also
-returns the last frame before trailing tags or junk, which minimp3's frame
-loop drops. The encoder is an independent
+returns the last frame before trailing tags or junk once it is in sync with
+the stream, which minimp3's frame loop drops. The encoder is an independent
 implementation derived from ISO/IEC 11172-3 and published literature, never
 from LAME, Shine, or other GPL/LGPL encoders; see PROVENANCE.md for licensing
 provenance. It is a fixed-bitrate CBR encoder with a psychoacoustic model, a
@@ -43,7 +43,10 @@ for pos < len(data) {
 
 A trailer after the last frame (an ID3v1 or APEv2 tag, padding, junk) is
 consumed in one call that returns `n == 0` and `info.Layer == 0`, after the
-last frame's samples.
+last frame's samples. The `DecodeFrame` doc comment lists the exceptions: 10
+or fewer frames since the start or the last resync, a free-format frame
+followed somewhere in data by another header of its format, and a trailer
+that begins like a frame header.
 
 `ErrUnsupported` marks a recognized Layer I or II frame, which this decoder
 does not produce samples for; the caller can still advance past it using
@@ -226,8 +229,10 @@ ffmpeg or this package's encoder (excluding the tag frame from the output and
 trimming the encoder delay plus the standard 529-sample decoder delay at the
 head, and the padding less that same 529 at the tail, the same window ffmpeg
 and mpg123 apply, so the output lines up sample for sample with the encoder's
-input), recovers from mid-stream garbage, and ends cleanly after a trailing
-tag or junk.
+input), recovers from mid-stream garbage, and decodes the last frame before a
+trailing tag or junk (when more than 10 frames precede it since the start or
+the last resync; a trailer larger than the resync budget, about 128 KiB, ends
+in `ErrCorruptStream` after the audio).
 
 ```go
 import mp3pcm "github.com/tphakala/go-mp3/pcm"

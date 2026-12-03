@@ -48,9 +48,9 @@ const maxLeadLyrics3Bytes = 16 << 10
 // mp3[off:end], so the run decodes as a fresh decoder decodes the same bytes.
 // The port accepts its first frame at offset 0: one frame fills the slice
 // exactly, or the chain after it ends at the end of the slice (findFrame and
-// matchFrame in header.go). Its cost per call is the leading tags, at most one
-// bounded Lyrics3 search, at most 10 header steps and one side information
-// parse; it never scans.
+// matchFrame in header.go). Its cost per call is up to 8 leading tags (a
+// Lyrics3 one scans at most maxLeadLyrics3Bytes for its end marker), plus at
+// most 10 header steps and one side information parse; it never scans.
 //
 // It reads no decoder state. It is exported only because package mp3's public
 // Decoder, the one caller, is in another package.

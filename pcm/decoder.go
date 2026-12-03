@@ -684,9 +684,10 @@ type resyncRun struct {
 // after a discard frameBuf[0] is arbitrary and a tag signature there would be
 // coincidence. firstFrameSeen keeps this to bytes after the audio has started.
 // A miss exactly where the trailing tags found at construction begin ends the
-// stream without reading or searching them. Otherwise the tag there raises the
-// budget; the allowance is recomputed on every miss before the first discard,
-// so a Lyrics3 end marker that arrives with the wider window is picked up.
+// stream without searching them past the window that reached them. Otherwise
+// the tag there raises the budget; the allowance is recomputed on every miss
+// before the first discard, so a Lyrics3 end marker that arrives with the wider
+// window is picked up.
 // Before each discard, each further tag that begins where the previous one
 // ends, within the bytes about to be discarded, raises it too.
 func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {

@@ -28,7 +28,8 @@ func l3ChangeSign(grbuf []float32) {
 // is the current frame header (== the hdr slice, already copied in). The
 // n_long_bands and aa_bands derivations match the pin exactly, including the
 // short-block reorder that borrows s.syn as scratch before mp3dSynthGranule
-// overwrites it.
+// overwrites it. The MPEG-2.5 8 kHz mixed-block reorder, whose walk runs
+// past the channel, goes through l3ReorderSpill.
 func l3Decode(d *Decoder, s *mp3Scratch, gr []grInfo, nch int, mainBS *bits.Reader) {
 	hdr := d.header[:]
 
@@ -67,7 +68,14 @@ func l3Decode(d *Decoder, s *mp3Scratch, gr []grInfo, nch int, mainBS *bits.Read
 
 		if gi.nShortSfb != 0 {
 			aaBands = nLongBands - 1
-			l3Reorder(s.grbuf[576*ch+nLongBands*18:576*ch+576], s.syn[:], gi)
+			off := 576*ch + nLongBands*18
+			// A mixed block at MPEG-2.5 8 kHz (nLongBands 4) is the only table
+			// whose reorder walk passes the channel's 576 floats; see l3ReorderSpill.
+			if nLongBands == 4 {
+				l3ReorderSpill(s, off, gi)
+			} else {
+				l3Reorder(s.grbuf[off:576*ch+576], s.syn[:], gi)
+			}
 		}
 
 		l3Antialias(s.grbuf[576*ch:576*ch+576], aaBands)

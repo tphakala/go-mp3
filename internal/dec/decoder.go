@@ -25,12 +25,22 @@ type FrameInfo struct {
 // (tools/oracle/minimp3.h:232-239): the per-decode working buffers. Upstream
 // declares one on the stack per mp3dec_decode_frame call; here it is a field
 // of Decoder, reused across calls to stay allocation-free in steady state.
-// Every field is written before it is read within a single frame's decode
-// (grbuf is cleared per granule, maindata/scf/syn are overwritten in place,
-// istPos is written by l3ReadScalefactors before l3StereoProcess reads it),
-// so a persistent buffer produces byte-identical output to upstream's fresh
-// stack scratch, which is itself deterministic only because of that same
-// write-before-read discipline.
+// Most reads see data written earlier in the same frame's decode (grbuf is
+// cleared per granule, maindata/syn are overwritten in place, scf and istPos
+// are written by l3ReadScalefactors), and there a persistent buffer gives
+// the same output as upstream's fresh stack scratch. Some reads can see
+// scratch the current frame did not write, on legal and crafted streams
+// alike: on the MPEG-2.5 8 kHz mixed table, whose 39 bands outnumber the 36
+// scalefactors written, the Huffman decode reads scf[36..38] once the
+// spectrum reaches band 36; under intensity stereo, l3StereoProcess reads
+// istPos[1] entries channel 1's scalefactors did not write in this frame,
+// past its partitions (36..38 on that table, or bands beyond them when the
+// channels' block layouts differ) or inside a partition a scfsi copy
+// skipped; and a scfsi copy in MPEG-1 granule 0, set when the private bits
+// shift into scfsi (l3ReadSideInfo), reads istPos entries no earlier granule
+// of the frame wrote and carries them into granule 1. Upstream reads
+// uninitialized stack there, so the oracle defines no output for those
+// inputs, and the port's output is whatever this persistent scratch holds.
 type mp3Scratch struct {
 	maindata [maxBitreservoirBytes + maxL3FramePayloadBytes]byte
 	grInfo   [4]grInfo
@@ -77,8 +87,8 @@ func (d *Decoder) initState() {
 // reset mirrors the `memset(dec, 0, sizeof(mp3dec_t))` in mp3dec_decode_frame
 // (tools/oracle/minimp3.h:1730): when the fast-path header check misses, the
 // whole persistent state is zeroed before resyncing. It clears exactly the
-// mp3dec_t fields (not scratch, which is not part of mp3dec_t and is
-// rewritten each frame).
+// mp3dec_t fields (not scratch, which is not part of mp3dec_t; see
+// mp3Scratch).
 func (d *Decoder) reset() {
 	d.mdctOverlap = [2][288]float32{}
 	d.qmfState = [960]float32{}
@@ -88,10 +98,15 @@ func (d *Decoder) reset() {
 }
 
 // Reset clears all persistent decoder state (overlap memory, filterbank
-// state, bit reservoir, and cached header), so the next DecodeFrame call
-// resyncs from scratch exactly as a freshly constructed Decoder would. It is
-// exported for package mp3's public Decoder.Reset, which cannot call the
-// unexported reset from outside this package.
+// state, bit reservoir, and cached header) and the scratch buffers, so the
+// next DecodeFrame call resyncs from scratch exactly as a freshly
+// constructed Decoder would. Scratch is cleared here and not in reset, which
+// mirrors upstream's per-resync memset of mp3dec_t: some reads see scratch
+// the current frame did not write (see mp3Scratch), and after Reset they
+// must not see the previous stream's values. It is exported for package
+// mp3's public Decoder.Reset, which cannot call the unexported reset from
+// outside this package.
 func (d *Decoder) Reset() {
 	d.reset()
+	d.scratch = mp3Scratch{}
 }

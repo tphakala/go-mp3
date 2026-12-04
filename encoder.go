@@ -37,12 +37,13 @@ const (
 	CoderExhaustive Coder = iota + 1
 	// CoderFast raises a batch of the worst bands per outer-loop iteration,
 	// sized by what the previous batch achieved, stops 16 iterations after
-	// its last improvement (4 once ten iterations have not reduced the number
-	// of bands over their masking threshold below the first pass's), and
-	// re-offers the frame's spare bits in at most two attempts per frame.
-	// Its output differs from CoderExhaustive's. How much faster it is
-	// depends on the material; the README section on encoder speed has its
-	// measured speed and quality against CoderExhaustive.
+	// its last improvement (the limit drops to 4 at iteration 10 when the
+	// pass the loop is keeping has no fewer bands over their masking
+	// threshold than the first pass), and re-offers the frame's spare bits in
+	// at most two attempts per frame. Its output differs from
+	// CoderExhaustive's. How much faster it is depends on the material; the
+	// README section on encoder speed has its measured speed and quality
+	// against CoderExhaustive.
 	CoderFast
 )
 

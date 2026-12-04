@@ -36,9 +36,8 @@ type Config struct {
 	// with a plain io.Writer the stream is tagless regardless of this field.
 	OmitGaplessTag bool
 	// Coder selects the rate-control search. The zero value selects
-	// mp3.DefaultCoder, the recommended trade-off between speed and quality,
-	// which can change between releases; name mp3.CoderExhaustive to keep a
-	// fixed one. See mp3.Coder.
+	// mp3.DefaultCoder, which can change between releases; name
+	// mp3.CoderExhaustive to select that search. See mp3.Coder.
 	Coder mp3.Coder
 }
 

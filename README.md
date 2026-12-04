@@ -89,8 +89,7 @@ if err != nil {
 `EncoderConfig.Coder` (and `pcm.Config.Coder`) selects the rate-control search.
 `mp3.CoderExhaustive` is the only coder so far and is the search every release
 up to v0.4.0 used. A zero `Coder` selects `mp3.DefaultCoder`, which is allowed
-to change between releases, so name a coder if you need the same bytes from one
-release to the next.
+to change between releases, so name a coder to keep a particular search.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,

@@ -17,22 +17,15 @@ const FrameSize = 1152
 const DefaultBitrate = 128000
 
 // Coder selects the encoder's rate-control search: how it looks for each
-// granule's scalefactors and how far it goes before it settles. The coders
-// produce different streams from the same input; each one's output is
-// deterministic and identical on every architecture.
+// granule's scalefactors and how far it goes before it settles. Each coder's
+// output is deterministic and identical on every architecture.
 //
-// The zero value selects DefaultCoder, the coder this package recommends as
-// the trade-off between speed and quality. Which coder that is can change in
-// a minor release as the coders are measured, so a caller that needs the
-// same bytes across releases names one. Unlike go-aac's Coder, whose zero
-// value is a named coder, the named coders here start at 1 so that the zero
-// value can move to another coder without any named constant changing
-// meaning, the way a zero Bitrate selects DefaultBitrate.
-//
-// Speed depends on the material, not only on the coder: audio the rate loop
-// settles in one or two passes (quiet or sparse recordings, tonal audio)
-// costs about the same under every coder, and the gap opens on loud and
-// dense audio, where the exhaustive search works hardest.
+// The zero value selects DefaultCoder. Which coder that is can change in a
+// minor release, so a caller that wants to keep a particular search names one.
+// Unlike go-aac's Coder, whose zero value is a named coder, the named coders
+// here start at 1 so that the zero value can move to another coder without
+// any named constant changing meaning, the way a zero Bitrate selects
+// DefaultBitrate.
 type Coder int
 
 // Rate-control searches.
@@ -40,8 +33,8 @@ const (
 	// CoderExhaustive raises one scalefactor band per outer-loop iteration,
 	// for up to 150 iterations per granule, and keeps re-offering the frame's
 	// spare bits to granules still over their masking threshold until no
-	// re-offer helps. It is the slowest coder, and its output is the one this
-	// package produced up to v0.4.0.
+	// re-offer helps. Its output is the one this package produced up to
+	// v0.4.0.
 	CoderExhaustive Coder = iota + 1
 )
 
@@ -137,9 +130,8 @@ type EncoderConfig struct {
 	// DefaultBitrate. This encoder is CBR-only; there is no VBR setting.
 	Bitrate int
 	// Coder selects the rate-control search. The zero value selects
-	// DefaultCoder, the recommended trade-off between speed and quality,
-	// which can change between releases; name CoderExhaustive to keep a
-	// fixed one. See Coder.
+	// DefaultCoder, which can change between releases; name CoderExhaustive
+	// to select that search. See Coder.
 	Coder Coder
 }
 

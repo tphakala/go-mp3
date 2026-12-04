@@ -98,7 +98,7 @@ func pairMinCostEsc(ax, ay int32) int {
 // returns that partial sum (greater than limit, not the full bound). The
 // decision "bound > limit" is the same as with the full sum.
 //
-// The bound holds for magnitudes up to maxQuant, which quantizeGranule
+// The bound holds for magnitudes up to maxQuant, which quantizeBand
 // guarantees. Beyond it rangeCost caps a region at one impossibleCost while
 // this sum adds one per pair, but such a coding costs at least impossibleCost
 // either way, far over any budget (maxPart23Length), so skip decisions agree.

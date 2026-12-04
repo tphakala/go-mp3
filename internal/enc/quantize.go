@@ -20,7 +20,7 @@ const quantRounding = 0.4054
 // the true boundary t0 = 0.5946^(4/3) ~= 0.4999960. quantZeroMax sits well
 // under t0 (margin ~0.01, far above any float64 rounding), so every line the
 // zero fast path skips would quantize to 0 by the full sqrt chain too: the
-// skip is bit-identical, only cheaper. quantizeGranuleGo uses it to avoid the two
+// skip is bit-identical, only cheaper. quantizeBandGo uses it to avoid the two
 // math.Sqrt on the zero tail, which is most of the spectrum in the low-bitrate
 // escalation regime (issue #62). The simd path derives its own proven bound
 // (simd's pow34ZeroBound), so this constant only serves the reference.
@@ -70,9 +70,9 @@ var stepQTable = func() (t [2 * stepQOffset]float64) {
 // 2^(q/4) exactly, with no math.Pow call. It reads stepQTable, which holds
 // that product precomputed.
 //
-// invStep(gg) is the gg-only special case stepQ(quantGainBase - gg). Task 2
-// (the per-band quantizer, quantizeGranule/minGlobalGain/noiseGranule)
-// generalizes on this: those need a per-band exponent, gg plus that band's
+// invStep(gg) is the gg-only special case stepQ(quantGainBase - gg). The
+// per-band users (quantCache.ensure, which hands quantizeBand the band's step,
+// minGlobalGain and noiseGranule) need a per-band exponent, gg plus that band's
 // bandExtraQuarters amplification, not just gg alone.
 func stepQ(q int) float64 {
 	return stepQTable[q+stepQOffset]
@@ -105,9 +105,9 @@ const quantGainBase = 214
 // invStep returns 2^((quantGainBase-gg)/4), the per-line multiplier ISO
 // annex C.1.5.4 applies before raising the magnitude to the 3/4 power, with
 // every band's scalefactor amplification at 0 (bandExtraQuarters' zero
-// case). gg is the global gain (0..255). quantizeGranule and noiseGranule
-// no longer call this directly (they need the per-band exponent stepQ
-// exposes), but it stays as the documented gg-only special case.
+// case). gg is the global gain (0..255). The quantizer and noiseGranule do not
+// call this (they need the per-band exponent stepQ exposes); it stays as the
+// documented gg-only special case.
 func invStep(gg int) float64 {
 	return stepQ(quantGainBase - gg)
 }
@@ -147,22 +147,19 @@ func (sf *scfState) bandExtraQuarters(b int, lay *bandLayout) int {
 	return 2 * (sf.scalefacScale + 1) * (sf.scf[b] + pretab)
 }
 
-// quantizeGranuleGo quantizes xr at global gain gg (0..255) under the per-band
-// scalefactor state sf into ix: for each line i in band sfb, ix[i] =
-// sign(xr[i]) * nint((|xr[i]| * stepQ((quantGainBase-gg)+sf.bandExtraQuarters(sfb)))^0.75
-// - 0.0946), the ISO annex C.1.5.4 power-law quantizer generalized with
-// per-band scalefactor amplification (2.4.3.4.5): scalefac_scale doubles the
-// scalefactor's quarter-step weight, preflag adds a fixed per-band boost
+// quantizeBandGo quantizes one band of lines src at the band's step is into
+// dst: dst[i] = sign(src[i]) * min(trunc((|src[i]|*is)^0.75 + quantRounding),
+// maxQuant), with the operations in that exact order. With is =
+// stepQ((quantGainBase-gg)+sf.bandExtraQuarters(sfb, lay)) for band sfb, as
+// quantCache.ensure passes it, that is ix[i] = sign(xr[i]) * nint((|xr[i]| *
+// is)^0.75 - 0.0946), the ISO annex C.1.5.4 power-law quantizer generalized
+// with per-band scalefactor amplification (2.4.3.4.5): scalefac_scale doubles
+// the scalefactor's quarter-step weight, preflag adds a fixed per-band boost
 // from pretabLong, and bandExtraQuarters folds both into the single
 // quarter-power-of-two exponent stepQ consumes. sf's zero value makes
 // bandExtraQuarters 0 for every band, so this reduces exactly to Phase 3's
 // invStep(gg) formula (TestQuantizeScaledKnownAnswers' zero-state case
 // checks this holds bit-for-bit against a frozen copy of the Phase 3 body).
-//
-// The band step is hoisted out of the per-line loop: one stepQ call per
-// band (bandExtraQuarters and gg are constant across a band), not one per
-// line.
-// The per-line body is quantizeBandGo, which the per-band cache also calls.
 //
 // x^0.75 is computed as sqrt(x*sqrt(x)) rather than math.Pow, per the
 // package's determinism rule; TestQuantizePowRef documents the substitution
@@ -189,23 +186,10 @@ func (sf *scfState) bandExtraQuarters(b int, lay *bandLayout) int {
 // entirely; the two forms agree on every line that would not have overflowed
 // anyway.
 //
-// This is the canonical reference: the noasm build runs it, and
-// TestQuantizeGranuleParity gates the simd path against it.
-func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, ix *[576]int32) {
-	i := 0
-	for sfb := range lay.nBands {
-		is := stepQ((quantGainBase - gg) + sf.bandExtraQuarters(sfb, lay))
-		end := i + lay.width[sfb]
-		quantizeBandGo(ix[i:end], xr[i:end], is)
-		i = end
-	}
-}
-
-// quantizeBandGo quantizes one band, the per-band body of quantizeGranuleGo:
-// dst[i] = sign(src[i]) * min(trunc((|src[i]|*is)^0.75 + quantRounding), maxQuant)
-// with the operations in that exact order. quantizeBand (the simd build) and
-// the per-band cache both rely on a band's result depending only on its own
-// lines and scale, never on neighbouring bands.
+// This is the canonical reference: the noasm build's quantizeBand runs it, and
+// TestQuantizeGranuleParity gates the simd quantizeBand against it. The
+// per-band cache relies on a band's result depending only on its own lines
+// and scale, never on neighbouring bands.
 func quantizeBandGo(dst []int32, src []float64, is float64) {
 	for i, x := range src {
 		t := math.Abs(x) * is
@@ -260,7 +244,7 @@ func quantizeBandGo(dst []int32, src []float64, is float64) {
 // It returns 255 when no gg in 0..254 fits (including when gg = 255 itself
 // would not), so the search covers 0..254 only.
 //
-// Like quantizeGranuleGo, the bound check compares in float64 before any
+// Like quantizeBandGo, the bound check compares in float64 before any
 // int32 conversion, for the same overflow-avoidance reason.
 func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
 	var bandMax [39]float64
@@ -305,7 +289,7 @@ func bandMinGain(bandMax float64, extra int) int {
 // noiseGranule measures quantization noise energy per band: for each band
 // sfb, the sum over the band's lines of (|xr[i]| - pow43[|ix[i]|] *
 // stepQ((gg-quantGainBase)-sf.bandExtraQuarters(sfb)))^2. The stepQ argument
-// is the exact negation of quantizeGranule's own per-band exponent, so
+// is the exact negation of the quantizer's per-band exponent, so
 // stepQ((gg-quantGainBase)-extra) is the exact inverse of the step that
 // produced ix: pow43[|ix[i]|]*that inverse is the dequantized magnitude the
 // decoder would reconstruct at this gg and sf, not an approximation.

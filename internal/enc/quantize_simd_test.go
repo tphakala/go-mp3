@@ -8,7 +8,22 @@ import (
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
+	"github.com/tphakala/simd/f64"
 )
+
+// quantizeGranule is the default build's whole-granule quantizer for the
+// tests: one f64.QuantizePow34Bands call over every band of the granule. The
+// encoder never quantizes a whole granule (it fills the quantCache one band at
+// a time through quantizeBand); the quantizer tests and the linear rate-loop
+// oracle use this, and TestQuantizeGranuleParity gates it against
+// quantizeGranuleGo.
+func quantizeGranule(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, ix *[576]int32) {
+	var scales [39]float64
+	for sfb := range lay.nBands {
+		scales[sfb] = stepQ((quantGainBase - gg) + sf.bandExtraQuarters(sfb, lay))
+	}
+	f64.QuantizePow34Bands(ix[:], xr[:], lay.width[:lay.nBands], scales[:lay.nBands], quantRounding, maxQuant)
+}
 
 // quantizeParityInput draws a granule of lines scaled by scale, with special
 // values planted at fixed spacings, and a scalefactor state for lay whose

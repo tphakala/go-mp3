@@ -644,7 +644,7 @@ const psyXrCalibrationDensityFloor = 0.02
 // TestPsyXrCalibration measures and freezes enc.XminScale: the fixed gain
 // that converts the psymodel's energy domain (PsyOut.Xmin/En, computed
 // over a Hann-windowed FFT of raw [-1,1] PCM) into the coding path's xr
-// domain (PCMScale-scaled MDCT lines quantizeGranule/noiseGranule work in).
+// domain (PCMScale-scaled MDCT lines quantizeBand/noiseGranule work in).
 // For a stationary program, sum(xr[i]^2 over an sfb's lines) / PsyOut.En
 // [sfb] is expected to be a roughly stable constant across bands, sample
 // rates, and programs (both are the same underlying signal energy, just

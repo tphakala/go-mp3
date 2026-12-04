@@ -1392,3 +1392,45 @@ func TestSeekPastCountOfShortStream(t *testing.T) {
 		})
 	}
 }
+
+// TestSeekPastCountWithJunkInsideClamps puts a run of junk between two frames
+// inside the counted frames of a stream with a frame count, with and without a
+// LAME window. Read resyncs through it. The walk that settles the seek stops at
+// the junk, which is not the end of the source, so it says nothing about how
+// many frames the stream holds: a seek to or past the count lands at the count,
+// as it does for a stream with nothing wrong, and the next read is io.EOF.
+func TestSeekPastCountWithJunkInsideClamps(t *testing.T) {
+	tagged := readFixture(t, sine44s128) // Info and LAME tag
+	xingOnly := bytes.Clone(tagged)
+	info := bytes.Index(xingOnly, []byte("Info"))
+	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	starts := frameStarts(tagged)
+	for _, src := range []struct {
+		name string
+		data []byte
+	}{{"info and lame", tagged}, {"info only", xingOnly}} {
+		t.Run(src.name, func(t *testing.T) {
+			stream := slices.Concat(src.data[:starts[20]], tagtest.Filler(1000), src.data[starts[20]:])
+			d, err := NewDecoder(bytes.NewReader(stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := int64(d.Info().TotalSamples)
+			if _, err := readAllFromDecoder(d); err != nil {
+				t.Fatalf("precondition: Read through the junk ended with %v, want a clean end", err)
+			}
+			for _, target := range []int64{total, total + 500, math.MaxInt64} {
+				sd, err := NewDecoder(bytes.NewReader(stream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if landed, err := sd.SeekToSample(target); err != nil || landed != total {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil), the count", target, landed, err, total)
+				}
+				if rest, err := readAllFromDecoder(sd); err != nil || len(rest) != 0 {
+					t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+				}
+			}
+		})
+	}
+}

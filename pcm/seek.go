@@ -33,12 +33,13 @@ const seekPrimeFrames = 16
 // returns the sample actually positioned at, which equals sampleIndex on
 // success. When TotalSamples is non-zero and comes from a frame count, a seek to
 // or past it lands at the stream end and returns it (the next read is io.EOF),
-// or the samples the stream holds when it has fewer frames than it counts,
-// unless a frame of the stream's format begins where the counted frames end
-// (clips joined back to back): Read then plays on, so the seek walks the frame
-// headers to find where the stream really ends. Otherwise the
-// frame-header walk finds where the stream ends, and a seek to or past that
-// lands there and returns the samples that exist; an estimated TotalSamples is
+// or the samples the stream holds when its source ends before the counted
+// frames do (junk in the middle ends the walk without telling where the stream
+// ends, so the seek lands at the count then), unless a frame of the stream's
+// format begins where the counted frames end (clips joined back to back): Read
+// then plays on, so the seek walks the frame headers to find where the stream
+// really ends. Otherwise the frame-header walk finds where the stream ends, and
+// a seek to or past that // lands there and returns the samples that exist; an estimated TotalSamples is
 // not used.
 //
 // Sample 0 is the first sample Read emits. Frames at the start of a stream
@@ -122,7 +123,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	intra := rawTarget % spf
 	primeFrame := max(targetFrame-seekPrimeFrames, 0)
 
-	primeOff, avail, reached, err := d.frameOffsets(primeFrame, targetFrame)
+	primeOff, avail, reached, _, err := d.frameOffsets(primeFrame, targetFrame)
 	if err != nil {
 		if errors.Is(err, ErrSeekUnsupported) {
 			// A free-format stream cannot be header-walked. Leave the decoder
@@ -166,7 +167,10 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // reads only each frame's four header bytes and derives the frame length from
 // the MPEG header fields, seeking over the body, so it is far cheaper than
 // decoding. When the stream ends before frame target, reached is false and
-// avail is the number of frames present. A frame counts as present only when
+// avail is the number of frames present; atEnd tells whether the source ran
+// out (a missing frame, or one cut short) or the walk stopped at a header that
+// does not size (a trailer or junk), where it cannot tell how far the stream
+// goes. A frame counts as present only when
 // its header sizes and its last byte is in the source, the target frame
 // included (frame 0 excepted, which the construction decode confirmed). Only
 // the target frame and the frame before the end are probed for that last byte:
@@ -176,11 +180,11 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // Offsets established along the way are cached in frameOff, so a later seek
 // resumes from the highest frame already walked instead of re-walking from
 // audioStart: a repeat or backward seek costs a header probe and a probe of
-// the landing frame's last byte, and a forward seek pays only the frames past the cached range. The returns are
-// byte-identical either way, because a cached entry is the very pos the
+// the landing frame's last byte, and a forward seek pays only the frames past
+// the cached range. The returns are byte-identical either way, because a cached entry is the very pos the
 // uncached walk would have computed at that index and the cache never extends
 // past the frame the walk stopped on.
-func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reached bool, err error) {
+func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reached, atEnd bool, err error) {
 	// The caller guarantees d.seeker != nil (SeekToSample's pre-flight check).
 	//
 	// Seed the cache with frame 0's offset. audioStart is final by the time
@@ -207,14 +211,14 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			primeOff = pos
 		}
 		if _, serr := d.seeker.Seek(pos, io.SeekStart); serr != nil {
-			return 0, i, false, serr
+			return 0, i, false, false, serr
 		}
 		if _, rerr := io.ReadFull(d.src, hdr[:]); rerr != nil {
 			avail, aerr := d.framesAtEnd(rerr, i, pos, hdr[:1])
 			if aerr != nil {
-				return 0, i, false, aerr
+				return 0, i, false, false, aerr
 			}
-			return primeOff, avail, false, nil
+			return primeOff, avail, false, true, nil
 		}
 		length, lok := frameLength(hdr[:])
 		// Frame target is present only when its header sizes, so a trailer at the
@@ -227,13 +231,13 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			if lok && i > 0 {
 				in, perr := d.hasByteAt(pos+int64(length)-1, hdr[:1])
 				if perr != nil {
-					return 0, i, false, perr
+					return 0, i, false, false, perr
 				}
 				if !in {
-					return primeOff, i, false, nil // frame target cut short: the stream ends at it
+					return primeOff, i, false, true, nil // frame target cut short: the stream ends at it
 				}
 			}
-			return primeOff, target, true, nil // frame target present
+			return primeOff, target, true, false, nil // frame target present
 		}
 		if !lok {
 			if i == 0 {
@@ -241,14 +245,14 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 				// free-format stream, whose bitrate index frameLength cannot size).
 				// This stream is not seekable by header walk: report a
 				// non-poisoning capability error rather than latching d.err.
-				return 0, 0, false, ErrSeekUnsupported
+				return 0, 0, false, false, ErrSeekUnsupported
 			}
 			// i > 0: at least one real frame was already walked, so this is a
 			// non-frame header past the last audio frame (an ID3v1 "TAG" trailer or
 			// trailing junk), also when it sits at the target frame itself. Treat it
 			// like EOF and land at the stream end, mirroring the streaming path's
 			// tolerance of trailing junk as a clean end.
-			return primeOff, i, false, nil
+			return primeOff, i, false, false, nil
 		}
 		pos += int64(length)
 		// Frame i is sized, so pos is now frame i+1's confirmed start. Extend the
@@ -261,7 +265,7 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			d.frameOff = append(d.frameOff, pos)
 		}
 	}
-	return primeOff, target, true, nil
+	return primeOff, target, true, false, nil
 }
 
 // framesAtEnd turns a failed header read for frame i at pos into the number of
@@ -427,8 +431,9 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 
 // seekRunsOn reports whether a frame of the stream follows the frames its frame
 // count counts, settling it by a header walk to where they end unless a decode
-// already settled it (see settleCount). When that walk finds the stream ends
-// before the counted frames do, it also records where (physEnd).
+// already settled it (see settleCount). When that walk finds the source ends
+// before the counted frames do, it also records where (physEnd); a walk that
+// stopped at a header it cannot size records nothing.
 func (d *Decoder) seekRunsOn() (bool, error) {
 	if d.countSettled {
 		return d.runsOn, nil
@@ -438,12 +443,15 @@ func (d *Decoder) seekRunsOn() (bool, error) {
 	}
 	spf := int64(samplesPerFrame(d.info.SampleRate))
 	cf := int64(d.countEnd) / spf //nolint:gosec // G115: a frame count times spf.
-	off, avail, reached, err := d.frameOffsets(cf, cf)
+	off, avail, reached, atEnd, err := d.frameOffsets(cf, cf)
 	if err != nil {
 		return false, err
 	}
-	if !reached && avail < cf {
-		// The stream ends before the counted frames do: Read ends there too.
+	if !reached && atEnd && avail < cf {
+		// The stream ends before the counted frames do: Read ends there too. A
+		// walk that stopped at a header it cannot size (junk, a damaged frame)
+		// says nothing about where the stream ends, and the seek clamps at the
+		// count.
 		d.physEnd = uint64(max(avail*spf-int64(d.playStart()), 0)) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 	}
 	runsOn := false

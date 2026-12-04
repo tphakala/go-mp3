@@ -21,7 +21,9 @@ var (
 	// ErrUnsupported is returned by DecodeFrame when it recognizes a valid
 	// frame header for a layer this decoder does not decode (Layer I or II;
 	// this library decodes Layer III only). pcm.Decoder also wraps it when a
-	// stream changes its sample rate after the first audio frame.
+	// stream changes its sample rate after the first audio frame, unless the
+	// change follows the frames a Xing or VBRI frame count counts, where the
+	// stream ends cleanly.
 	ErrUnsupported = errors.New("go-mp3: unsupported stream")
 )
 

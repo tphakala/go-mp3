@@ -97,9 +97,9 @@ const (
 )
 
 // Info describes the decoded stream. SampleRate and Channels come from the
-// first audio frame. A later frame of another sample rate ends Read with an
-// error, and a later frame with another channel count is converted to Channels
-// (see Decoder.Read).
+// first audio frame. A later frame of another sample rate ends Read, with an
+// error unless it follows the counted frames of a frame count, and a later
+// frame with another channel count is converted to Channels (see Decoder.Read).
 type Info struct {
 	SampleRate int // samples per second
 	Channels   int // number of channels (1 or 2)
@@ -112,7 +112,7 @@ type Info struct {
 	// serves Duration and never stops decoding or seeking. Junk inside the
 	// stream makes an exact total exceed what Read emits, by the frames the junk
 	// destroyed and by the frames right after it that lose their bit reservoir.
-	// A stream whose counted frames are followed by a frame of the same format
+	// A stream whose counted frames are followed by a frame of the same sample rate
 	// (clips joined back to back) plays those frames too, so Read emits more than
 	// the count: TotalSamples stays the count taken at construction, and
 	// SeekToSample walks past it. A stream that holds fewer frames than it counts
@@ -564,7 +564,7 @@ func (d *Decoder) decodeNextFrame() error {
 			// dropped by the tail trim anyway, so the trailer is neither searched
 			// nor read any further (settleCount reads the headers of the counted
 			// frames still ahead and of the frame after them, and that frame's
-			// body only when it has the stream's format). finish still reports a
+			// body only when it has the stream's sample rate). finish still reports a
 			// source failure the read-ahead has already met: the early end does
 			// not hide an error the source returned.
 			return d.finish()
@@ -762,12 +762,12 @@ func (d *Decoder) settle(runsOn bool) {
 	}
 }
 
-// framesAfterCount reports whether a frame of the stream's sample rate and
-// channel count, sized by its header and complete, begins where the counted
-// frames end. frameBuf[0] is where the frame after producedSamples begins. It
-// reads only what the check needs: the header of each counted frame still
-// ahead, which steps over it, then the header of the frame after them and,
-// when that has the stream's format, the rest of that frame. It decides from
+// framesAfterCount reports whether a frame of the stream's sample rate, of
+// either channel count, sized by its header and complete, begins where the
+// counted frames end. frameBuf[0] is where the frame after producedSamples
+// begins. It reads only what the check needs: the header of each counted frame
+// still ahead, which steps over it, then the header of the frame after them
+// and, when that has the stream's sample rate, the rest of that frame. It decides from
 // the bytes buffered, also when the source failed after them. decided is false
 // when a source failure left the counted frames, or the frame that follows
 // them, incomplete in the buffer: finish reports it.
@@ -793,7 +793,7 @@ func (d *Decoder) framesAfterCount() (runsOn, decided bool) {
 	if off > len(d.frameBuf) {
 		return false, !srcFailed()
 	}
-	l, ok := streamFrame(d.frameBuf[off:], d.info.SampleRate, d.info.Channels)
+	l, ok := streamFrame(d.frameBuf[off:], d.info.SampleRate)
 	if ok {
 		d.fillTo(off + l)
 	}

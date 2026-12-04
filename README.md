@@ -48,7 +48,9 @@ last frame's samples. The `DecodeFrame` doc comment lists the exceptions.
 `ErrUnsupported` marks a recognized Layer I or II frame, which this decoder
 does not produce samples for; the caller can still advance past it using
 `FrameBytes`. `pcm.Decoder` also wraps it when a stream changes its sample rate
-after the first audio frame. See the `DecodeFrame` doc comment for the full
+after the first audio frame, unless the change follows the frames a Xing or
+VBRI frame count counts, where the stream ends cleanly. See the `DecodeFrame`
+doc comment for the full
 breakdown of its return values.
 
 ## Encoding

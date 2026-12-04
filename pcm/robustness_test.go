@@ -102,9 +102,9 @@ func TestTrailerAllowance(t *testing.T) {
 // stream. The decoder must resync to the first real frame and parse its tag at
 // fi.FrameOffset (not offset 0), so both Info and the full PCM output match a
 // clean decode of the same stream. The 1000-byte row is a short lead-in; the
-// large row is the most the leading budget leaves room for, which is far more
-// than the budget a gap after the first frame gets (resyncBudgetBytes), so a
-// leading run falling back to that smaller budget fails it.
+// large rows are far more than the budget a gap after the first frame gets
+// (resyncBudgetBytes), so a leading run falling back to that smaller budget
+// fails them.
 func TestStreamingLeadingGarbage(t *testing.T) {
 	const path = fixturesDir + "/sine48m_128.mp3"
 	raw := readFixture(t, path)
@@ -119,7 +119,10 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 		t.Fatalf("read clean: %v", err)
 	}
 
-	for _, n := range []int{1000, leadingJunkBudgetBytes - resyncWindowBytes} {
+	// The sizes are literal (900000 is under the 1 MiB the NewDecoder doc
+	// promises) so that changing the budget constant moves the limit and not
+	// the input; the large size is the budget less one window.
+	for _, n := range []int{1000, 900_000, leadingJunkBudgetBytes - resyncWindowBytes} {
 		t.Run(fmt.Sprintf("%d bytes", n), func(t *testing.T) {
 			garbage := make([]byte, n) // zero bytes: no frame sync anywhere
 			stream := make([]byte, 0, len(garbage)+len(raw))
@@ -141,6 +144,19 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 				t.Errorf("output after leading garbage differs: got %d bytes, want %d", len(out), len(cleanOut))
 			}
 		})
+	}
+}
+
+// TestStreamingLeadingGarbageOverBudget puts twice the documented 1 MiB of
+// leading zeros in front of a real stream. The decoder must give up with
+// ErrCorruptStream instead of scanning on to the stream, so the leading budget
+// is bounded by the figure NewDecoder documents and not only by the sizes of
+// TestStreamingLeadingGarbage.
+func TestStreamingLeadingGarbageOverBudget(t *testing.T) {
+	raw := readFixture(t, fixturesDir+"/sine48m_128.mp3")
+	stream := slices.Concat(make([]byte, 2<<20), raw)
+	if _, err := NewDecoder(bytes.NewReader(stream)); !errors.Is(err, mp3.ErrCorruptStream) {
+		t.Fatalf("NewDecoder after 2 MiB of leading zeros = %v, want mp3.ErrCorruptStream", err)
 	}
 }
 

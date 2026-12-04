@@ -49,3 +49,23 @@ func TestReaderExactLimit(t *testing.T) {
 		t.Fatal("Bits(0) at limit must not overrun")
 	}
 }
+
+// TestReaderState pins what a caller that reads through its own window
+// relies on: State returns the buffer, the current position (after reads and
+// SetPos) and a limit already clamped to the buffer's length in bits.
+func TestReaderState(t *testing.T) {
+	buf := []byte{0x12, 0x34, 0x56}
+	r := bits.NewReaderBits(buf, 5, 1000)
+	got, pos, limit := r.State()
+	if len(got) != len(buf) || &got[0] != &buf[0] || pos != 5 || limit != 24 {
+		t.Fatalf("State() = (len %d, pos %d, limit %d), want (len %d, pos 5, limit 24)", len(got), pos, limit, len(buf))
+	}
+	r.Bits(7)
+	if _, pos, _ = r.State(); pos != 12 {
+		t.Fatalf("State() pos after Bits(7) = %d, want 12", pos)
+	}
+	r.SetPos(3)
+	if _, pos, _ = r.State(); pos != 3 {
+		t.Fatalf("State() pos after SetPos(3) = %d, want 3", pos)
+	}
+}

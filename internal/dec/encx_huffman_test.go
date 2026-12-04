@@ -346,10 +346,10 @@ func runCount1RoundTrip(t *testing.T, count1Table uint8, name string) {
 // single {0,0} codeword, huffman.go), so writeSpectrum must emit exactly
 // 0 bits for the whole region, and l3Huffman must still decode every
 // declared pair back to (0,0) while advancing 0 bits per pair -
-// huffmanLeaf's `leaf>>8` flush is 0 for table 0's all-zero-entry
-// codebook (internal/dec/huffman.go:113-128), so bigValCnt is decremented
-// by np pairs' worth per sfb exactly as any other table, purely from the
-// side-info-derived sfb widths, with no actual bitstream consumption.
+// l3Huffman's `leaf>>8` code-length flush is 0 for table 0's all-zero-entry
+// codebook, so bigValCnt is decremented by np pairs' worth per sfb exactly
+// as any other table, purely from the side-info-derived sfb widths, with no
+// actual bitstream consumption.
 func TestEncTable0RoundTrip(t *testing.T) {
 	const bigValues = 20 // non-empty: enough pairs to span more than one sfb
 	var ix [576]int32    // already all zero; table 0 cannot represent anything else
@@ -383,9 +383,9 @@ func TestEncTable0RoundTrip(t *testing.T) {
 	if br.Overrun() {
 		t.Fatalf("table 0: decode overran the padded buffer")
 	}
-	// Tautological given l3Huffman's unconditional final bs.SetPos(layer3gr)
-	// (internal/dec/huffman.go:317), included for parity with the other
-	// round-trip helpers' documented pattern.
+	// Tautological given l3Huffman's unconditional final bs.SetPos(layer3gr),
+	// included for parity with the other round-trip helpers' documented
+	// pattern.
 	if br.Pos() != bitsWritten {
 		t.Fatalf("table 0: bits.Reader.Pos() = %d after the walk, want %d", br.Pos(), bitsWritten)
 	}

@@ -87,3 +87,8 @@ func (r *Reader) SetPos(bits int) { r.pos = bits }
 // Overrun reports whether any read has ever advanced the position past
 // the limit.
 func (r *Reader) Overrun() bool { return r.over }
+
+// State returns the buffer, bit position and bit limit, for a caller that
+// reads the stream through its own window (dec's Huffman decoder) and puts
+// the position back with SetPos.
+func (r *Reader) State() (buf []byte, pos, limit int) { return r.buf, r.pos, r.limit }

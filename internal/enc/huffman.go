@@ -765,9 +765,9 @@ func appendValue(f uint64, nf uint, bt huffTable, v int32) (field uint64, nbits 
 }
 
 // appendSign appends a single sign bit (1 = negative, 0 = positive/zero) to
-// the nf-bit field f iff v is nonzero, matching l3Huffman's
-// `if lsb != 0 { flushBits(bs, 1) }` pattern used by both the big-values and
-// count1 decode loops.
+// the nf-bit field f iff v is nonzero, matching l3Huffman's one-bit sign
+// flush for a nonzero value, used by both the big-values and count1 decode
+// loops.
 func appendSign(f uint64, nf uint, v int32) (field uint64, nbits uint) {
 	if v == 0 {
 		return f, nf

@@ -464,6 +464,11 @@ func TestPsyCartesianMatchesPolar(t *testing.T) {
 	}
 	p.prevRe[1], p.prevIm[1] = h2re, h2im
 	p.prevRe[0], p.prevIm[0] = h1re, h1im
+	for i := range 513 { // the magnitudes analyzeSpectrum keeps next to the spectra it stores
+		p.prevSq[i] = float64(h1re[i]*h1re[i]) + float64(h1im[i]*h1im[i])
+		p.prevMag[p.magLast][i] = math.Sqrt(p.prevSq[i])
+		p.prevMag[p.magLast^1][i] = math.Sqrt(float64(h2re[i]*h2re[i]) + float64(h2im[i]*h2im[i]))
+	}
 	pcm := make([]float64, 1024)
 	for i := range pcm {
 		pcm[i] = testsignal.LCGSigned(&seed)
@@ -1153,8 +1158,11 @@ func TestPsyModelAllocs(t *testing.T) {
 }
 
 func BenchmarkPsyAnalyzeGranule(b *testing.B) {
-	var p PsyModel
-	p.Reset(0)
+	e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 128})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := &e.psy[0] // the model mono encoding runs, at the layout New gives it
 	pcm := make([]float64, 1024)
 	seed := uint64(1)
 	for i := range pcm {

@@ -233,9 +233,9 @@ func TestOuterLoopFastStallRule(t *testing.T) {
 // legal granule: scalefactors within their slen caps and never negative,
 // subblock_gain at most 7 (and 0 on a long layout), part2+part3 within the
 // budget and the 12-bit field, at most outerLoopMaxIters iterations, and
-// requires patience to be what ends runs early: with a patience as long as
-// the loop, no case stops sooner than at fastLoopPatience and at least one
-// runs longer.
+// requires patience to be what ends runs early: a run with patience
+// outerLoopMaxIters takes no fewer iterations than one with fastLoopPatience,
+// and at least one case takes more.
 func TestOuterLoopFastBounds(t *testing.T) {
 	qc := new(quantCache)
 	longer := 0
@@ -250,7 +250,7 @@ func TestOuterLoopFastBounds(t *testing.T) {
 			t.Fatalf("%s seed %d: %d iterations, want 1 to %d", name, seed, iters, outerLoopMaxIters+1)
 		}
 		if itersAll < iters {
-			t.Fatalf("%s seed %d: %d iterations without a patience stop, %d with it", name, seed, itersAll, iters)
+			t.Fatalf("%s seed %d: %d iterations with patience %d, %d with patience %d", name, seed, itersAll, outerLoopMaxIters, iters, fastLoopPatience)
 		}
 		if itersAll > iters {
 			longer++
@@ -278,7 +278,7 @@ func TestOuterLoopFastBounds(t *testing.T) {
 		check("cap", seed, &c)
 	}
 	if longer == 0 {
-		t.Fatal("no case runs longer without the patience stop: the cases no longer reach it")
+		t.Fatal("no case runs longer with patience outerLoopMaxIters than with fastLoopPatience: the cases no longer reach the patience stop")
 	}
 }
 

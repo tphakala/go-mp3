@@ -95,7 +95,7 @@ func float32BytesFromLE(t *testing.T, b []byte) []float32 {
 
 // TestDecoderF32Output proves WithF32 emits the decoder's native float32
 // samples, bit-exact against an independent frame-API decode, and that the
-// default (no option) decoder still emits S16, exactly convertF32toS16 of
+// default (no option) decoder still emits S16, exactly packS16LE of
 // those same samples.
 func TestDecoderF32Output(t *testing.T) {
 	raw := readFixture(t, sine48mono128)
@@ -138,13 +138,9 @@ func TestDecoderF32Output(t *testing.T) {
 			len(s16Got), len(f32Got), len(f32Got)/2)
 	}
 
-	wantS16 := make([]int16, len(want))
-	convertF32toS16(wantS16, want)
-	wantS16Bytes := make([]byte, len(wantS16)*bytesPerS16Sample)
-	for i, v := range wantS16 {
-		binary.LittleEndian.PutUint16(wantS16Bytes[i*bytesPerS16Sample:], uint16(v))
-	}
+	wantS16Bytes := make([]byte, len(want)*bytesPerS16Sample)
+	packS16LE(wantS16Bytes, want)
 	if !bytes.Equal(s16Got, wantS16Bytes) {
-		t.Fatal("default S16 output does not equal convertF32toS16 of the same frame-API samples")
+		t.Fatal("default S16 output does not equal packS16LE of the same frame-API samples")
 	}
 }

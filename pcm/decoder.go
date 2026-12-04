@@ -183,7 +183,6 @@ type Decoder struct {
 	readErr  error // sticky error from filling frameBuf (io.EOF at a clean end)
 
 	sampleBuf []float32 // reused mp3.DecodeFrame output (interleaved float32)
-	s16Buf    []int16   // reused S16 quantization scratch
 	outBuf    []byte    // reused packed output bytes; pending is a window into it
 	pending   []byte    // decoded output not yet handed to Read/WriteTo
 
@@ -1254,21 +1253,12 @@ func (d *Decoder) packOutput(samples []float32) {
 // packOutputS16 quantizes samples to S16 little-endian bytes (the default
 // output) and points pending at them.
 func (d *Decoder) packOutputS16(samples []float32) {
-	ns := len(samples)
-	if cap(d.s16Buf) < ns {
-		d.s16Buf = make([]int16, ns)
-	}
-	d.s16Buf = d.s16Buf[:ns]
-	convertF32toS16(d.s16Buf, samples)
-
-	need := ns * bytesPerS16Sample
+	need := len(samples) * bytesPerS16Sample
 	if cap(d.outBuf) < need {
 		d.outBuf = make([]byte, need)
 	}
 	d.outBuf = d.outBuf[:need]
-	for i, v := range d.s16Buf {
-		binary.LittleEndian.PutUint16(d.outBuf[i*bytesPerS16Sample:], uint16(v))
-	}
+	packS16LE(d.outBuf, samples)
 	d.pending = d.outBuf
 }
 

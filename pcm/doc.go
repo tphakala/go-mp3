@@ -33,13 +33,17 @@
 // cold-start rule cannot confirm, for example frames after junk that end in
 // padding). Short streams back to back decode one after another, as the frame
 // API decodes them; the Xing/Info and LAME tags are read from the first stream
-// only, so a gapless tag there ends the output at the end of that stream, and a
-// later stream's tag frame is decoded as audio. A short stream that follows
-// junk, or a tag larger than the decoder's 16 KiB search window, is found only
-// by the cold-start rule's search step, which runs only when no stream the
-// decoder confirms by itself follows in the window, and then supplies one
-// stream until the decoder again finds a stream by its own search or is Reset,
-// so such a stream may be skipped without an error (see
+// only. When a frame of the same sample rate and channel count begins right
+// where the first stream's counted frames end, the later streams play too, with
+// the first stream's head trim and no tail trim, and a later stream's tag frame
+// is decoded as audio, as ffmpeg and mpg123 play them; a stream of another
+// format there, or a tag or junk between the streams, ends the output at the
+// first stream's gapless end. A short stream that follows junk, or a tag larger
+// than the 16 KiB window that does not begin where the next frame was
+// expected, is found only by the cold-start rule's search step, which runs
+// only when no stream the decoder confirms by itself follows in the window, and
+// then supplies one stream until the decoder again finds a stream by its own
+// search or is Reset, so such a stream may be skipped without an error (see
 // mp3.Decoder.DecodeFrame). On a seekable source whose length can be measured,
 // the tags recognized at the end of the stream (ID3v1,
 // APEv2 with or without a header, Lyrics3, an ID3v2 tag with a footer, up to 8
@@ -55,14 +59,18 @@
 // raises the resync budget by the size it declares (for a Lyrics3 tag
 // whose end is not yet in view, the largest size its format allows, and no
 // further tag is followed); their bytes are still searched for frames, so a
-// stream that continues after a tag decodes as before. Other trailing bytes are
-// searched like mid-stream garbage, and more than the resync budget (about 128
-// KiB) of them ends in mp3.ErrCorruptStream after the audio: junk between the
-// last frame and a tag counts together with the tag, and so does an APEv2 tag
-// without a header on a source that cannot seek. A stream with a LAME gapless
-// tag and a frame count ends at its last playable sample: what follows is not
+// stream that continues after a tag decodes as before, and the decode restarts
+// exactly at the end such a tag declares unless the search found a frame
+// before it. Other trailing bytes are searched like mid-stream garbage, and
+// more than the resync budget (about 128 KiB) of them ends in
+// mp3.ErrCorruptStream after the audio: junk between the last frame and a tag
+// counts together with the tag, and so does an APEv2 tag without a header on a
+// source that cannot seek. A stream with a LAME gapless
+// tag and a frame count ends at its last playable sample, unless a frame of
+// the stream follows the counted frames (see above): what follows is not
 // searched or decoded, and no more of it is read than the decoder's buffer had
-// already read ahead and, on a seekable source, the length probe looked at.
+// already read ahead and, on a seekable source, the length probe looked at;
+// the check for a following frame reads at most 16 KiB, by headers only.
 //
 // Frames at the start of a stream that decode to no samples, as in a stream cut
 // from a longer one where the first frames rely on the bit reservoir, emit
@@ -84,9 +92,11 @@
 // Info reports the raw tag fields in EncoderDelay and EncoderPadding, so those
 // two do not describe the applied window on their own. Info.TotalSamples is the
 // playable count. Taken from a Xing or VBRI frame count it equals the number of
-// samples per channel Read emits; without one it is estimated from the audio
-// byte length on a seekable source, and it is 0 when the length cannot be
-// measured. The estimate counts frames by dividing the bytes from the first
+// samples per channel Read emits, unless the stream runs on past the counted
+// frames (clips joined back to back), when it stays the first clip's count, or
+// holds fewer frames than it counts, when it is an upper bound;
+// without one it is estimated from the audio byte length on a seekable source,
+// and it is 0 when the length cannot be measured. The estimate counts frames by dividing the bytes from the first
 // frame to the tags recognized at the end of the stream (leading junk excluded)
 // by the nominal frame size of the first frame's bitrate (the first frame's own
 // size for a free-format stream), which is exact for a CBR stream with the

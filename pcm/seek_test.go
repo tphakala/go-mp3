@@ -285,6 +285,98 @@ func TestSeekLeadingNoSampleFrames(t *testing.T) {
 	}
 }
 
+// TestRunOnAfterReanchoredCount puts one frame of the stream's format right
+// behind the counted frames of a stream whose count was written for the frames
+// after a no-sample lead frame and junk (so the anchor moved and the count end
+// moved with it). Read plays the frame, and SeekToSample at and past the count
+// lands where Read ends and reads what Read reads: a count end left in the old
+// timeline would look one frame too far, find nothing there and stop at the
+// first clip's gapless end.
+func TestRunOnAfterReanchoredCount(t *testing.T) {
+	plain128 := plainCBRFrames(t, sine44s128)
+	tagged := readFixture(t, sine44s128)
+	audio := len(tagged) - len(plain128)
+	tagOffs := frameStarts(tagged[audio:])
+	cutTagged := slices.Concat(tagged[:audio], tagged[audio+tagOffs[1]:])
+	cutTagged = setInfoFrameCount(t, cutTagged, uint32(len(tagOffs)-1)) //nolint:gosec // G115: a fixture's frame count.
+	leadEnd := audio + frameStarts(cutTagged[audio:])[1]
+	gapAfterLead := slices.Concat(cutTagged[:leadEnd], tagtest.Filler(1000), cutTagged[leadEnd:])
+	frames := frameStarts(plain128)
+	stream := slices.Concat(gapAfterLead, plain128[frames[10]:frames[11]])
+
+	d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	b, err := io.ReadAll(d)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	whole, ch := float32BytesFromLE(t, b), d.Info().Channels
+	emitted, total := int64(len(whole)/ch), int64(d.Info().TotalSamples)
+	if spf := int64(samplesPerFrame(d.Info().SampleRate)); emitted < total+spf {
+		t.Fatalf("Read emits %d samples, want the %d counted plus the frame behind them (at least %d)", emitted, total, total+spf)
+	}
+	for _, s := range []int64{total - 10, total, total + 500, emitted - 1, emitted, emitted + 10} {
+		landed, got := seekReadF32(t, bytes.NewReader(stream), s)
+		if want := min(s, emitted); landed != want {
+			t.Fatalf("SeekToSample(%d) landed on %d, want %d (emitted %d, counted %d)", s, landed, want, emitted, total)
+		}
+		assertF32Equal(t, got, whole[landed*int64(ch):], fmt.Sprintf("post-seek decode at %d", s))
+	}
+}
+
+// TestSeekPastCountWithTrailerClamps follows the counted frames of a Xing/Info
+// stream with something that is not a frame of the stream (a tag, junk,
+// padding): a seek to or past the count lands at the count, and the next read
+// is io.EOF, as it did before frames could follow a count. The Info frame is
+// kept with and without its LAME extension, so the gapless window and the
+// count alone both take the clamp. With the window, a Read to the end decides
+// it before the seek; without, only the seek's header walk does.
+func TestSeekPastCountWithTrailerClamps(t *testing.T) {
+	tagged := readFixture(t, sine44s128) // Info and LAME tag
+	xingOnly := bytes.Clone(tagged)
+	info := bytes.Index(xingOnly, []byte("Info"))
+	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	for _, src := range []struct {
+		name string
+		data []byte
+	}{{"info and lame", tagged}, {"info only", xingOnly}} {
+		for _, trailer := range []struct {
+			name string
+			data []byte
+		}{
+			{"id3v1 tag", tagtest.ID3v1()},
+			{"one junk byte", []byte{0x55}},
+			{"zero padding", make([]byte, 20<<10)},
+		} {
+			stream := slices.Concat(src.data, trailer.data)
+			for _, readFirst := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/read first %v", src.name, trailer.name, readFirst), func(t *testing.T) {
+					d, err := NewDecoder(bytes.NewReader(stream))
+					if err != nil {
+						t.Fatal(err)
+					}
+					total := int64(d.Info().TotalSamples)
+					if readFirst {
+						if _, err := readAllFromDecoder(d); err != nil {
+							t.Fatalf("Read: %v", err)
+						}
+					}
+					for _, target := range []int64{total, total + 500, math.MaxInt64} {
+						if landed, err := d.SeekToSample(target); err != nil || landed != total {
+							t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, total)
+						}
+						if rest, err := readAllFromDecoder(d); err != nil || len(rest) != 0 {
+							t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // TestSeekEstimatedTotalIsNotTheEnd pins that a byte-length estimate of
 // TotalSamples never ends a seek: without a frame count the walk finds where
 // the frames end, so a seek lands on min(target, emitted) whether the
@@ -461,11 +553,11 @@ func TestSeekNegative(t *testing.T) {
 	}
 }
 
-// TestSeekOverflowSaturates models the one state that reaches the rawTarget
+// TestSeekOverflowSaturates models a state that reaches the rawTarget
 // addition with the length clamp bypassed: a stream with a real LAME encoder
 // delay (gaplessStart > 0) whose total length could not be determined
 // (TotalSamples == 0, here because the source refuses SeekEnd so the CBR probe
-// fails). Seeking math.MaxInt64 then computes sampleIndex + gaplessStart, which
+// fails). A stream whose frames run on past an exact count reaches it too. Seeking math.MaxInt64 then computes sampleIndex + gaplessStart, which
 // overflows int64 to a negative rawTarget; without the saturation guard that
 // negative target drives a negative slice index panic during priming. The guard
 // must saturate instead, so the frame walk runs to EOF and the seek lands at the
@@ -757,10 +849,10 @@ func TestSeekMidFailureLatchesAndClears(t *testing.T) {
 
 // maxWarmSeeks bounds the source Seek calls a warm (cache-resumed)
 // SeekToSample may make: one to capture the source position, one header probe
-// at the landing frame, and one inside reseek to rebind the decode path there.
-// The extra slack keeps the assertion from being brittle about an added probe
-// while still being far below a re-walk from audioStart, which costs one Seek
-// per frame (dozens for these fixtures).
+// at the landing frame, one probe of that frame's last byte, and one inside
+// reseek to rebind the decode path there. That leaves no slack, while a
+// re-walk from audioStart costs one Seek per frame (dozens for these
+// fixtures).
 const maxWarmSeeks = 4
 
 // minColdSeeks is the sanity floor for a cold walk's Seek count in the cache
@@ -789,7 +881,7 @@ func assertF32Equal(t *testing.T, got, want []float32, ctx string) {
 // than re-walking from audioStart. A cold seek pays one source Seek per frame;
 // a repeat, a backward, or a forward seek into already-walked ground must then
 // cost only the constant handful (position capture, one header probe at the
-// landing frame, one reseek). The fresh-decoder case at the end covers the
+// landing frame, one probe of its last byte, one reseek). The fresh-decoder case at the end covers the
 // partial resume: a forward seek past the cached range pays only the delta.
 func TestSeekWarmWalkSkipsReWalk(t *testing.T) {
 	raw := readFixture(t, sine44s128)
@@ -962,8 +1054,50 @@ func TestSeekWarmCacheMidFrameEOF(t *testing.T) {
 		t.Fatalf("fixture %s has only one frame", sine44s32)
 	}
 	// Cut the stream inside its last frame, so that frame's header is present
-	// and sizable but its body is not.
-	stream := bytes.Clone(raw[:len(raw)-flen/2])
+	// and sizable but its body is not: by half a frame, and by its last byte
+	// alone.
+	for _, cut := range []int{flen / 2, 1} {
+		t.Run(fmt.Sprintf("cut %d bytes", cut), func(t *testing.T) {
+			checkMidFrameEOF(t, bytes.Clone(raw[:len(raw)-cut]))
+		})
+	}
+}
+
+// TestSeekPartialHeaderAtEnd cuts a stream inside the header of its last frame.
+// The frame before it is complete, so a seek past the end lands after it, where
+// Read ends, and the next read is io.EOF.
+func TestSeekPartialHeaderAtEnd(t *testing.T) {
+	raw := readFixture(t, sine44s32) // tagless CBR, no gapless trim
+	starts := frameStarts(raw)
+	last := starts[len(starts)-1]
+	for _, partial := range []int{1, 2, 3} {
+		stream := bytes.Clone(raw[:last+partial])
+		d, err := NewDecoder(noLenSeeker{bytes.NewReader(stream)}, WithF32())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := readAllFromDecoder(d)
+		if err != nil {
+			t.Fatalf("%d header bytes: Read: %v", partial, err)
+		}
+		want := int64(len(out) / d.Info().Channels / bytesPerF32Sample)
+		d2, err := NewDecoder(noLenSeeker{bytes.NewReader(stream)}, WithF32())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d2.SeekToSample(1 << 40); err != nil || got != want {
+			t.Fatalf("%d header bytes: SeekToSample past the end = (%d, %v), want (%d, nil)", partial, got, err, want)
+		}
+		if n, err := d2.Read(make([]byte, 64)); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("%d header bytes: Read after the seek = (%d, %v), want (0, io.EOF)", partial, n, err)
+		}
+	}
+}
+
+// checkMidFrameEOF runs TestSeekWarmCacheMidFrameEOF's checks on stream, a
+// source cut inside its last frame.
+func checkMidFrameEOF(t *testing.T, stream []byte) {
+	t.Helper()
 
 	newDec := func() *Decoder {
 		t.Helper()
@@ -986,6 +1120,27 @@ func TestSeekWarmCacheMidFrameEOF(t *testing.T) {
 	}
 	if coldEnd <= 0 {
 		t.Fatalf("cold seek past the end landed on %d, want the stream end", coldEnd)
+	}
+	// The stream end is where Read stops: the truncated final frame is not a
+	// sample the stream has, so a seek past the end must not count it.
+	readDec := newDec()
+	readOut, readErr := readAllFromDecoder(readDec)
+	if !errors.Is(readErr, mp3.ErrCorruptStream) {
+		t.Fatalf("precondition: a full Read ends with %v, want mp3.ErrCorruptStream (the cut frame)", readErr)
+	}
+	if readEnd := int64(len(readOut) / readDec.Info().Channels / bytesPerF32Sample); coldEnd != readEnd {
+		t.Fatalf("cold seek past the end landed on %d, want %d, the samples Read emits", coldEnd, readEnd)
+	}
+	// A seek into the cut frame lands at the same end and leaves the decoder at
+	// a clean end, rather than decoding the cut frame and latching its error.
+	for _, target := range []int64{coldEnd, coldEnd + 100} {
+		endDec := newDec()
+		if got, err := endDec.SeekToSample(target); err != nil || got != coldEnd {
+			t.Fatalf("SeekToSample(%d) into the cut frame = (%d, %v), want (%d, nil)", target, got, err, coldEnd)
+		}
+		if n, err := endDec.Read(make([]byte, 64)); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("Read after SeekToSample(%d) into the cut frame = (%d, %v), want (0, io.EOF)", target, n, err)
+		}
 	}
 	mid := coldEnd / 4
 	coldDec := newDec()
@@ -1057,9 +1212,14 @@ func TestDecoderExcludesVBRITagFrame(t *testing.T) {
 		t.Errorf("Info().TotalSamples = %d, want %d (from the VBRI frame count)",
 			d.Info().TotalSamples, wantTotal)
 	}
-	// An exact total is the stream end for SeekToSample.
-	if landed, err := d.SeekToSample(math.MaxInt64); err != nil || landed != vbriFrames*576 {
-		t.Errorf("SeekToSample(MaxInt64) = (%d, %v), want (%d, nil): the VBRI total clamps", landed, err, vbriFrames*576)
+	// Read plays the frames on disk past the 40 the tag counts, so those frames
+	// are not the stream end for SeekToSample: it lands where Read ends.
+	wantEnd := int64(len(want) / bytesPerS16Sample / d.Info().Channels)
+	if wantEnd <= vbriFrames*576 {
+		t.Fatalf("precondition: Read emits %d samples, want more than the %d counted", wantEnd, vbriFrames*576)
+	}
+	if landed, err := d.SeekToSample(math.MaxInt64); err != nil || landed != wantEnd {
+		t.Errorf("SeekToSample(MaxInt64) = (%d, %v), want (%d, nil): frames follow the count, so the seek lands where Read ends", landed, err, wantEnd)
 	}
 }
 
@@ -1162,4 +1322,115 @@ func mustOpen(t *testing.T, path string) *os.File {
 		}
 	})
 	return f
+}
+
+// TestSeekPastCountOfShortStream cuts a stream that carries a frame count (with
+// and without its LAME window) before the counted frames end, at a frame
+// boundary and inside a frame. The count is more than the stream holds, so a
+// seek to or past it lands where Read ends, not at the count, and the next
+// read is io.EOF. With a LAME padding of 2500 the window's end lies two frames
+// before the count end, so a cut in the last frame still holds every sample
+// the window keeps: the stream ends at the window, as Read does, not where its
+// frames end.
+func TestSeekPastCountOfShortStream(t *testing.T) {
+	tagged := readFixture(t, sine44s128) // Info and LAME tag
+	xingOnly := bytes.Clone(tagged)
+	info := bytes.Index(xingOnly, []byte("Info"))
+	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	delay, err := NewDecoder(bytes.NewReader(tagged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	widePadding := setLAMEWindow(t, tagged, delay.Info().EncoderDelay, 2500)
+	starts := frameStarts(tagged)
+	last := starts[len(starts)-1]
+	type row struct {
+		name string
+		data []byte
+		at   int
+		// inWindow marks a cut that leaves every sample the LAME window keeps.
+		inWindow bool
+	}
+	rows := []row{
+		{"info and lame/at a frame boundary", tagged, starts[40], false},
+		{"info and lame/inside a frame", tagged, starts[40] + 100, false},
+		{"info only/at a frame boundary", xingOnly, starts[40], false},
+		{"info only/inside a frame", xingOnly, starts[40] + 100, false},
+		{"wide padding/last frame cut off", widePadding, last, true},
+		{"wide padding/inside the last frame", widePadding, last + 100, true},
+	}
+	for _, cut := range rows {
+		t.Run(cut.name, func(t *testing.T) {
+			stream := bytes.Clone(cut.data[:cut.at])
+			d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := int64(d.Info().TotalSamples)
+			out, readErr := readAllFromDecoder(d) // a cut frame ends it with the truncation error
+			ch := d.Info().Channels
+			emitted := int64(len(out) / ch / bytesPerF32Sample)
+			if cut.inWindow != (emitted == total) || emitted > total {
+				t.Fatalf("precondition: Read emits %d samples of the %d counted; a cut inside the window's end should emit them all, any other fewer", emitted, total)
+			}
+			whole := float32BytesFromLE(t, out)
+			for _, target := range []int64{emitted - 100, total, total + 500, math.MaxInt64} {
+				sd, err := NewDecoder(bytes.NewReader(stream), WithF32())
+				if err != nil {
+					t.Fatal(err)
+				}
+				landed, err := sd.SeekToSample(target)
+				if want := min(target, emitted); err != nil || landed != want {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil) (Read emits %d, the count is %d)", target, landed, err, want, emitted, total)
+				}
+				tail, tailErr := readAllFromDecoder(sd)
+				if wantErr := readErr != nil && landed < emitted; wantErr != (tailErr != nil) {
+					t.Fatalf("Read after SeekToSample(%d) ended with %v; the full Read ended with %v", target, tailErr, readErr)
+				}
+				assertF32Equal(t, float32BytesFromLE(t, tail), whole[landed*int64(ch):], fmt.Sprintf("post-seek decode at %d", target))
+			}
+		})
+	}
+}
+
+// TestSeekPastCountWithJunkInsideClamps puts a run of junk between two frames
+// inside the counted frames of a stream with a frame count, with and without a
+// LAME window. Read resyncs through it. The walk that settles the seek stops at
+// the junk, which is not the end of the source, so it says nothing about how
+// many frames the stream holds: a seek to or past the count lands at the count,
+// as it does for a stream with nothing wrong, and the next read is io.EOF.
+func TestSeekPastCountWithJunkInsideClamps(t *testing.T) {
+	tagged := readFixture(t, sine44s128) // Info and LAME tag
+	xingOnly := bytes.Clone(tagged)
+	info := bytes.Index(xingOnly, []byte("Info"))
+	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	starts := frameStarts(tagged)
+	for _, src := range []struct {
+		name string
+		data []byte
+	}{{"info and lame", tagged}, {"info only", xingOnly}} {
+		t.Run(src.name, func(t *testing.T) {
+			stream := slices.Concat(src.data[:starts[20]], tagtest.Filler(1000), src.data[starts[20]:])
+			d, err := NewDecoder(bytes.NewReader(stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := int64(d.Info().TotalSamples)
+			if _, err := readAllFromDecoder(d); err != nil {
+				t.Fatalf("precondition: Read through the junk ended with %v, want a clean end", err)
+			}
+			for _, target := range []int64{total, total + 500, math.MaxInt64} {
+				sd, err := NewDecoder(bytes.NewReader(stream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if landed, err := sd.SeekToSample(target); err != nil || landed != total {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil), the count", target, landed, err, total)
+				}
+				if rest, err := readAllFromDecoder(sd); err != nil || len(rest) != 0 {
+					t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+				}
+			}
+		})
+	}
 }

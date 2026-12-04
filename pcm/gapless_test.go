@@ -4,8 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
+	"slices"
 	"testing"
+	"testing/iotest"
+
+	mp3 "github.com/tphakala/go-mp3"
 )
 
 // TestGaplessTrim is the Task 3 conformance gate. It decodes a real
@@ -313,4 +318,250 @@ func TestGaplessHeadOnlyTrimSeekable(t *testing.T) {
 		t.Errorf("Info().TotalSamples = %d, want %d (== emitted); the CBR byte-length "+
 			"fallback must also lose the head trim", got, gotSamples)
 	}
+}
+
+// encodeClip encodes a mono sine as a 128 kbps stream with an Info/LAME tag.
+func encodeClip(t *testing.T, samples, freq, rate int) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	cfg := Config{SampleRate: rate, Channels: 1, Bitrate: 128000}
+	if err := EncodeInterleaved(&b, cfg, genSineS16(samples, 1, freq, rate)); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// assertSeekMatchesRead seeks d to target and requires it to land at
+// min(target, the stream length) and to read exactly what a Read of the whole
+// stream (want, mono S16) emits from there.
+func assertSeekMatchesRead(t *testing.T, d *Decoder, target int64, want []byte) {
+	t.Helper()
+	length := int64(len(want) / bytesPerS16Sample)
+	wantAt := min(target, length)
+	landed, err := d.SeekToSample(target)
+	if err != nil || landed != wantAt {
+		t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, wantAt)
+	}
+	rest, err := readAllFromDecoder(d)
+	if err != nil {
+		t.Fatalf("Read after SeekToSample(%d): %v", target, err)
+	}
+	if !bytes.Equal(rest, want[wantAt*bytesPerS16Sample:]) {
+		t.Fatalf("Read after SeekToSample(%d) emitted %d bytes, want the %d bytes Read emits from there",
+			target, len(rest), len(want)-int(wantAt)*bytesPerS16Sample)
+	}
+}
+
+// TestConcatenatedTaggedClips joins clips that each carry an Info/LAME tag. The
+// first clip's frame count and gapless window describe the first clip only, so
+// when a frame of the same format begins right where its counted frames end
+// the later clips play too, with the first clip's head trim and no tail trim:
+// the count 0 decode of the same bytes, which has the head trim and no stop.
+// A clip of another sample rate there leaves the stream ending at the first
+// clip's gapless end. Read and SeekToSample must agree on every source.
+func TestConcatenatedTaggedClips(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	b := encodeClip(t, 30870, 880, 44100)
+	c := encodeClip(t, 24000, 660, 48000)
+	bAudio := b[frameOffsets(t, b)[1]:] // B without its Info frame
+	// A padding under the 529-sample decoder delay leaves no tail trim, so
+	// the first clip's window ends exactly where its counted frames do.
+	aNoTail := setLAMEWindow(t, a, mp3.EncoderDelay, 0)
+
+	tests := []struct {
+		name        string
+		first, rest []byte
+		// runsOn marks the rows where the later clip plays after the first
+		// clip's gapless end.
+		runsOn bool
+	}{
+		{"tagged clip follows", a, b, true},
+		{"tagless clip follows", a, bAudio, true},
+		{"tagged clip follows a window without a tail trim", aNoTail, b, true},
+		{"clip at another sample rate follows", a, c, false},
+	}
+	for _, tc := range tests {
+		stream := slices.Concat(tc.first, tc.rest)
+		want := decodeBytes(t, tc.first)
+		total := int64(len(want) / bytesPerS16Sample)
+		if tc.runsOn {
+			want = decodeBytes(t, slices.Concat(setInfoFrameCount(t, tc.first, 0), tc.rest))
+		}
+		length := int64(len(want) / bytesPerS16Sample)
+		targets := []int64{total - 10, total, total + 500, length - 5, length, length + 1000}
+		for _, kind := range readerKinds {
+			t.Run(tc.name+"/"+kind.name, func(t *testing.T) {
+				d, err := NewDecoder(kind.wrap(stream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// TotalSamples is the first clip's playable count taken at
+				// construction, also when Read plays on past it.
+				if got := int64(d.Info().TotalSamples); got != total {
+					t.Errorf("Info().TotalSamples = %d, want %d (the first clip's count)", got, total)
+				}
+				got, err := readAllFromDecoder(d)
+				if err != nil {
+					t.Fatalf("Read: %v", err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("Read emitted %d bytes, want the %d bytes of the same stream without a frame count", len(got), len(want))
+				}
+				// Whatever size the source hands out its bytes in, the same
+				// bytes decode the same way.
+				trickle, err := NewDecoder(iotest.OneByteReader(bytes.NewReader(stream)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := readAllFromDecoder(trickle); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("Read from a one-byte source: %d bytes, err %v; want the %d bytes a whole source gives", len(got), err, len(want))
+				}
+				if !kind.seekable {
+					return
+				}
+				// A fresh decoder settles whether the stream runs on by walking
+				// the frame headers; the decoder that has read to the end settled
+				// it while reading.
+				for _, target := range targets {
+					fresh, err := NewDecoder(kind.wrap(stream))
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertSeekMatchesRead(t, fresh, target, want)
+				}
+				for _, target := range targets {
+					assertSeekMatchesRead(t, d, target, want)
+				}
+			})
+		}
+	}
+}
+
+// TestResetClearsRunOnDecision reuses one Decoder across a stream that runs on
+// past its counted frames and one that does not, in both orders. Whether a
+// frame follows the count is decided once per Reset, so a decision left over
+// from the previous stream would end the clips short or skip the clamp.
+func TestResetClearsRunOnDecision(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	b := encodeClip(t, 30870, 880, 44100)
+	joined := slices.Concat(a, b)
+	alone := decodeBytes(t, a)
+	total := int64(len(alone) / bytesPerS16Sample)
+	wantJoined := decodeBytes(t, slices.Concat(setInfoFrameCount(t, a, 0), b))
+
+	t.Run("stream that runs on, then one that does not", func(t *testing.T) {
+		d, err := NewDecoder(bytes.NewReader(joined))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, wantJoined) {
+			t.Fatalf("first stream: %d bytes, err %v; want the %d bytes of the joined clips", len(got), err, len(wantJoined))
+		}
+		if err := d.Reset(bytes.NewReader(a)); err != nil {
+			t.Fatal(err)
+		}
+		// Nothing follows the counted frames of a, so a seek past them clamps
+		// at its count, before any Read could decide.
+		if landed, err := d.SeekToSample(total + 500); err != nil || landed != total {
+			t.Fatalf("SeekToSample(%d) after Reset = (%d, %v), want (%d, nil)", total+500, landed, err, total)
+		}
+		if rest, err := readAllFromDecoder(d); err != nil || len(rest) != 0 {
+			t.Fatalf("Read after the clamped seek = %d bytes, err %v; want a clean end", len(rest), err)
+		}
+	})
+	t.Run("stream that does not run on, then one that does", func(t *testing.T) {
+		d, err := NewDecoder(bytes.NewReader(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, alone) {
+			t.Fatalf("first stream: %d bytes, err %v; want the %d bytes of the clip", len(got), err, len(alone))
+		}
+		if err := d.Reset(bytes.NewReader(joined)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, wantJoined) {
+			t.Fatalf("second stream: %d bytes, err %v; want the %d bytes of the joined clips", len(got), err, len(wantJoined))
+		}
+	})
+}
+
+// TestRunOnDecidedBeforeSourceError reads clips joined back to back from a
+// source that fails right after its last byte, close enough behind the first
+// clip's count that the look-ahead for a following frame meets the failure with
+// the second clip already buffered. The buffered bytes decide: the second clip
+// plays, and the failure is reported after it.
+func TestRunOnDecidedBeforeSourceError(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	errSource := errors.New("source failed")
+
+	t.Run("second clip buffered", func(t *testing.T) {
+		short := encodeClip(t, 2000, 880, 44100) // a few frames, well inside the 16 KiB look-ahead
+		want := decodeBytes(t, slices.Concat(setInfoFrameCount(t, a, 0), short))
+		d, err := NewDecoder(errAtEOFReader{bytes.NewReader(slices.Concat(a, short)), errSource})
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		got, err := readAllFromDecoder(d)
+		if !errors.Is(err, errSource) {
+			t.Errorf("Read ended with %v, want the source's error", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("Read emitted %d bytes before the error, want the %d bytes of the joined clips", len(got), len(want))
+		}
+	})
+	t.Run("count end not in view", func(t *testing.T) {
+		// The source fails once, 100 bytes into the clip behind the count: fewer
+		// than a frame of it is in view, so nothing can be decided from the
+		// buffer. The audio up to the window's end is emitted and then the
+		// failure is reported. Nothing is remembered as decided, so a seek past
+		// the count walks the headers (the source reads again) and lands where
+		// a read of the whole stream ends.
+		// The first clip is longer than the decoder's 64 KiB source buffer, so
+		// the failure is met while reading on, after the decoder was built.
+		long := encodeClip(t, 8*44100, 440, 44100)
+		short := encodeClip(t, 2000, 880, 44100)
+		joined := slices.Concat(long, short)
+		wantJoined := decodeBytes(t, slices.Concat(setInfoFrameCount(t, long, 0), short))
+		src := &failOnceSeeker{Reader: bytes.NewReader(joined), failAt: int64(len(long)) + 100, err: errSource}
+		d, err := NewDecoder(src)
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		src.armed = true
+		got, err := readAllFromDecoder(d)
+		if !errors.Is(err, errSource) {
+			t.Fatalf("Read ended with %v, want the source's error", err)
+		}
+		if want := decodeBytes(t, long); !bytes.Equal(got, want) {
+			t.Fatalf("Read emitted %d bytes before the error, want the %d bytes up to the end of the window", len(got), len(want))
+		}
+		wantEnd := int64(len(wantJoined) / bytesPerS16Sample)
+		if landed, err := d.SeekToSample(wantEnd + 1000); err != nil || landed != wantEnd {
+			t.Fatalf("SeekToSample past the count = (%d, %v), want (%d, nil), where a read of the whole stream ends", landed, err, wantEnd)
+		}
+	})
+}
+
+// failOnceSeeker is a seekable source that, once armed, fails the first read
+// that starts at or after failAt with err, and reads normally from then on, as
+// a source with a transient failure does. Reads before failAt stop there.
+type failOnceSeeker struct {
+	*bytes.Reader
+	failAt int64
+	err    error
+	armed  bool
+	failed bool
+}
+
+func (f *failOnceSeeker) Read(p []byte) (int, error) {
+	pos := f.Size() - int64(f.Len())
+	if f.armed && !f.failed {
+		if pos >= f.failAt {
+			f.failed = true
+			return 0, f.err
+		}
+		p = p[:min(int64(len(p)), f.failAt-pos)]
+	}
+	return f.Reader.Read(p)
 }

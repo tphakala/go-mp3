@@ -196,109 +196,193 @@ func mp3dSynthPair(pcm []float32, nch int, z []float32) {
 // (a negative Go slice index would panic).
 const synthZOff = 15 * 64
 
-// mp3dSynthStep applies one of the three window accumulation steps from
-// mp3d_synth's S0/S1/S2 macros (tools/oracle/minimp3.h:1601-1603) over the 4
-// interleaved lanes. mode selects the pattern: 0 assigns (S0), 1 accumulates
-// with a = vz*w0 - vy*w1 (S1), 2 accumulates with a = vy*w1 - vz*w0 (S2).
+// synS0, synS1 and synS2 are one lane of mp3d_synth's S0/S1/S2 macros
+// (tools/oracle/minimp3.h:1601-1603): S0 assigns b = vz*w1 + vy*w0 and
+// a = vz*w0 - vy*w1, S1 accumulates the same sums, S2 accumulates with
+// a += vy*w1 - vz*w0. S2 keeps that operand order rather than negating the
+// S1 difference: the two differ in the sign of a zero result.
 //
 // Float discipline: every product carries an explicit float32() conversion,
 // the only reliable barrier against arm64 fusing it into an FMA against the
 // following combine (a bare local assignment does not; the Go compiler fuses
-// across statements). This forces the pin's `b[j] += vz[j]*w1 + vy[j]*w0`
-// evaluation order exactly (both products round, then their sum rounds, then
-// the accumulate rounds).
-func mp3dSynthStep(a, b *[4]float32, vz, vy []float32, w0, w1 float32, mode int) {
-	for j := range 4 {
-		pzw1 := float32(vz[j] * w1)
-		pyw0 := float32(vy[j] * w0)
-		sumB := pzw1 + pyw0
-
-		var pa0, pa1 float32
-		if mode == 2 {
-			pa0 = float32(vy[j] * w1)
-			pa1 = float32(vz[j] * w0)
-		} else {
-			pa0 = float32(vz[j] * w0)
-			pa1 = float32(vy[j] * w1)
-		}
-		diffA := pa0 - pa1
-
-		if mode == 0 {
-			b[j] = sumB
-			a[j] = diffA
-		} else {
-			b[j] += sumB
-			a[j] += diffA
-		}
-	}
+// across statements). Both products round, then their sum or difference
+// rounds, then the accumulate rounds, as the pin evaluates under
+// -ffp-contract=off. Each helper is small enough to inline.
+func synS0(vz, vy, w0, w1 float32) (a, b float32) {
+	return float32(vz*w0) - float32(vy*w1), float32(vz*w1) + float32(vy*w0)
 }
+
+func synS1(a, b, vz, vy, w0, w1 float32) (na, nb float32) {
+	return a + (float32(vz*w0) - float32(vy*w1)), b + (float32(vz*w1) + float32(vy*w0))
+}
+
+func synS2(a, b, vz, vy, w0, w1 float32) (na, nb float32) {
+	return a + (float32(vy*w1) - float32(vz*w0)), b + (float32(vz*w1) + float32(vy*w0))
+}
+
+// synLinsLen is the span of lins one mp3dSynth call touches: its highest
+// index is the zlin[4*31+3] store, synthZOff+4*31+3 = 1087.
+const synLinsLen = synthZOff + 4*31 + 4
+
+// synRowLen is the span of lins one iteration i reads, starting at 4*i:
+// window rows k = 15 down to 0 at 64*(15-k), offsets 0..963.
+const synRowLen = synthZOff + 4
 
 // mp3dSynth mirrors upstream mp3d_synth's scalar (non-SIMD, float-output)
 // path (tools/oracle/minimp3.h:1476-1516, 1598-1625): the polyphase
 // synthesis of one pair of subbands into 64 interleaved PCM samples per
 // channel, updating the zlin filterbank memory in place. xl points at the
-// current subband within a channel's DCT-II output; xr is the matching
-// subband in the second channel (xl itself when mono). dstl/dstr are the
-// left/right PCM write cursors; lins is the shared filterbank memory (whose
-// tail becomes the next call's history).
+// current subband within a channel's DCT-II output; the second channel's
+// matching subband is 576 floats on. dstl is the PCM write cursor; lins is
+// the shared filterbank memory (whose tail becomes the next call's history).
 //
-// The single g_win cursor (wIdx) advances across all 15 i-iterations,
-// matching the pin's `const float *w = g_win;` declared once before the loop.
-//
-//nolint:gocognit // faithful port of mp3d_synth's fixed 15-iteration loop and 8 window steps; the structure mirrors the pin for auditability.
+// Reordering, all bit-neutral: the pin interleaves each iteration's eight
+// zlin stores with its window steps, and runs the four mp3d_synth_pair calls
+// before the loop. No iteration reads a slot another iteration stores, no
+// store overwrites a slot an earlier iteration or a pair call read, so the
+// stores all run first, then the pair calls, then the window loop
+// (synthLoopStereoGo, synthLoopMonoGo). In mono the pin aliases xr to xl and
+// dstr to dstl, so lanes 1 and 3 are computed and then overwritten by lanes
+// 0 and 2; every lane's arithmetic is independent, so the mono path drops
+// them and leaves their lins slots unwritten (mp3dSynthGranule saves only
+// the even entries in mono).
 func mp3dSynth(xl, dstl []float32, nch int, lins []float32) {
-	xr := xl[576*(nch-1):]
-	dstr := dstl[nch-1:]
-	wIdx := 0
-
-	lins[synthZOff+4*15] = xl[18*16]
-	lins[synthZOff+4*15+1] = xr[18*16]
-	lins[synthZOff+4*15+2] = xl[0]
-	lins[synthZOff+4*15+3] = xr[0]
-
-	lins[synthZOff+4*31] = xl[1+18*16]
-	lins[synthZOff+4*31+1] = xr[1+18*16]
-	lins[synthZOff+4*31+2] = xl[1]
-	lins[synthZOff+4*31+3] = xr[1]
-
-	mp3dSynthPair(dstr, nch, lins[4*15+1:])
-	mp3dSynthPair(dstr[32*nch:], nch, lins[4*15+64+1:])
-	mp3dSynthPair(dstl, nch, lins[4*15:])
-	mp3dSynthPair(dstl[32*nch:], nch, lins[4*15+64:])
-
-	for i := 14; i >= 0; i-- {
-		var a, b [4]float32
-		zbase := synthZOff + 4*i
-
-		lins[zbase+0] = xl[18*(31-i)]
-		lins[zbase+1] = xr[18*(31-i)]
-		lins[zbase+2] = xl[1+18*(31-i)]
-		lins[zbase+3] = xr[1+18*(31-i)]
-		lins[zbase+64] = xl[1+18*(1+i)]
-		lins[zbase+64+1] = xr[1+18*(1+i)]
-		lins[zbase-64+2] = xl[18*(1+i)]
-		lins[zbase-64+3] = xr[18*(1+i)]
-
-		// S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7): one advancing
-		// window cursor, vz/vy strided by 64 floats per step k.
-		steps := [8]int{0, 2, 1, 2, 1, 2, 1, 2}
-		for k, mode := range steps {
-			w0 := gWin[wIdx]
-			w1 := gWin[wIdx+1]
-			wIdx += 2
-			vz := lins[zbase-k*64:]
-			vy := lins[zbase-(15-k)*64:]
-			mp3dSynthStep(&a, &b, vz, vy, w0, w1, mode)
+	z := (*[synLinsLen]float32)(lins[:synLinsLen])
+	l := (*[560]float32)(xl[:560])
+	if nch == 1 {
+		z[synthZOff+4*15] = l[18*16]
+		z[synthZOff+4*15+2] = l[0]
+		z[synthZOff+4*31] = l[1+18*16]
+		z[synthZOff+4*31+2] = l[1]
+		for i := range 15 {
+			z[synthZOff+4*i] = l[18*(31-i)]
+			z[synthZOff+4*i+2] = l[1+18*(31-i)]
+			z[synthZOff+4*i+64] = l[1+18*(1+i)]
+			z[synthZOff+4*i-64+2] = l[18*(1+i)]
 		}
+		dst := (*[64]float32)(dstl[:64])
+		mp3dSynthPair(dst[:], 1, z[4*15:])
+		mp3dSynthPair(dst[32:], 1, z[4*15+64:])
+		synthLoopMonoGo(z, dst)
+		return
+	}
+	r := (*[560]float32)(xl[576 : 576+560])
+	z[synthZOff+4*15] = l[18*16]
+	z[synthZOff+4*15+1] = r[18*16]
+	z[synthZOff+4*15+2] = l[0]
+	z[synthZOff+4*15+3] = r[0]
+	z[synthZOff+4*31] = l[1+18*16]
+	z[synthZOff+4*31+1] = r[1+18*16]
+	z[synthZOff+4*31+2] = l[1]
+	z[synthZOff+4*31+3] = r[1]
+	for i := range 15 {
+		z[synthZOff+4*i] = l[18*(31-i)]
+		z[synthZOff+4*i+1] = r[18*(31-i)]
+		z[synthZOff+4*i+2] = l[1+18*(31-i)]
+		z[synthZOff+4*i+3] = r[1+18*(31-i)]
+		z[synthZOff+4*i+64] = l[1+18*(1+i)]
+		z[synthZOff+4*i+64+1] = r[1+18*(1+i)]
+		z[synthZOff+4*i-64+2] = l[18*(1+i)]
+		z[synthZOff+4*i-64+3] = r[18*(1+i)]
+	}
+	dst := (*[128]float32)(dstl[:128])
+	mp3dSynthPair(dst[1:], 2, z[4*15+1:])
+	mp3dSynthPair(dst[1+64:], 2, z[4*15+64+1:])
+	mp3dSynthPair(dst[:], 2, z[4*15:])
+	mp3dSynthPair(dst[64:], 2, z[4*15+64:])
+	synthLoopStereoGo(z, dst)
+}
 
-		dstr[(15-i)*nch] = mp3dScalePcm(a[1])
-		dstr[(17+i)*nch] = mp3dScalePcm(b[1])
-		dstl[(15-i)*nch] = mp3dScalePcm(a[0])
-		dstl[(17+i)*nch] = mp3dScalePcm(b[0])
-		dstr[(47-i)*nch] = mp3dScalePcm(a[3])
-		dstr[(49+i)*nch] = mp3dScalePcm(b[3])
-		dstl[(47-i)*nch] = mp3dScalePcm(a[2])
-		dstl[(49+i)*nch] = mp3dScalePcm(b[2])
+// synthLoopStereoGo is the window loop of mp3dSynth for two channels: for
+// each iteration i it runs S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7) on the
+// four lanes and stores the eight scaled sums. Step k reads
+// vz = zlin[4*i - 64*k] (z[64*(15-k)] below) and vy = zlin[4*i - 64*(15-k)]
+// (z[64*k]). The iterations are independent, so they run in ascending i; the
+// window row of iteration i is gWin[16*(14-i):], where the pin's single
+// advancing cursor stands when its loop runs i from 14 down.
+func synthLoopStereoGo(lins *[synLinsLen]float32, dst *[128]float32) {
+	for i := range 15 {
+		z := (*[synRowLen]float32)(lins[4*i : 4*i+synRowLen])
+		w := (*[16]float32)(gWin[16*(14-i):])
+
+		a0, b0 := synS0(z[960], z[0], w[0], w[1])
+		a1, b1 := synS0(z[961], z[1], w[0], w[1])
+		a2, b2 := synS0(z[962], z[2], w[0], w[1])
+		a3, b3 := synS0(z[963], z[3], w[0], w[1])
+
+		a0, b0 = synS2(a0, b0, z[896], z[64], w[2], w[3])
+		a1, b1 = synS2(a1, b1, z[897], z[65], w[2], w[3])
+		a2, b2 = synS2(a2, b2, z[898], z[66], w[2], w[3])
+		a3, b3 = synS2(a3, b3, z[899], z[67], w[2], w[3])
+
+		a0, b0 = synS1(a0, b0, z[832], z[128], w[4], w[5])
+		a1, b1 = synS1(a1, b1, z[833], z[129], w[4], w[5])
+		a2, b2 = synS1(a2, b2, z[834], z[130], w[4], w[5])
+		a3, b3 = synS1(a3, b3, z[835], z[131], w[4], w[5])
+
+		a0, b0 = synS2(a0, b0, z[768], z[192], w[6], w[7])
+		a1, b1 = synS2(a1, b1, z[769], z[193], w[6], w[7])
+		a2, b2 = synS2(a2, b2, z[770], z[194], w[6], w[7])
+		a3, b3 = synS2(a3, b3, z[771], z[195], w[6], w[7])
+
+		a0, b0 = synS1(a0, b0, z[704], z[256], w[8], w[9])
+		a1, b1 = synS1(a1, b1, z[705], z[257], w[8], w[9])
+		a2, b2 = synS1(a2, b2, z[706], z[258], w[8], w[9])
+		a3, b3 = synS1(a3, b3, z[707], z[259], w[8], w[9])
+
+		a0, b0 = synS2(a0, b0, z[640], z[320], w[10], w[11])
+		a1, b1 = synS2(a1, b1, z[641], z[321], w[10], w[11])
+		a2, b2 = synS2(a2, b2, z[642], z[322], w[10], w[11])
+		a3, b3 = synS2(a3, b3, z[643], z[323], w[10], w[11])
+
+		a0, b0 = synS1(a0, b0, z[576], z[384], w[12], w[13])
+		a1, b1 = synS1(a1, b1, z[577], z[385], w[12], w[13])
+		a2, b2 = synS1(a2, b2, z[578], z[386], w[12], w[13])
+		a3, b3 = synS1(a3, b3, z[579], z[387], w[12], w[13])
+
+		a0, b0 = synS2(a0, b0, z[512], z[448], w[14], w[15])
+		a1, b1 = synS2(a1, b1, z[513], z[449], w[14], w[15])
+		a2, b2 = synS2(a2, b2, z[514], z[450], w[14], w[15])
+		a3, b3 = synS2(a3, b3, z[515], z[451], w[14], w[15])
+
+		dst[(15-i)*2] = mp3dScalePcm(a0)
+		dst[(15-i)*2+1] = mp3dScalePcm(a1)
+		dst[(17+i)*2] = mp3dScalePcm(b0)
+		dst[(17+i)*2+1] = mp3dScalePcm(b1)
+		dst[(47-i)*2] = mp3dScalePcm(a2)
+		dst[(47-i)*2+1] = mp3dScalePcm(a3)
+		dst[(49+i)*2] = mp3dScalePcm(b2)
+		dst[(49+i)*2+1] = mp3dScalePcm(b3)
+	}
+}
+
+// synthLoopMonoGo is synthLoopStereoGo for one channel: lanes 0 and 2 only.
+func synthLoopMonoGo(lins *[synLinsLen]float32, dst *[64]float32) {
+	for i := range 15 {
+		z := (*[synRowLen]float32)(lins[4*i : 4*i+synRowLen])
+		w := (*[16]float32)(gWin[16*(14-i):])
+
+		a0, b0 := synS0(z[960], z[0], w[0], w[1])
+		a2, b2 := synS0(z[962], z[2], w[0], w[1])
+		a0, b0 = synS2(a0, b0, z[896], z[64], w[2], w[3])
+		a2, b2 = synS2(a2, b2, z[898], z[66], w[2], w[3])
+		a0, b0 = synS1(a0, b0, z[832], z[128], w[4], w[5])
+		a2, b2 = synS1(a2, b2, z[834], z[130], w[4], w[5])
+		a0, b0 = synS2(a0, b0, z[768], z[192], w[6], w[7])
+		a2, b2 = synS2(a2, b2, z[770], z[194], w[6], w[7])
+		a0, b0 = synS1(a0, b0, z[704], z[256], w[8], w[9])
+		a2, b2 = synS1(a2, b2, z[706], z[258], w[8], w[9])
+		a0, b0 = synS2(a0, b0, z[640], z[320], w[10], w[11])
+		a2, b2 = synS2(a2, b2, z[642], z[322], w[10], w[11])
+		a0, b0 = synS1(a0, b0, z[576], z[384], w[12], w[13])
+		a2, b2 = synS1(a2, b2, z[578], z[386], w[12], w[13])
+		a0, b0 = synS2(a0, b0, z[512], z[448], w[14], w[15])
+		a2, b2 = synS2(a2, b2, z[514], z[450], w[14], w[15])
+
+		dst[15-i] = mp3dScalePcm(a0)
+		dst[17+i] = mp3dScalePcm(b0)
+		dst[47-i] = mp3dScalePcm(a2)
+		dst[49+i] = mp3dScalePcm(b2)
 	}
 }
 

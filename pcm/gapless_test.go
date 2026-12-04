@@ -479,6 +479,8 @@ func TestFormatChangeEndsRead(t *testing.T) {
 	tagged := readFixture(t, sine44s128)
 	runOn := slices.Concat(setInfoFrameCount(t, tagged, 0), tagged) // the two clips played through
 
+	starts := frameStarts(tagged)
+	cut := lameRenamed(tagged)[:starts[40]] // the frame count says more frames than the stream holds
 	tests := []struct {
 		name    string
 		stream  []byte
@@ -486,6 +488,7 @@ func TestFormatChangeEndsRead(t *testing.T) {
 		wantErr bool
 	}{
 		{"no frame count", slices.Concat(untagged, other), decodeBytes(t, untagged), true},
+		{"inside the counted frames", slices.Concat(cut, other), decodeBytes(t, cut), true},
 		{"after a frame count without a window", slices.Concat(lameRenamed(tagged), other), decodeBytes(t, lameRenamed(tagged)), false},
 		{"after clips that ran on", slices.Concat(tagged, tagged, other), decodeBytes(t, runOn), false},
 	}
@@ -502,8 +505,9 @@ func TestFormatChangeEndsRead(t *testing.T) {
 					t.Fatalf("Read emitted %d bytes, want the %d bytes before the change", len(got), len(tc.want))
 				}
 				if tc.wantErr {
-					if !errors.Is(err, mp3.ErrUnsupported) || !strings.Contains(err.Error(), "48000") {
-						t.Fatalf("Read ended with %v, want an error wrapping mp3.ErrUnsupported that names the new rate", err)
+					if !errors.Is(err, mp3.ErrUnsupported) ||
+						!strings.Contains(err.Error(), "44100") || !strings.Contains(err.Error(), "48000") {
+						t.Fatalf("Read ended with %v, want an error wrapping mp3.ErrUnsupported that names both rates", err)
 					}
 					if _, again := d.Read(make([]byte, 16)); !errors.Is(again, mp3.ErrUnsupported) {
 						t.Fatalf("Read after the error = %v, want the same error", again)
@@ -559,6 +563,40 @@ func assertSeekAtFormatChange(t *testing.T, newSource func() io.Reader, want []b
 	}
 }
 
+// encodeDistinctStereo encodes a tagless 44.1 kHz stereo stream whose channels
+// carry different tones at different levels, so a downmix that takes one channel
+// or weights them differently from (L+R)*0.5 gives other samples.
+func encodeDistinctStereo(t *testing.T, samples int) []byte {
+	t.Helper()
+	pcm := make([]byte, samples*2*bytesPerS16Sample)
+	for i := range samples {
+		l := 0.5 * math.Sin(2*math.Pi*440*float64(i)/44100)
+		r := 0.25 * math.Sin(2*math.Pi*1000*float64(i)/44100)
+		binary.LittleEndian.PutUint16(pcm[i*4:], uint16(int16(math.Round(l*32768))))
+		binary.LittleEndian.PutUint16(pcm[i*4+2:], uint16(int16(math.Round(r*32768))))
+	}
+	var b bytes.Buffer
+	cfg := Config{SampleRate: 44100, Channels: 2, Bitrate: 128000, OmitGaplessTag: true}
+	if err := EncodeInterleaved(&b, cfg, pcm); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// requireDistinctChannels fails the test unless the stereo stream differs
+// between its channels, since an average cannot be told from one channel when
+// they are equal.
+func requireDistinctChannels(t *testing.T, stereo []byte) {
+	t.Helper()
+	samples, _, _ := readAllFloat32(t, bytes.NewReader(stereo))
+	for i := 0; i+1 < len(samples); i += 2 {
+		if samples[i] != samples[i+1] {
+			return
+		}
+	}
+	t.Fatal("precondition: the stereo frames have identical channels")
+}
+
 // TestChannelChangeConverts joins mono and stereo frames of one sample rate.
 // Info reports the first audio frame's channel count and every later frame is
 // converted to it: a mono frame in a stereo stream goes to both channels, and
@@ -569,7 +607,7 @@ func assertSeekAtFormatChange(t *testing.T, newSource func() io.Reader, want []b
 // of the second part alone), with the conversion applied to its output. A seek into the converted frames must
 // land on what Read emits there.
 func TestChannelChangeConverts(t *testing.T) {
-	stereoAll := plainCBRFrames(t, sine44s128)
+	stereoAll := encodeDistinctStereo(t, 25*1152)
 	stereo := stereoAll[:frameOffsets(t, stereoAll)[20]]
 	monoAll := plainCBRFrames(t, fixturesDir+"/chirp44m_128.mp3")
 	mono := monoAll[:frameOffsets(t, monoAll)[60]]
@@ -589,6 +627,9 @@ func TestChannelChangeConverts(t *testing.T) {
 				t.Fatalf("precondition: the frame API reads %d channels, rate change %v; want %d, none", channels, rateChanged, tc.channels)
 			}
 			head, _, _ := readAllFloat32(t, bytes.NewReader(tc.first))
+			if tc.channels == 1 {
+				requireDistinctChannels(t, tc.rest)
+			}
 			if tc.channels == 2 {
 				// A mono frame goes to both channels, exactly.
 				for i := len(head); i+1 < len(want); i += 2 {

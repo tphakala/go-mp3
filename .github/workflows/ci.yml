@@ -80,9 +80,11 @@ jobs:
         # and prefix-cost kernels and the simd quantizer, filterbank, MDCT, FFT
         # stage and spreading kernels for their pure-Go references, and the
         # encoder goldens must stay bit-exact without the SIMD path just as
-        # they do with it.
-        # internal/enc is the only package the tag changes, so the suite is
-        # scoped to it.
+        # they do with it. The same build drops the decoder's SSE2/NEON
+        # synthesis and DCT-II kernels, and the decoder's frozen hashes must
+        # hold without them.
+        # internal/enc and internal/dec are the only packages the tag changes,
+        # so the suite is scoped to them.
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
@@ -93,8 +95,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
       - run: go build -tags noasm ./...
-      - run: go vet -tags noasm ./internal/enc
-      - run: go test -tags noasm ./internal/enc -timeout 20m
+      - run: go vet -tags noasm ./internal/enc ./internal/dec
+      - run: go test -tags noasm ./internal/enc ./internal/dec -timeout 20m
       - name: noasm links no simd
         run: |
           if go list -deps -tags noasm ./... | grep -q 'github.com/tphakala/simd'; then

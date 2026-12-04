@@ -4,7 +4,8 @@ package dec
 // (tools/oracle/minimp3.h:1276-1278): the DCT-II butterfly rotation
 // coefficients. Every literal is f-suffixed in the pin, so there is no
 // double promotion; the values live here (not tables.go) because they are
-// used only by mp3dDctII, exactly as the pin scopes them to that function.
+// used only by the DCT-II (mp3dDctIIGo and the kernels in dct_kernel_*),
+// exactly as the pin scopes them to that function.
 var gSec = [24]float32{
 	10.19000816, 0.50060302, 0.50241929, 3.40760851, 0.50547093, 0.52249861,
 	2.05778098, 0.51544732, 0.56694406, 1.48416460, 0.53104258, 0.64682180,
@@ -15,7 +16,7 @@ var gSec = [24]float32{
 // gWin mirrors upstream mp3d_synth's static const g_win[]
 // (tools/oracle/minimp3.h:1482-1498): the 15x16 synthesis window
 // coefficients, one 16-value row per iteration of the window loops
-// (synthLoopStereoGo, synthLoopMonoGo). The pin declares them as float via
+// (synthLoopStereo, synthLoopMono). The pin declares them as float via
 // unsuffixed integer literals; each value is a small integer exactly
 // representable in float32, so the Go untyped constants convert without loss
 // and there is no double promotion.
@@ -46,10 +47,13 @@ func mp3dScalePcm(sample float32) float32 {
 	return sample * (1.0 / 32768.0)
 }
 
-// mp3dDctII mirrors upstream mp3d_DCT_II's scalar (non-SIMD) path
+// mp3dDctIIGo mirrors upstream mp3d_DCT_II's scalar (non-SIMD) path
 // (tools/oracle/minimp3.h:1368-1425): an in-place DCT-II over n columns of
 // grbuf, each column strided 18 floats apart. The pin's flat t[4][8] scratch
-// (indexed x[0]/x[8]/x[16]/x[24] as t[0..3][i]) is a plain [4][8] here.
+// (indexed x[0]/x[8]/x[16]/x[24] as t[0..3][i]) is a plain [4][8] here. This
+// is the reference the SSE2 and NEON kernels (dct_kernel_*) are checked
+// against bit for bit, and the path the noasm build and architectures without
+// a kernel run.
 //
 // Float discipline: several products feed a later + or - (t2/t3 into
 // mat[2]/mat[3], the x6/x3 rotations into x0/xt and mat[2]/mat[6], and the
@@ -62,7 +66,7 @@ func mp3dScalePcm(sample float32) float32 {
 // (sum)*coeff product with no trailing add cannot fuse and are left bare.
 //
 //nolint:gocognit,gocyclo // faithful port of mp3d_DCT_II's three fixed loops; restructuring would break the bit-exact operation order.
-func mp3dDctII(grbuf []float32, n int) {
+func mp3dDctIIGo(grbuf []float32, n int) {
 	for k := range n {
 		var mat [4][8]float32
 		y := grbuf[k:]
@@ -242,7 +246,7 @@ const synRowLen = synthZOff + 4
 // before the loop. No iteration reads a slot another iteration stores, no
 // store overwrites a slot an earlier iteration or a pair call read, so the
 // stores all run first, then the pair calls, then the window loop
-// (synthLoopStereoGo, synthLoopMonoGo). In mono the pin aliases xr to xl and
+// (synthLoopStereo, synthLoopMono). In mono the pin aliases xr to xl and
 // dstr to dstl, so lanes 1 and 3 are computed and then overwritten by lanes
 // 0 and 2; every lane's arithmetic is independent, so the mono path drops
 // them and leaves their lins slots unwritten (mp3dSynthGranule saves only
@@ -264,7 +268,7 @@ func mp3dSynth(xl, dstl []float32, nch int, lins []float32) {
 		dst := (*[64]float32)(dstl[:64])
 		mp3dSynthPair(dst[:], 1, z[4*15:])
 		mp3dSynthPair(dst[32:], 1, z[4*15+64:])
-		synthLoopMonoGo(z, dst)
+		synthLoopMono(z, dst)
 		return
 	}
 	r := (*[560]float32)(xl[576 : 576+560])
@@ -291,16 +295,18 @@ func mp3dSynth(xl, dstl []float32, nch int, lins []float32) {
 	mp3dSynthPair(dst[1+64:], 2, z[4*15+64+1:])
 	mp3dSynthPair(dst[:], 2, z[4*15:])
 	mp3dSynthPair(dst[64:], 2, z[4*15+64:])
-	synthLoopStereoGo(z, dst)
+	synthLoopStereo(z, dst)
 }
 
-// synthLoopStereoGo is the window loop of mp3dSynth for two channels: for
-// each iteration i it runs S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7) on the
-// four lanes and stores the eight scaled sums. Step k reads
-// vz = zlin[4*i - 64*k] (z[64*(15-k)] below) and vy = zlin[4*i - 64*(15-k)]
-// (z[64*k]). The iterations are independent, so they run in ascending i; the
-// window row of iteration i is gWin[16*(14-i):], where the pin's single
-// advancing cursor stands when its loop runs i from 14 down.
+// synthLoopStereoGo is the pure-Go window loop of mp3dSynth for two channels,
+// and the reference the SSE2 and NEON kernels (synth_kernel_*) are checked
+// against bit for bit. For each iteration i it runs S0(0) S2(1) S1(2) S2(3)
+// S1(4) S2(5) S1(6) S2(7) on the four lanes and stores the eight scaled sums.
+// Step k reads vz = zlin[4*i - 64*k] (z[64*(15-k)] below) and
+// vy = zlin[4*i - 64*(15-k)] (z[64*k]). The iterations are independent, so
+// this form runs them in ascending i (the kernels run i from 14 down, as the
+// pin does); the window row of iteration i is gWin[16*(14-i):], where the
+// pin's single advancing cursor stands when its loop runs i from 14 down.
 func synthLoopStereoGo(lins *[synLinsLen]float32, dst *[128]float32) {
 	for i := range 15 {
 		z := (*[synRowLen]float32)(lins[4*i : 4*i+synRowLen])

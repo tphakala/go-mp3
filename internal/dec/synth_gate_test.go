@@ -24,7 +24,7 @@ func (r *gateRNG) next() uint64 {
 	return x * 2685821657736338717
 }
 
-// float returns a value in (-amp, amp); about 1 in 16 values is +0 or -0 so
+// float returns a value in (-amp, amp); about 1 in 8 values is +0 or -0 so
 // signed-zero handling in the window steps reaches the hash.
 func (r *gateRNG) float(amp float32) float32 {
 	v := r.next()
@@ -46,8 +46,9 @@ func hashFloats(h hash.Hash, xs []float32) {
 }
 
 // synthGolden runs mp3dSynthGranule over a deterministic sequence of
-// granules for nch channels and returns sha256 over every pcm output and the
-// even (live) qmfState entries after each granule.
+// granules for nch channels and returns sha256 over every pcm output and,
+// after each granule, the whole qmfState (stereo) or its even entries (mono,
+// the only live ones).
 func synthGolden(nch int, seed uint64) string {
 	r := gateRNG(seed)
 	var qmf [15 * 64]float32

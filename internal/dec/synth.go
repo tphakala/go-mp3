@@ -14,10 +14,11 @@ var gSec = [24]float32{
 
 // gWin mirrors upstream mp3d_synth's static const g_win[]
 // (tools/oracle/minimp3.h:1482-1498): the 15x16 synthesis window
-// coefficients, streamed once per mp3dSynth call by a single advancing
-// cursor. The pin declares them as float via unsuffixed integer literals;
-// each value is a small integer exactly representable in float32, so the Go
-// untyped constants convert without loss and there is no double promotion.
+// coefficients, one 16-value row per iteration of the window loops
+// (synthLoopStereoGo, synthLoopMonoGo). The pin declares them as float via
+// unsuffixed integer literals; each value is a small integer exactly
+// representable in float32, so the Go untyped constants convert without loss
+// and there is no double promotion.
 var gWin = [15 * 16]float32{
 	-1, 26, -31, 208, 218, 401, -519, 2063, 2000, 4788, -5517, 7134, 5959, 35640, -39336, 74992,
 	-1, 24, -35, 202, 222, 347, -581, 2080, 1952, 4425, -5879, 7640, 5288, 33791, -41176, 74856,

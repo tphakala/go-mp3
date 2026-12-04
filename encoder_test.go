@@ -80,6 +80,9 @@ func TestEncoderConfigValidation(t *testing.T) {
 		{"negative bitrate", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: -128000}, false},
 		{"bitrate not a multiple of 1000 (128500 trap)", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128500}, false},
 		{"bitrate multiple of 1000 but illegal (129000)", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 129000}, false},
+		{"valid, named coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: mp3.CoderExhaustive}, true},
+		{"unknown coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: 99}, false},
+		{"negative coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: -1}, false},
 	}
 
 	for _, c := range cases {

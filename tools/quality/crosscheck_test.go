@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
@@ -39,7 +40,7 @@ func TestCrossCheck(t *testing.T) {
 	}
 	const sr, kbps = 44100, 128
 	ref := genRef(prog, sr, 2)
-	stream, err := encodeGoMP3(ref, sr, kbps)
+	stream, err := encodeGoMP3(ref, sr, kbps, mp3.CoderExhaustive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestCrossCheckWorstChannel(t *testing.T) {
 	}
 	const sr, kbps = 44100, 128
 	ref := genRef(prog, sr, 2)
-	stream, err := encodeGoMP3(ref, sr, kbps)
+	stream, err := encodeGoMP3(ref, sr, kbps, mp3.CoderExhaustive)
 	if err != nil {
 		t.Fatal(err)
 	}

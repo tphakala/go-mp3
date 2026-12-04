@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/enc"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
@@ -61,6 +62,7 @@ func realMain() int {
 // options is the parsed command line.
 type options struct {
 	rates, bitrates          []int
+	coders                   []mp3.Coder
 	programs                 []quality.Program
 	seconds                  int
 	jobs                     int
@@ -77,6 +79,7 @@ func parseFlags(args []string) (*options, error) {
 	fs := flag.NewFlagSet("quality", flag.ContinueOnError)
 	rates := fs.String("rates", "44100", "comma-separated sample rates (32000, 44100, 48000)")
 	bitrates := fs.String("bitrates", "128,192,256,320", "comma-separated CBR bitrates in kbps")
+	coders := fs.String("coders", coderName(mp3.DefaultCoder), "comma-separated go-mp3 rate-control coders ("+legalCoders()+")")
 	programs := fs.String("programs", "", "comma-separated program names to run (default: all synthetic programs)")
 	corpus := fs.String("corpus", "", "directory of WAV files to add as programs (named by file name)")
 	fs.IntVar(&o.seconds, "seconds", 6, "program length in seconds for synthetic programs")
@@ -106,6 +109,9 @@ func parseFlags(args []string) (*options, error) {
 	if o.bitrates, err = parseInts(*bitrates); err != nil {
 		return nil, fmt.Errorf("-bitrates: %w", err)
 	}
+	if o.coders, err = parseCoders(*coders); err != nil {
+		return nil, fmt.Errorf("-coders: %w", err)
+	}
 	if o.seconds <= 0 {
 		return nil, errors.New("-seconds must be positive")
 	}
@@ -113,8 +119,9 @@ func parseFlags(args []string) (*options, error) {
 		return nil, errors.New("-jobs must be positive")
 	}
 	// Duplicates would run every case for a repeated value again and, worse,
-	// double it in the per-bitrate summary (which counts programs per row),
-	// so -bitrates 128,128 reported 22 programs where there were 11.
+	// double it in the summary (which counts programs per row), so
+	// -bitrates 128,128 reported 22 programs where there were 11. parseCoders
+	// drops repeated coders for the same reason.
 	o.rates = dedupInts(o.rates)
 	o.bitrates = dedupInts(o.bitrates)
 	// Validate at setup, not per case. An unvalidated rate reaches
@@ -233,15 +240,18 @@ type caseJob struct {
 	ref  [][]float64
 }
 
-// buildJobs expands the (rate, program, bitrate) grid into the dispatch list,
-// generating and quantizing each program's reference once per sample rate and
-// reusing it across bitrates. Rates a program cannot serve, and empty
+// buildJobs expands the (rate, program, bitrate, coder) grid into the dispatch
+// list, the coder innermost, generating and quantizing each program's
+// reference once per sample rate and reusing it across bitrates and coders. Rates a program cannot serve, and empty
 // programs, are logged and dropped here so the job list holds only real cases.
 // It checks ctx before each reference generation so a Ctrl-C during this phase
 // (which a large -seconds can make lengthy) stops promptly instead of building
 // out the whole grid first.
 func buildJobs(ctx context.Context, o *options, errw io.Writer) []caseJob {
 	var jobs []caseJob
+	if len(o.coders) == 0 {
+		return jobs // runGrid reports it as a setup error
+	}
 	for _, sr := range o.rates {
 		for i := range o.programs {
 			if ctx.Err() != nil {
@@ -253,18 +263,20 @@ func buildJobs(ctx context.Context, o *options, errw io.Writer) []caseJob {
 				continue
 			}
 			// Generate and quantize once per (rate, program) and share the
-			// result read-only across this program's bitrate cases.
+			// result read-only across this program's bitrate and coder cases.
 			ref := genRef(p, sr, o.seconds)
 			if len(ref) == 0 {
 				logf(errw, "skip: %s is empty at %d Hz\n", p.Name, sr)
 				continue
 			}
 			for _, kbps := range o.bitrates {
-				jobs = append(jobs, caseJob{
-					idx:  len(jobs) + 1,
-					spec: caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Seconds: o.seconds},
-					ref:  ref,
-				})
+				for _, coder := range o.coders {
+					jobs = append(jobs, caseJob{
+						idx:  len(jobs) + 1,
+						spec: caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Coder: coder, Seconds: o.seconds},
+						ref:  ref,
+					})
+				}
 			}
 		}
 	}
@@ -289,12 +301,15 @@ func genRef(p quality.Program, sampleRate, seconds int) [][]float64 {
 
 // runGrid runs every case concurrently (up to o.jobs at a time), appending
 // results to rep in deterministic grid order and returning how many cases
-// failed. Only setup-class errors (a work directory that cannot be created)
-// are returned; a per-case failure is counted, not fatal. A cancelled context
+// failed. Only setup-class errors (a work directory that cannot be created, an
+// empty coder list) are returned; a per-case failure is counted, not fatal. A cancelled context
 // (Ctrl-C) stops dispatch and returns what completed so far; run() then
 // discards that partial result and exits with exitInterrupted rather than
 // writing a truncated report.
 func runGrid(ctx context.Context, tl tools, o *options, workDir string, rep *report, errw io.Writer) (int, error) {
+	if len(o.coders) == 0 {
+		return 0, errors.New("no coders to run")
+	}
 	jobs := buildJobs(ctx, o, errw)
 	total := len(jobs)
 	// Every program was skipped (for instance a corpus whose files match none
@@ -346,7 +361,7 @@ dispatch:
 			j := &jobs[ji]
 			// Index-prefixed: a corpus file may share a synthetic program's
 			// name, and two cases writing one directory would collide.
-			dir := filepath.Join(workDir, fmt.Sprintf("%03d-%s-%d-%d", j.idx, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps))
+			dir := filepath.Join(workDir, fmt.Sprintf("%03d-%s-%d-%d-%s", j.idx, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, coderName(j.spec.Coder)))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				setupOnce.Do(func() { setupErr = err })
 				cancel()
@@ -356,15 +371,15 @@ dispatch:
 			res, err := runCase(ctx, tl, dir, j.spec, j.ref, o.crosscheck, logw)
 			if err != nil {
 				failedFlags[ji] = true
-				logf(logw, "[%d/%d] %s %d Hz %d kbps: FAILED: %v\n", j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, err)
+				logf(logw, "[%d/%d] %s %d Hz %d kbps %s: FAILED: %v\n", j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, coderName(j.spec.Coder), err)
 				return // leave the dir in place for inspection
 			}
 			results[ji] = &res
 			if reclaim {
 				_ = os.RemoveAll(dir) // reclaim as we go; nothing reads it now
 			}
-			logf(logw, "[%d/%d] %s %d Hz %d kbps: go-mp3 SNR %s LSD %s MOS %s | LAME SNR %s LSD %s MOS %s (%.1fs)\n",
-				j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps,
+			logf(logw, "[%d/%d] %s %d Hz %d kbps %s: go-mp3 SNR %s LSD %s MOS %s | LAME SNR %s LSD %s MOS %s (%.1fs)\n",
+				j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, coderName(j.spec.Coder),
 				fmtMetric(res.GoMP3.Metrics.SNR), fmtMetric(res.GoMP3.Metrics.LSD), fmtMetric(res.GoMP3.MOS),
 				fmtMetric(res.LAME.Metrics.SNR), fmtMetric(res.LAME.Metrics.LSD), fmtMetric(res.LAME.MOS),
 				time.Since(start).Seconds())
@@ -426,6 +441,55 @@ func writeFile(path string, fn func(*os.File) error) error {
 		return err
 	}
 	return f.Close()
+}
+
+// coderNames maps every coder the tool can select to its command-line, report
+// and baseline name. It is local to the tool, as mp3.Coder has no String
+// method or parser.
+var coderNames = []coderEntry{
+	{mp3.CoderExhaustive, "exhaustive"},
+}
+
+type coderEntry struct {
+	coder mp3.Coder
+	name  string
+}
+
+// coderName returns the name of c, or its number when the tool does not know it.
+func coderName(c mp3.Coder) string {
+	for _, cn := range coderNames {
+		if cn.coder == c {
+			return cn.name
+		}
+	}
+	return strconv.Itoa(int(c))
+}
+
+// legalCoders is the text of every coder-name error.
+func legalCoders() string {
+	names := make([]string, len(coderNames))
+	for i, cn := range coderNames {
+		names[i] = cn.name
+	}
+	return "one of " + strings.Join(names, ", ")
+}
+
+// parseCoders parses a non-empty comma-separated list of coder names.
+// Repeats are dropped, as dedupInts drops them for -rates and -bitrates, so a
+// coder is never run twice or counted twice in the summary.
+func parseCoders(s string) ([]mp3.Coder, error) {
+	var out []mp3.Coder
+	for part := range strings.SplitSeq(s, ",") {
+		name := strings.TrimSpace(part)
+		i := slices.IndexFunc(coderNames, func(cn coderEntry) bool { return cn.name == name })
+		if i < 0 {
+			return nil, fmt.Errorf("%q is not %s", name, legalCoders())
+		}
+		if c := coderNames[i].coder; !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // parseInts parses a non-empty comma-separated integer list.

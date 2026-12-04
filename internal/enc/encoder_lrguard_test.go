@@ -45,7 +45,7 @@ func TestEncodeGoldenForcedLR(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps}
+			cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps, Coder: CoderExhaustive}
 			e, err := New(cfg)
 			if err != nil {
 				t.Fatalf("New: %v", err)

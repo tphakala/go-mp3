@@ -50,11 +50,12 @@ const (
 // encoders through the same pcm decode, and never on ordinary rounding.
 const crosscheckMinSNR = 40.0
 
-// caseSpec names one (program, sample rate, bitrate) comparison.
+// caseSpec names one (program, sample rate, bitrate, coder) comparison.
 type caseSpec struct {
 	Program    quality.Program
 	SampleRate int
 	Kbps       int
+	Coder      mp3.Coder
 	Seconds    int
 }
 
@@ -75,6 +76,7 @@ type caseResult struct {
 	Channels   int
 	SampleRate int
 	Kbps       int
+	Coder      string // the name of the go-mp3 coder, as in coderNames
 	GoMP3      encoderResult
 	LAME       encoderResult
 }
@@ -82,7 +84,8 @@ type caseResult struct {
 // runCase executes one comparison inside dir, which must exist and is where
 // every intermediate file (reference WAV, both MP3 streams, aligned WAVs for
 // the external tools) is written. The reference producer is tl.ref, resolved
-// once by run().
+// once by run(); the reference stream is encoded per case, whatever the
+// case's coder.
 func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]float64, crosscheck bool, errw io.Writer) (caseResult, error) {
 	if len(ref) == 0 || len(ref[0]) == 0 {
 		return caseResult{}, errors.New("empty program at this sample rate")
@@ -94,7 +97,7 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 		return caseResult{}, err
 	}
 
-	goStream, err := encodeGoMP3(ref, spec.SampleRate, spec.Kbps)
+	goStream, err := encodeGoMP3(ref, spec.SampleRate, spec.Kbps, spec.Coder)
 	if err != nil {
 		return caseResult{}, fmt.Errorf("go-mp3 encode: %w", err)
 	}
@@ -106,7 +109,7 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 		return caseResult{}, fmt.Errorf("reference encode: %w", err)
 	}
 
-	res := caseResult{Program: spec.Program.Name, Channels: len(ref), SampleRate: spec.SampleRate, Kbps: spec.Kbps}
+	res := caseResult{Program: spec.Program.Name, Channels: len(ref), SampleRate: spec.SampleRate, Kbps: spec.Kbps, Coder: coderName(spec.Coder)}
 	res.GoMP3, err = measure(ctx, tl, dir, "go-mp3", "gomp3", ref, goStream, spec.SampleRate, crosscheck, errw)
 	if err != nil {
 		return caseResult{}, err
@@ -186,10 +189,11 @@ func writeWAVFile(path string, sampleRate int, ch [][]float64) error {
 	})
 }
 
-// encodeGoMP3 runs the public mp3.Encoder over ref (planar float64) in
-// FrameSize frames, the last one possibly short, and drains it.
-func encodeGoMP3(ref [][]float64, sampleRate, kbps int) ([]byte, error) {
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: len(ref), Bitrate: kbps * 1000})
+// encodeGoMP3 runs the public mp3.Encoder, configured with coder, over ref
+// (planar float64) in FrameSize frames, the last one possibly short, and
+// drains it.
+func encodeGoMP3(ref [][]float64, sampleRate, kbps int, coder mp3.Coder) ([]byte, error) {
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: len(ref), Bitrate: kbps * 1000, Coder: coder})
 	if err != nil {
 		return nil, err
 	}

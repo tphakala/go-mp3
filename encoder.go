@@ -16,6 +16,51 @@ const FrameSize = 1152
 // EncoderConfig leaves Bitrate zero: 128 kb/s.
 const DefaultBitrate = 128000
 
+// Coder selects the encoder's rate-control search: how it looks for each
+// granule's scalefactors and how far it goes before it settles. The coders
+// produce different streams from the same input; each one's output is
+// deterministic and identical on every architecture.
+//
+// The zero value selects DefaultCoder, the coder this package recommends as
+// the trade-off between speed and quality. Which coder that is can change in
+// a minor release as the coders are measured, so a caller that needs the
+// same bytes across releases names one. Unlike go-aac's Coder, whose zero
+// value is a named coder, the named coders here start at 1 so that the zero
+// value can move to another coder without any named constant changing
+// meaning, the way a zero Bitrate selects DefaultBitrate.
+//
+// Speed depends on the material, not only on the coder: audio the rate loop
+// settles in one or two passes (quiet or sparse recordings, tonal audio)
+// costs about the same under every coder, and the gap opens on loud and
+// dense audio, where the exhaustive search works hardest.
+type Coder int
+
+// Rate-control searches.
+const (
+	// CoderExhaustive raises one scalefactor band per outer-loop iteration,
+	// for up to 150 iterations per granule, and keeps re-offering the frame's
+	// spare bits to granules still over their masking threshold until no
+	// re-offer helps. It is the slowest coder, and its output is the one this
+	// package produced up to v0.4.0.
+	CoderExhaustive Coder = iota + 1
+)
+
+// DefaultCoder is the coder a zero EncoderConfig.Coder selects.
+const DefaultCoder = CoderExhaustive
+
+// kind maps a public Coder to the internal one, resolving the zero value to
+// DefaultCoder. The two enums stay separate so the internal ordering never
+// becomes part of the public API.
+func (c Coder) kind() (enc.CoderKind, bool) {
+	if c == 0 {
+		c = DefaultCoder
+	}
+	if c == CoderExhaustive {
+		return enc.CoderExhaustive, true
+	}
+	return 0, false
+}
+
 // standardDecoderDelay is the fixed algorithmic delay, in samples per
 // channel, a standard MPEG-1 Layer III decoder contributes to a LAME-style
 // tag's "encoder delay"/"decoder delay" split. This project's documentation
@@ -91,12 +136,18 @@ type EncoderConfig struct {
 	// 128000, 160000, 192000, 224000, 256000, or 320000. Zero selects
 	// DefaultBitrate. This encoder is CBR-only; there is no VBR setting.
 	Bitrate int
+	// Coder selects the rate-control search. The zero value selects
+	// DefaultCoder, the recommended trade-off between speed and quality,
+	// which can change between releases; name CoderExhaustive to keep a
+	// fixed one. See Coder.
+	Coder Coder
 }
 
 // toEncConfig validates cfg and maps it to the internal enc.Config, in the
-// normative order: sample rate, channel count, then the bitrate itself. The
-// bitrate check tests %1000 before dividing: dividing first would silently
-// truncate a value like 128500 to a legal 128 kbps instead of rejecting it.
+// normative order: sample rate, channel count, the bitrate itself, then the
+// coder. The bitrate check tests %1000 before dividing: dividing first would
+// silently truncate a value like 128500 to a legal 128 kbps instead of
+// rejecting it.
 func (cfg EncoderConfig) toEncConfig() (enc.Config, error) {
 	switch cfg.SampleRate {
 	case 32000, 44100, 48000:
@@ -120,7 +171,12 @@ func (cfg EncoderConfig) toEncConfig() (enc.Config, error) {
 		return enc.Config{}, fmt.Errorf("go-mp3: invalid bitrate %d, want one of the 14 MPEG-1 Layer III CBR rates", bitrate)
 	}
 
-	return enc.Config{SampleRate: cfg.SampleRate, Channels: cfg.Channels, BitrateKbps: kbps}, nil
+	kind, ok := cfg.Coder.kind()
+	if !ok {
+		return enc.Config{}, fmt.Errorf("go-mp3: unknown coder %d", cfg.Coder)
+	}
+
+	return enc.Config{SampleRate: cfg.SampleRate, Channels: cfg.Channels, BitrateKbps: kbps, Coder: kind}, nil
 }
 
 // Encoder is a stateful CBR MPEG-1 Layer III encoder: a thin validated

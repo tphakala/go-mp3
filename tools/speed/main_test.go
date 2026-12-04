@@ -15,6 +15,7 @@ import (
 // Literals the tests repeat.
 const (
 	flagBitrates = "-bitrates"
+	flagCoders   = "-coders"
 	flagCheck    = "-check"
 	flagRecord   = "-record"
 	flagCorpus   = "-corpus"
@@ -24,6 +25,10 @@ const (
 	flagRuns     = "-runs"
 	flagRef      = "-ref"
 	fileA        = "a.wav"
+	// exhaustive is the list name of mp3.CoderExhaustive. Tests that record
+	// or check hashes name their coder with it, so that moving
+	// mp3.DefaultCoder changes none of their results.
+	exhaustive = "exhaustive"
 )
 
 // wavHeaderBytes is the canonical header WriteWAV16 emits (internal/quality/wav.go:18-20).
@@ -60,7 +65,7 @@ func sineWAV(t *testing.T, dir, name string, rate, frames int, hz, amp float64) 
 // independentHash encodes the first frames sample frames of a WAV file's
 // int16 payload with the frame API, reading the samples straight from the file
 // bytes and feeding every returned chunk, drain included, to a running hash.
-func independentHash(t *testing.T, path string, rate, channels, frames, kbps int) string {
+func independentHash(t *testing.T, path string, rate, channels, frames, kbps int, coder mp3.Coder) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -76,7 +81,7 @@ func independentHash(t *testing.T, path string, rate, channels, frames, kbps int
 			pcm[c][i] = float32(v) / 32768
 		}
 	}
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: rate, Channels: channels, Bitrate: kbps * 1000})
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: rate, Channels: channels, Bitrate: kbps * 1000, Coder: coder})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +136,12 @@ func TestSpeedHashMatchesFrameEncode(t *testing.T) {
 			if len(pcm) != 2 || len(pcm[0]) != tt.wantFrames {
 				t.Fatalf("cut(%d) gave %d channels of %d frames, want 2 of %d", tt.secs, len(pcm), len(pcm[0]), tt.wantFrames)
 			}
-			stream, _, err := encodeStream(pcm, w.rate, kbps, nil)
+			stream, _, err := encodeStream(pcm, w.rate, kbps, mp3.CoderExhaustive, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := hashHex(stream)
-			want := independentHash(t, path, rate, 2, tt.wantFrames, kbps)
+			want := independentHash(t, path, rate, 2, tt.wantFrames, kbps, mp3.CoderExhaustive)
 			if got != want {
 				t.Errorf("hash %s, want %s", got, want)
 			}
@@ -170,5 +175,21 @@ func TestCutLength(t *testing.T) {
 				t.Errorf("kept %d and %d frames, want %d", len(pcm[0]), len(seg[0]), tt.want)
 			}
 		})
+	}
+}
+
+// parseCoders accepts the names of coderNames, once each, and nothing else.
+func TestParseCoders(t *testing.T) {
+	got, err := parseCoders(exhaustive)
+	if err != nil || len(got) != 1 || got[0] != mp3.CoderExhaustive {
+		t.Errorf("parseCoders(%q) = %v, %v", exhaustive, got, err)
+	}
+	for _, bad := range []string{"", "turbo", "Exhaustive", "1", "exhaustive,exhaustive", "exhaustive,"} {
+		if got, err := parseCoders(bad); err == nil {
+			t.Errorf("parseCoders(%q) = %v, want an error", bad, got)
+		}
+	}
+	if name := coderName(mp3.DefaultCoder); name == "" || name == "0" {
+		t.Errorf("mp3.DefaultCoder has no list name: %q", name)
 	}
 }

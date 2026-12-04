@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
@@ -35,7 +36,7 @@ func TestRecordCheckCutAndCache(t *testing.T) {
 		bitrates     string
 	}{{1, cutFrames, "64,128"}, {0, total, "64"}} {
 		var out, errb bytes.Buffer
-		args := []string{flagRecord, flagSecs, strconv.Itoa(rec.secs), flagBitrates, rec.bitrates, path}
+		args := []string{flagRecord, flagSecs, strconv.Itoa(rec.secs), flagBitrates, rec.bitrates, flagCoders, exhaustive, path}
 		if code := run(t.Context(), args, &out, &errb); code != exitOK {
 			t.Fatalf("record exited %d: %s", code, errb.String())
 		}
@@ -44,7 +45,10 @@ func TestRecordCheckCutAndCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			if want := independentHash(t, path, rate, 2, rec.frames, e.Kbps); e.OutSHA != want {
+			if e.Coder != mp3.CoderExhaustive {
+				t.Errorf("recorded coder %s, want exhaustive", coderName(e.Coder))
+			}
+			if want := independentHash(t, path, rate, 2, rec.frames, e.Kbps, mp3.CoderExhaustive); e.OutSHA != want {
 				t.Errorf("recorded %d kbps at secs %d: %s, want %s", e.Kbps, rec.secs, e.OutSHA, want)
 			}
 		}
@@ -93,6 +97,10 @@ func TestRunSetupErrors(t *testing.T) {
 		{"bitrate that would wrap to a legal one", []string{flagBitrates, "2305843009213694080", wav}},
 		{"bitrate outside the legal set", []string{flagBitrates, "100", wav}},
 		{"repeated bitrate", []string{flagBitrates, "64,64", wav}},
+		{"unknown coder", []string{flagCoders, "turbo", wav}},
+		{"empty coder", []string{flagCoders, "", wav}},
+		{"repeated coder", []string{flagCoders, "exhaustive,exhaustive", wav}},
+		{"check with coders", []string{flagCheck, flagCoders, exhaustive, flagCorpus, f.dir, flagList, f.list}},
 		{"unknown flag", []string{"-nope"}},
 		{"missing list", []string{flagCheck, flagCorpus, f.dir, flagList, filepath.Join(f.dir, "none.txt")}},
 		{"list without entries", []string{flagCheck, flagCorpus, f.dir, flagList, emptyList}},
@@ -116,14 +124,14 @@ func TestCheckCorruptInputFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bad.wav"), junk, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	list := "bad.wav " + hashHex(junk) + " 1 64 " + hashHex(nil) + "\n"
+	list := "bad.wav " + hashHex(junk) + " 1 64 " + exhaustive + " " + hashHex(nil) + "\n"
 	listPath := filepath.Join(dir, "list.txt")
 	if err := os.WriteFile(listPath, []byte(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
 	code := run(t.Context(), []string{flagCheck, flagCorpus, dir, flagList, listPath}, &out, &errb)
-	if code != exitFailed || !hasLine(out.String(), "error bad.wav 1 64: ") {
+	if code != exitFailed || !hasLine(out.String(), "error bad.wav 1 64 exhaustive: ") {
 		t.Errorf("corrupt input: exit %d, want 1 with an error line:\n%s", code, out.String())
 	}
 
@@ -133,7 +141,7 @@ func TestCheckCorruptInputFails(t *testing.T) {
 	hidden := sineWAV(t, dir, "#c.wav", 48000, 12000, 220, 0.5)
 	out.Reset()
 	errb.Reset()
-	code = run(t.Context(), []string{flagRecord, flagSecs, "1", flagBitrates, "64", good, dup, hidden}, &out, &errb)
+	code = run(t.Context(), []string{flagRecord, flagSecs, "1", flagBitrates, "64", flagCoders, exhaustive, good, dup, hidden}, &out, &errb)
 	if code != exitFailed {
 		t.Errorf("record with a repeated base name and a name starting with #: exit %d, want 1", code)
 	}
@@ -149,11 +157,11 @@ func TestCheckCorruptInputFails(t *testing.T) {
 func TestTimingModeOutput(t *testing.T) {
 	dir := t.TempDir()
 	path := sineWAV(t, dir, fileA, 48000, 12000, 440, 0.5)
-	want := independentHash(t, path, 48000, 1, 12000, 64)
+	want := independentHash(t, path, 48000, 1, 12000, 64, mp3.CoderExhaustive)
 	missing := filepath.Join(dir, "missing.wav")
 	jsonPath := filepath.Join(dir, "out.json")
 
-	args := []string{flagRuns, "2", flagSecs, "1", flagBitrates, "64"}
+	args := []string{flagRuns, "2", flagSecs, "1", flagBitrates, "64", flagCoders, exhaustive}
 	var out, errb bytes.Buffer
 	if code := run(t.Context(), append(args, path), &out, &errb); code != exitOK {
 		t.Fatalf("exit %d, want 0: %s", code, errb.String())
@@ -183,12 +191,12 @@ func TestTimingModeOutput(t *testing.T) {
 	var rep struct {
 		SchemaVersion int `json:"schema_version"`
 		Failed        int
-		Cases         []struct{ File string }
+		Cases         []struct{ File, Coder string }
 	}
 	if err := json.Unmarshal(b, &rep); err != nil {
 		t.Fatal(err)
 	}
-	if rep.SchemaVersion != 1 || rep.Failed != 1 || len(rep.Cases) != 1 || rep.Cases[0].File != fileA {
+	if rep.SchemaVersion != 2 || rep.Failed != 1 || len(rep.Cases) != 1 || rep.Cases[0].File != fileA || rep.Cases[0].Coder != exhaustive {
 		t.Errorf("JSON report %+v", rep)
 	}
 	if strings.Contains(string(b), dir) || strings.Contains(string(b), `"ref"`) {
@@ -206,7 +214,7 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("write faile
 func TestRecordFailsWhenListWriteFails(t *testing.T) {
 	path := sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5)
 	var errb bytes.Buffer
-	code := run(t.Context(), []string{flagRecord, flagSecs, "1", flagBitrates, "64", path}, failWriter{}, &errb)
+	code := run(t.Context(), []string{flagRecord, flagSecs, "1", flagBitrates, "64", flagCoders, exhaustive, path}, failWriter{}, &errb)
 	if code != exitFailed {
 		t.Errorf("exit %d, want %d\nstderr: %s", code, exitFailed, errb.String())
 	}

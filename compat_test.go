@@ -50,13 +50,23 @@ func compatFramesForOneSecond(sampleRate int) int {
 	return testsignal.FramesForOneSecond(sampleRate)
 }
 
+// compatCoders are the coders the grid runs, named explicitly so that moving
+// mp3.DefaultCoder changes none of its cases. The name goes into the subtest
+// name and the stream's file name.
+var compatCoders = []struct {
+	name  string
+	coder mp3.Coder
+}{
+	{"exhaustive", mp3.CoderExhaustive},
+}
+
 // compatEncodeStream encodes about one second of compatMultiTone at
-// (sampleRate, nch, kbps) through the public mp3.Encoder, drains it, and
-// returns the resulting stream plus the encoder's cumulative Stats.
-func compatEncodeStream(t *testing.T, sampleRate, nch, kbps int) ([]byte, mp3.Stats) {
+// (sampleRate, nch, kbps) with coder through the public mp3.Encoder, drains
+// it, and returns the resulting stream plus the encoder's cumulative Stats.
+func compatEncodeStream(t *testing.T, sampleRate, nch, kbps int, coder mp3.Coder) ([]byte, mp3.Stats) {
 	t.Helper()
 
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: nch, Bitrate: kbps * 1000})
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: nch, Bitrate: kbps * 1000, Coder: coder})
 	if err != nil {
 		t.Fatalf("NewEncoder(sr=%d nch=%d kbps=%d): %v", sampleRate, nch, kbps, err)
 	}
@@ -117,10 +127,10 @@ func compatDecorrelatedNoise(nSamples int) (x, y []float32) {
 // Shared by the identical-channels and decorrelated-noise M/S compat
 // programs below, which need explicit per-channel content rather than
 // compatMultiTone's phase-offset tones.
-func compatEncodeStereoStream(t *testing.T, sampleRate, kbps int, left, right []float32) ([]byte, mp3.Stats) {
+func compatEncodeStereoStream(t *testing.T, sampleRate, kbps int, coder mp3.Coder, left, right []float32) ([]byte, mp3.Stats) {
 	t.Helper()
 
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: 2, Bitrate: kbps * 1000})
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: 2, Bitrate: kbps * 1000, Coder: coder})
 	if err != nil {
 		t.Fatalf("NewEncoder(sr=%d kbps=%d): %v", sampleRate, kbps, err)
 	}
@@ -201,10 +211,10 @@ func compatToneClick(sampleRate, nSamples int) []float32 {
 // of mp3.FrameSize-sample frames) through the public mp3.Encoder at kbps,
 // drains it, and returns the resulting stream plus the encoder's cumulative
 // Stats.
-func compatEncodeMonoStream(t *testing.T, sampleRate, kbps int, program []float32) ([]byte, mp3.Stats) {
+func compatEncodeMonoStream(t *testing.T, sampleRate, kbps int, coder mp3.Coder, program []float32) ([]byte, mp3.Stats) {
 	t.Helper()
 
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: 1, Bitrate: kbps * 1000})
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: sampleRate, Channels: 1, Bitrate: kbps * 1000, Coder: coder})
 	if err != nil {
 		t.Fatalf("NewEncoder(sr=%d kbps=%d): %v", sampleRate, kbps, err)
 	}
@@ -459,20 +469,22 @@ func TestCompatFfmpegMpg123(t *testing.T) {
 	for _, sr := range sampleRates {
 		for _, nch := range channelCounts {
 			for _, kbps := range kbpsList {
-				name := "sr" + strconv.Itoa(sr) + "_nch" + strconv.Itoa(nch) + "_kbps" + strconv.Itoa(kbps)
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					stream, stats := compatEncodeStream(t, sr, nch, kbps)
+				for _, c := range compatCoders {
+					name := "sr" + strconv.Itoa(sr) + "_nch" + strconv.Itoa(nch) + "_kbps" + strconv.Itoa(kbps) + "_" + c.name
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						stream, stats := compatEncodeStream(t, sr, nch, kbps, c.coder)
 
-					path := filepath.Join(dir, name+".mp3")
-					if err := os.WriteFile(path, stream, 0o644); err != nil {
-						t.Fatalf("WriteFile: %v", err)
-					}
+						path := filepath.Join(dir, name+".mp3")
+						if err := os.WriteFile(path, stream, 0o644); err != nil {
+							t.Fatalf("WriteFile: %v", err)
+						}
 
-					compatCheckFfmpeg(t, ffmpeg, path)
-					compatCheckMpg123(t, mpg123, path)
-					compatCheckDuration(t, ffprobe, path, sr, stats)
-				})
+						compatCheckFfmpeg(t, ffmpeg, path)
+						compatCheckMpg123(t, mpg123, path)
+						compatCheckDuration(t, ffprobe, path, sr, stats)
+					})
+				}
 			}
 		}
 	}
@@ -513,35 +525,37 @@ func TestCompatFfmpegMpg123MS(t *testing.T) {
 
 		for _, kbps := range kbpsList {
 			for _, p := range programs {
-				name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					stream, stats := compatEncodeStereoStream(t, sr, kbps, p.left, p.right)
+				for _, c := range compatCoders {
+					name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name + "_" + c.name
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						stream, stats := compatEncodeStereoStream(t, sr, kbps, c.coder, p.left, p.right)
 
-					// The "identical" program is constructed so the side
-					// channel goes near-silent every frame
-					// (compatIdenticalNoise's doc comment), which forces
-					// msDecide to select M/S every frame. If msDecide
-					// regressed to always returning false, this test
-					// would otherwise stay green while exercising nothing
-					// beyond the base L/R grid. "decorrelated" gets no
-					// such requirement: it may legitimately stay mostly
-					// L/R.
-					if p.name == "identical" {
-						if n := countMSFrames(t, stream); n == 0 {
-							t.Fatalf("%s: no M/S-coded frames found, want at least one", name)
+						// The "identical" program is constructed so the side
+						// channel goes near-silent every frame
+						// (compatIdenticalNoise's doc comment), which forces
+						// msDecide to select M/S every frame. If msDecide
+						// regressed to always returning false, this test
+						// would otherwise stay green while exercising nothing
+						// beyond the base L/R grid. "decorrelated" gets no
+						// such requirement: it may legitimately stay mostly
+						// L/R.
+						if p.name == "identical" {
+							if n := countMSFrames(t, stream); n == 0 {
+								t.Fatalf("%s: no M/S-coded frames found, want at least one", name)
+							}
 						}
-					}
 
-					path := filepath.Join(dir, name+".mp3")
-					if err := os.WriteFile(path, stream, 0o644); err != nil {
-						t.Fatalf("WriteFile: %v", err)
-					}
+						path := filepath.Join(dir, name+".mp3")
+						if err := os.WriteFile(path, stream, 0o644); err != nil {
+							t.Fatalf("WriteFile: %v", err)
+						}
 
-					compatCheckFfmpeg(t, ffmpeg, path)
-					compatCheckMpg123(t, mpg123, path)
-					compatCheckDuration(t, ffprobe, path, sr, stats)
-				})
+						compatCheckFfmpeg(t, ffmpeg, path)
+						compatCheckMpg123(t, mpg123, path)
+						compatCheckDuration(t, ffprobe, path, sr, stats)
+					})
+				}
 			}
 		}
 	}
@@ -580,24 +594,26 @@ func TestCompatFfmpegMpg123ShortBlocks(t *testing.T) {
 
 		for _, kbps := range kbpsList {
 			for _, p := range programs {
-				name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					stream, stats := compatEncodeMonoStream(t, sr, kbps, p.pcm)
+				for _, c := range compatCoders {
+					name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name + "_" + c.name
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						stream, stats := compatEncodeMonoStream(t, sr, kbps, c.coder, p.pcm)
 
-					if n := countShortGranules(t, stream); n == 0 {
-						t.Fatalf("%s: no short-block-coded granules found, want at least one", name)
-					}
+						if n := countShortGranules(t, stream); n == 0 {
+							t.Fatalf("%s: no short-block-coded granules found, want at least one", name)
+						}
 
-					path := filepath.Join(dir, name+".mp3")
-					if err := os.WriteFile(path, stream, 0o644); err != nil {
-						t.Fatalf("WriteFile: %v", err)
-					}
+						path := filepath.Join(dir, name+".mp3")
+						if err := os.WriteFile(path, stream, 0o644); err != nil {
+							t.Fatalf("WriteFile: %v", err)
+						}
 
-					compatCheckFfmpeg(t, ffmpeg, path)
-					compatCheckMpg123(t, mpg123, path)
-					compatCheckDuration(t, ffprobe, path, sr, stats)
-				})
+						compatCheckFfmpeg(t, ffmpeg, path)
+						compatCheckMpg123(t, mpg123, path)
+						compatCheckDuration(t, ffprobe, path, sr, stats)
+					})
+				}
 			}
 		}
 	}

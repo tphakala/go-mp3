@@ -448,6 +448,7 @@ func writeFile(path string, fn func(*os.File) error) error {
 // method or parser.
 var coderNames = []coderEntry{
 	{mp3.CoderExhaustive, "exhaustive"},
+	{mp3.CoderFast, "fast"},
 }
 
 type coderEntry struct {

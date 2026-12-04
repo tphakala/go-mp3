@@ -82,6 +82,13 @@ The psychoacoustic model's FFT butterfly stages run through
 row-vector times matrix product, with the twiddle and spreading tables
 unchanged and the result gated bit-identical against the in-repo reference.
 
+`CoderFast`'s outer loop (internal/enc/loopfast.go) adjusts every scalefactor
+band whose quantization noise exceeds its allowed distortion and repeats the
+rate loop, the distortion control (outer) loop Brandenburg describes ("MP3 and
+AAC Explained", AES 17th International Conference, 1999). Its batch sizing, its
+futile-pass rule, its patience stop and its escalation cap are this project's
+own. No encoder source was consulted.
+
 ## Float parity fallback sites
 
 Sites where Go cannot reproduce the oracle bit-exactly are listed here with

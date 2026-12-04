@@ -111,6 +111,7 @@ const maxRefSecs = 24 * 60 * 60
 // or parser.
 var coderNames = []coderEntry{
 	{mp3.CoderExhaustive, "exhaustive"},
+	{mp3.CoderFast, "fast"},
 }
 
 type coderEntry struct {

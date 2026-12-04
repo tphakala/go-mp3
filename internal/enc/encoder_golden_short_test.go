@@ -143,68 +143,86 @@ func (s *shortPathShape) observe(e *Encoder) {
 // inside the drain call and is not observed; no shape depends on it.
 func TestEncodeGoldenShortPaths(t *testing.T) {
 	cases := []struct {
-		name    string
-		cfg     Config
-		frames  [][][]float32
-		wantHex string
-		// need holds the least count of each shape the row must reach. Every
-		// row must also code a short granule, whatever need.shortGC says.
-		need shortPathShape
+		name   string
+		cfg    Config // CoderExhaustive; the CoderFast run sets its coder
+		frames [][][]float32
+		// wantHex and need are CoderExhaustive's, fastHex and fastNeed
+		// CoderFast's. need holds the least count of each shape the row must
+		// reach. Every row must also code a short granule, whatever
+		// need.shortGC says.
+		wantHex  string
+		need     shortPathShape
+		fastHex  string
+		fastNeed shortPathShape
 	}{
 		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128, Coder: CoderExhaustive}, shortShapesProgram(),
-			"8287c510e2eab3fae2a5e83d29b6c857e0eaf4090b71d5e3f175843dd6a53d85", shortPathShape{mixed: 1, msShort: 1}},
+			"8287c510e2eab3fae2a5e83d29b6c857e0eaf4090b71d5e3f175843dd6a53d85", shortPathShape{mixed: 1, msShort: 1},
+			"63a81ad3d51d3e8460702ca6e8e5577306529562183907167517dc73c06732f6", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32, Coder: CoderExhaustive}, shortShapesProgram(),
-			"76d5d2ee88389c014db9a860d89038cf9a90edb05c2d218b5edf234db2b19db8", shortPathShape{mixed: 1, msShort: 1}},
+			"76d5d2ee88389c014db9a860d89038cf9a90edb05c2d218b5edf234db2b19db8", shortPathShape{mixed: 1, msShort: 1},
+			"4a822a1712e78e3e2817fa0943f20883b68899d5908970c9c4195ec6b9e83703", shortPathShape{mixed: 1, msShort: 1}},
 		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64, Coder: CoderExhaustive}, shortShapesProgram(),
-			"ae6c010ca7a855a8dd60a6a7880514a7e04abf77b64363de0162b491c83cf80d", shortPathShape{mixed: 1, msShort: 1}},
+			"ae6c010ca7a855a8dd60a6a7880514a7e04abf77b64363de0162b491c83cf80d", shortPathShape{mixed: 1, msShort: 1},
+			"c0c82233617250f50af1a247ba55aafaade4e8cc3146e34dfce0e94e9d890a3d", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320, Coder: CoderExhaustive}, clickTrainProgram(2, 8),
-			"95cdfdd3497fe66cb4fc3690b8929d8e17fb7fcf47827bc32f7eae9bdd770081", shortPathShape{msShort: 1, keptSsg: 1}},
+			"95cdfdd3497fe66cb4fc3690b8929d8e17fb7fcf47827bc32f7eae9bdd770081", shortPathShape{msShort: 1, keptSsg: 1},
+			"6419d07f6a6c0d48fd189be3f986545b66afc4631962af0ee15580e869ee39b3", shortPathShape{msShort: 1}},
 		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320, Coder: CoderExhaustive}, clickTrainProgram(1, 8),
-			"dffd54e89eeec1a198dfde07ed18f12d3c31e8799605c5a499f1bb043f87fe71", shortPathShape{keptSsg: 1}},
+			"dffd54e89eeec1a198dfde07ed18f12d3c31e8799605c5a499f1bb043f87fe71", shortPathShape{keptSsg: 1},
+			"033f0b7d715b2b6808b29427bf2b16436c99b7be724675da3b5f97e6c72c52d4", shortPathShape{}},
 		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32, Coder: CoderExhaustive}, transientProgram(2, 8),
-			"49f24966ba42b53875ebee4e7782c379cff0464fc173fdf10ef57b2bc8da918c", shortPathShape{msShort: 1}},
+			"49f24966ba42b53875ebee4e7782c379cff0464fc173fdf10ef57b2bc8da918c", shortPathShape{msShort: 1},
+			"a62b0353dca9643b4c18947538f5ae2c66a30d23a926a46aba24ac860f1ed86d", shortPathShape{msShort: 1}},
 		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64, Coder: CoderExhaustive}, transientProgram(1, 8),
-			"62fc7077b1812329df4b2160cd0a2e56e6ebddb43efe9ed9090c0bb6e9fa4304", shortPathShape{}},
+			"62fc7077b1812329df4b2160cd0a2e56e6ebddb43efe9ed9090c0bb6e9fa4304", shortPathShape{},
+			"74aac9db0bfa9291be3fbec520e5566023bc9a15c591823f208f2a23946ef709", shortPathShape{}},
 	}
 
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			e := mustEncoder(t, c.cfg)
-			var stream []byte
-			var shape shortPathShape
-			for f, fr := range c.frames {
-				coded := e.frames
-				var err error
-				stream, err = e.EncodeFrame(stream, fr)
+		for _, coder := range testCoders {
+			t.Run(c.name+"/"+coder.name, func(t *testing.T) {
+				cfg, wantHex, need := c.cfg, c.wantHex, c.need
+				cfg.Coder = coder.kind
+				if coder.kind == CoderFast {
+					wantHex, need = c.fastHex, c.fastNeed
+				}
+				e := mustEncoder(t, cfg)
+				var stream []byte
+				var shape shortPathShape
+				for f, fr := range c.frames {
+					coded := e.frames
+					var err error
+					stream, err = e.EncodeFrame(stream, fr)
+					if err != nil {
+						t.Fatalf("frame %d: EncodeFrame: %v", f, err)
+					}
+					if e.frames == coded+1 {
+						shape.observe(e)
+					}
+				}
+				stream, err := e.EncodeFrame(stream, nil) // drain
 				if err != nil {
-					t.Fatalf("frame %d: EncodeFrame: %v", f, err)
+					t.Fatalf("drain: EncodeFrame: %v", err)
 				}
-				if e.frames == coded+1 {
-					shape.observe(e)
-				}
-			}
-			stream, err := e.EncodeFrame(stream, nil) // drain
-			if err != nil {
-				t.Fatalf("drain: EncodeFrame: %v", err)
-			}
 
-			sum := sha256.Sum256(stream)
-			if got := hex.EncodeToString(sum[:]); got != c.wantHex {
-				t.Errorf("sha256 = %s, want %s", got, c.wantHex)
-			}
-			t.Logf("shape: %+v", shape)
-			if shape.shortGC == 0 {
-				t.Errorf("no short granule coded: the row no longer reaches the short-block path")
-			}
-			if shape.mixed < c.need.mixed {
-				t.Errorf("no granule with mismatched channel block types")
-			}
-			if shape.msShort < c.need.msShort {
-				t.Errorf("no M/S frame with a short granule")
-			}
-			if shape.keptSsg < c.need.keptSsg {
-				t.Errorf("no kept coding with a nonzero subblock_gain")
-			}
-		})
+				sum := sha256.Sum256(stream)
+				if got := hex.EncodeToString(sum[:]); got != wantHex {
+					t.Errorf("sha256 = %s, want %s", got, wantHex)
+				}
+				t.Logf("shape: %+v", shape)
+				if shape.shortGC == 0 {
+					t.Errorf("no short granule coded: the row no longer reaches the short-block path")
+				}
+				if shape.mixed < need.mixed {
+					t.Errorf("no granule with mismatched channel block types")
+				}
+				if shape.msShort < need.msShort {
+					t.Errorf("no M/S frame with a short granule")
+				}
+				if shape.keptSsg < need.keptSsg {
+					t.Errorf("no kept coding with a nonzero subblock_gain")
+				}
+			})
+		}
 	}
 }

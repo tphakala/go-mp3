@@ -18,10 +18,11 @@ const (
 // has asked for, plus the monotone bit floor (monoPairFloor summed over the
 // band's pairs) of each. The exact scan quantizes the whole spectrum at every
 // gain from minGlobalGain up to the first fit, and across the iterations of
-// one outerLoop call it revisits the same (band, q) states over and over (the
-// scalefactor state changes only a few bands per iteration, and a band's
-// quantization depends only on its lines and q), so serving them from here
-// replaces most quantizer work with copies.
+// one outer-loop call it revisits the same (band, q) states over and over (an
+// iteration's usual step amplifies one band under outerLoop, or a batch of
+// bands under outerLoopFast, and leaves the others where they were, and a
+// band's quantization depends only on its lines and q), so serving them from
+// here replaces repeated quantizer work with copies.
 //
 // It also holds each band's largest |xr|, a memo of each band's minimum gain
 // per amplification (minGain), each band's quantization noise per exponent
@@ -38,10 +39,11 @@ const (
 // quantizeBand calls has exactly the lines of the whole-granule quantizer the
 // parity tests compare against.
 //
-// Lifetime: valid for one outerLoop call. xr is read-only inside it, but the
-// Encoder reuses the same xr array with new contents every frame, which a
-// pointer comparison cannot detect, so the cache is invalidated explicitly:
-// reset runs on entry to outerLoop and at every direct codeGranule call site.
+// Lifetime: valid for one outer-loop call (outerLoop or outerLoopFast). xr is
+// read-only inside it, but the Encoder reuses the same xr array with new
+// contents every frame, which a pointer comparison cannot detect, so the cache
+// is invalidated explicitly: reset runs on entry to each outer loop and at every direct codeGranule call
+// site.
 // A cache used with a different xr or lay than the one it was reset for
 // panics.
 //
@@ -93,16 +95,16 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 }
 
 // minGain is minGlobalGain(c.xr, sf, c.lay), with each band's own minimum
-// gain remembered per amplification: across the iterations of one outerLoop
-// call the scalefactor state changes a few bands at a time, so most bands ask
-// for an amplification they have asked for before. lay must be the layout the
+// gain remembered per amplification: across the iterations of one outer-loop
+// call the scalefactor state changes in some bands at a time, so the others
+// ask for an amplification they have asked for before. lay must be the layout the
 // cache was reset for (codeGranule checks it first).
 func (c *quantCache) minGain(sf *scfState, lay *bandLayout) int {
 	gg := 0
 	for b := range lay.nBands {
 		e := sf.bandExtraQuarters(b, lay)
 		if uint(e) > maxExtraQuarters {
-			// Outside what outerLoop produces: no memo slot.
+			// Outside what the outer loops produce: no memo slot.
 			gg = max(gg, bandMinGain(c.bandMax[b], e))
 			continue
 		}

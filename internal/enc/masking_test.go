@@ -177,6 +177,9 @@ const maskingFullGridEnv = "MP3_MASKING_FULLGRID"
 //
 // The encoder under test names CoderExhaustive, and the re-coding above calls
 // outerLoop, the exhaustive coder's search: the contract is that coder's.
+// CoderFast is outside it: its escalation cap (fastEscalationMaxCalls) can stop
+// the sweep before the fixpoint the replay assumes (see escalateForMasking),
+// so the escalation-gate agreement holds for CoderExhaustive only.
 func TestEncoderMaskingContract(t *testing.T) {
 	fullGrid := os.Getenv(maskingFullGridEnv) == "1"
 	for _, c := range maskingGridCases() {

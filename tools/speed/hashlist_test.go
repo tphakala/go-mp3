@@ -68,8 +68,8 @@ func TestParseHashList(t *testing.T) {
 }
 
 // A case's identity includes its coder: one (file, secs, kbps) under two coders
-// is two cases, and under one coder a duplicate. The list knows one coder so
-// far, so the test registers a second name for its duration.
+// is two cases, and under one coder a duplicate. The test registers an extra
+// name for its duration, so it does not depend on which coders the tool has.
 func TestParseHashListKeysByCoder(t *testing.T) {
 	const other = "other"
 	saved := coderNames
@@ -90,9 +90,9 @@ func TestParseHashListKeysByCoder(t *testing.T) {
 }
 
 // -check encodes each line with the coder the line names, and -record writes
-// one line per coder it is given. The list knows one working coder so far, so
-// the test registers a second name whose number the encoder rejects: a line
-// naming it must come out as an error, whatever coder is the default or first.
+// one line per coder it is given. The test registers an extra name whose number
+// the encoder rejects: a line naming it must come out as an error, whatever
+// coder is the default or first.
 func TestCheckAndRecordUseEachCoder(t *testing.T) {
 	const other = "other"
 	saved := coderNames

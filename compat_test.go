@@ -50,16 +50,6 @@ func compatFramesForOneSecond(sampleRate int) int {
 	return testsignal.FramesForOneSecond(sampleRate)
 }
 
-// compatCoders are the coders the grid runs, named explicitly so that moving
-// mp3.DefaultCoder changes none of its cases. The name goes into the subtest
-// name and the stream's file name.
-var compatCoders = []struct {
-	name  string
-	coder mp3.Coder
-}{
-	{"exhaustive", mp3.CoderExhaustive},
-}
-
 // compatEncodeStream encodes about one second of compatMultiTone at
 // (sampleRate, nch, kbps) with coder through the public mp3.Encoder, drains
 // it, and returns the resulting stream plus the encoder's cumulative Stats.
@@ -469,7 +459,7 @@ func TestCompatFfmpegMpg123(t *testing.T) {
 	for _, sr := range sampleRates {
 		for _, nch := range channelCounts {
 			for _, kbps := range kbpsList {
-				for _, c := range compatCoders {
+				for _, c := range testCoders {
 					name := "sr" + strconv.Itoa(sr) + "_nch" + strconv.Itoa(nch) + "_kbps" + strconv.Itoa(kbps) + "_" + c.name
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
@@ -525,7 +515,7 @@ func TestCompatFfmpegMpg123MS(t *testing.T) {
 
 		for _, kbps := range kbpsList {
 			for _, p := range programs {
-				for _, c := range compatCoders {
+				for _, c := range testCoders {
 					name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name + "_" + c.name
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
@@ -594,7 +584,7 @@ func TestCompatFfmpegMpg123ShortBlocks(t *testing.T) {
 
 		for _, kbps := range kbpsList {
 			for _, p := range programs {
-				for _, c := range compatCoders {
+				for _, c := range testCoders {
 					name := "sr" + strconv.Itoa(sr) + "_kbps" + strconv.Itoa(kbps) + "_" + p.name + "_" + c.name
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()

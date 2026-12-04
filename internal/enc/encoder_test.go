@@ -62,7 +62,7 @@ func quietThenBurstProgram(t *testing.T, n int) [][][]float32 {
 // TestEncoderConfigValidate requires New/Reset to reject the illegal grid
 // points called out in the brief (sample rate 22050, channels 3, bitrate
 // 129) and accept the full legal grid (3 rates x 2 channel counts x 14
-// bitrates).
+// bitrates) under each coder.
 func TestEncoderConfigValidate(t *testing.T) {
 	t.Run("rejects", func(t *testing.T) {
 		cases := []Config{
@@ -84,13 +84,15 @@ func TestEncoderConfigValidate(t *testing.T) {
 		for _, sr := range rates {
 			for _, nch := range []int{1, 2} {
 				for _, kb := range kbps {
-					cfg := Config{SampleRate: sr, Channels: nch, BitrateKbps: kb}
-					e, err := New(cfg)
-					if err != nil {
-						t.Fatalf("New(%+v): unexpected error %v", cfg, err)
-					}
-					if err := e.Reset(cfg); err != nil {
-						t.Fatalf("Reset(%+v): unexpected error %v", cfg, err)
+					for _, coder := range testCoders {
+						cfg := Config{SampleRate: sr, Channels: nch, BitrateKbps: kb, Coder: coder.kind}
+						e, err := New(cfg)
+						if err != nil {
+							t.Fatalf("New(%+v): unexpected error %v", cfg, err)
+						}
+						if err := e.Reset(cfg); err != nil {
+							t.Fatalf("Reset(%+v): unexpected error %v", cfg, err)
+						}
 					}
 				}
 			}
@@ -697,8 +699,12 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // Confirmed stable across two consecutive amd64 runs before freezing; the
 // arm64 CI leg is the cross-arch confirmation.
 
-// transientGoldenSHA freezes sha256(full encoded stream) for a controlled
-// transient program (design decisions 9/10/11's decision-path coverage,
+// mono320GoldenSHA is the 48 kHz mono 320 kbps golden stream. Both coders and
+// TestEncodeGoldenForcedLR freeze the same hash for it.
+const mono320GoldenSHA = "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb914093728302ba712"
+
+// transientGoldenSHA freezes CoderExhaustive's sha256(full encoded stream) for
+// a controlled transient program (design decisions 9/10/11's decision-path coverage,
 // Phase 4 increment 7 Task B2): silence, one loud stored-LCG click, then
 // silence again, mono, drained. Unlike TestEncodeGolden's cases (steady
 // programs that no longer switch at all after the stream-start grammar
@@ -709,32 +715,46 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // B4) is the cross-arch confirmation.
 const transientGoldenSHA = "8bcee4c5a93d6fd30b1f8af9534135527e5cd20513fe0daf1ad6aeae19c31c60"
 
+// transientGoldenFastSHA is the same program's hash under CoderFast.
+const transientGoldenFastSHA = "3ee5fe9e472c8e25552c04643e1eb59130a39c533a352a505e0661094ee222cc"
+
 func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
 	const burstFrame = 4
 
-	e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64, Coder: CoderExhaustive})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	frames := clickTrainMono(nFrames, burstFrame, 0.8)
-	var stream []byte
-	for f := range nFrames {
-		var err error
-		stream, err = e.EncodeFrame(stream, frames[f:f+1])
-		if err != nil {
-			t.Fatalf("frame %d: EncodeFrame: %v", f, err)
-		}
-	}
-	stream, err = e.EncodeFrame(stream, nil) // drain
-	if err != nil {
-		t.Fatalf("drain: EncodeFrame: %v", err)
-	}
+	for _, c := range []struct {
+		name string
+		kind CoderKind
+		want string
+	}{
+		{nameExhaustive, CoderExhaustive, transientGoldenSHA},
+		{nameFast, CoderFast, transientGoldenFastSHA},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64, Coder: c.kind})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			frames := clickTrainMono(nFrames, burstFrame, 0.8)
+			var stream []byte
+			for f := range nFrames {
+				var err error
+				stream, err = e.EncodeFrame(stream, frames[f:f+1])
+				if err != nil {
+					t.Fatalf("frame %d: EncodeFrame: %v", f, err)
+				}
+			}
+			stream, err = e.EncodeFrame(stream, nil) // drain
+			if err != nil {
+				t.Fatalf("drain: EncodeFrame: %v", err)
+			}
 
-	sum := sha256.Sum256(stream)
-	got := hex.EncodeToString(sum[:])
-	if got != transientGoldenSHA {
-		t.Fatalf("sha256 = %s, want %s", got, transientGoldenSHA)
+			sum := sha256.Sum256(stream)
+			got := hex.EncodeToString(sum[:])
+			if got != c.want {
+				t.Fatalf("sha256 = %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -742,50 +762,57 @@ func TestEncodeGolden(t *testing.T) {
 	cases := []struct {
 		name                 string
 		sampleRate, ch, kbps int
-		frames               int  // EncodeFrame calls; the first only fills the lookahead
-		correlated           bool // identical channels (L==R): forces M/S on every frame
-		wantHex              string
+		frames               int    // EncodeFrame calls; the first only fills the lookahead
+		correlated           bool   // identical channels (L==R): forces M/S on every frame
+		wantHex              string // CoderExhaustive
+		fastHex              string // CoderFast
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "e7b868ec37d11a7b653aa15d524e5e4022c9682747168a46205e0ff7f35c43a7"},
-		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb914093728302ba712"},
-		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "3cb6ea6799f179e9437d47145d9997f61cb164e49c68179bda79f6e43035df97"},
-		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "690aef6d1d21d6a2b7065e32b16c4e41462212440f209320d01decbb894978c6"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "e7b868ec37d11a7b653aa15d524e5e4022c9682747168a46205e0ff7f35c43a7", "aaa1f570d4dde1d4dbead49e4b5d7a68652d3b3101ca1064cfd7cd8ebf15b6f7"},
+		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA, mono320GoldenSHA},
+		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "3cb6ea6799f179e9437d47145d9997f61cb164e49c68179bda79f6e43035df97", "b0a4beb476b773675a32f424fc101c53e9a17ee85c2d305011bb4ef331825a3d"},
+		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "690aef6d1d21d6a2b7065e32b16c4e41462212440f209320d01decbb894978c6", "903a369275664bcfaec55cfe6c1fb7392d456fa4f56ccecc1b2dac2f5fac6964"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "39da377fec242f206b20401c6a3d3e591dba63507bc5f5eff5970163555d4217"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "39da377fec242f206b20401c6a3d3e591dba63507bc5f5eff5970163555d4217", "5bf81914e591b09d134bf0d57eb9d0fd8e94123961884c6bd29d50eb9d588998"},
 	}
 
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps, Coder: CoderExhaustive}
-			e, err := New(cfg)
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-
-			seed := uint64(c.sampleRate)<<32 | uint64(c.kbps)<<8 | uint64(c.ch)
-			var stream []byte
-			for f := range c.frames {
-				samples := planarSamples(&seed, c.ch, 1.0)
-				if c.correlated {
-					// L == R: the S window is all zeros, so the four-way PE
-					// comparison picks M/S every frame, covering the M/S
-					// emission path across the amd64/arm64 CI matrix.
-					copy(samples[1], samples[0])
+		for _, coder := range testCoders {
+			t.Run(c.name+"/"+coder.name, func(t *testing.T) {
+				cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps, Coder: coder.kind}
+				wantHex := c.wantHex
+				if coder.kind == CoderFast {
+					wantHex = c.fastHex
 				}
-				stream, err = e.EncodeFrame(stream, samples)
+				e, err := New(cfg)
 				if err != nil {
-					t.Fatalf("frame %d: EncodeFrame: %v", f, err)
+					t.Fatalf("New: %v", err)
 				}
-			}
 
-			sum := sha256.Sum256(stream)
-			got := hex.EncodeToString(sum[:])
-			if got != c.wantHex {
-				t.Fatalf("sha256 = %s, want %s", got, c.wantHex)
-			}
-		})
+				seed := uint64(c.sampleRate)<<32 | uint64(c.kbps)<<8 | uint64(c.ch)
+				var stream []byte
+				for f := range c.frames {
+					samples := planarSamples(&seed, c.ch, 1.0)
+					if c.correlated {
+						// L == R: the S window is all zeros, so the four-way PE
+						// comparison picks M/S every frame, covering the M/S
+						// emission path across the amd64/arm64 CI matrix.
+						copy(samples[1], samples[0])
+					}
+					stream, err = e.EncodeFrame(stream, samples)
+					if err != nil {
+						t.Fatalf("frame %d: EncodeFrame: %v", f, err)
+					}
+				}
+
+				sum := sha256.Sum256(stream)
+				got := hex.EncodeToString(sum[:])
+				if got != wantHex {
+					t.Fatalf("sha256 = %s, want %s", got, wantHex)
+				}
+			})
+		}
 	}
 }
 

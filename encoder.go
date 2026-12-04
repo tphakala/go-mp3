@@ -35,6 +35,14 @@ const (
 	// re-offer helps. Its output is the one this package produced up to
 	// v0.4.0.
 	CoderExhaustive Coder = iota + 1
+	// CoderFast raises a batch of the worst bands per outer-loop iteration,
+	// sized by what the previous batch achieved, stops 16 iterations after
+	// its last improvement, and re-offers the frame's spare bits in at most
+	// two attempts per frame. Its output differs from CoderExhaustive's. How
+	// much faster it is depends on the material; the README section on
+	// encoder speed has its measured speed and quality against
+	// CoderExhaustive.
+	CoderFast
 )
 
 // DefaultCoder is the coder a zero EncoderConfig.Coder selects.
@@ -47,10 +55,14 @@ func (c Coder) kind() (enc.CoderKind, bool) {
 	if c == 0 {
 		c = DefaultCoder
 	}
-	if c == CoderExhaustive {
+	switch c {
+	case CoderExhaustive:
 		return enc.CoderExhaustive, true
+	case CoderFast:
+		return enc.CoderFast, true
+	default:
+		return 0, false
 	}
-	return 0, false
 }
 
 // standardDecoderDelay is the fixed algorithmic delay, in samples per
@@ -130,7 +142,7 @@ type EncoderConfig struct {
 	Bitrate int
 	// Coder selects the rate-control search. The zero value selects
 	// DefaultCoder, which can change between releases; name CoderExhaustive
-	// to select that search. See Coder.
+	// or CoderFast to select one. See Coder.
 	Coder Coder
 }
 

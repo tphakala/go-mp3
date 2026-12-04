@@ -14,7 +14,7 @@ import "testing"
 // count is deterministic per call (not a statistical measurement), so a
 // small run count is enough to catch a regression while keeping this test
 // affordable: each run pays the masking-driven escalation's outer-loop cost
-// at 128k stereo broadband content.
+// at 128k stereo broadband content. Each test runs under every coder.
 //
 // A nonzero result means the hot path grew a per-call allocation and must
 // be moved back into a reused Encoder field; go build -gcflags=-m
@@ -22,32 +22,36 @@ import "testing"
 // renderFrameInto/renderMainData, and by extension any local composite
 // literal passed by pointer into the pipeline).
 func TestEncodeSteadyStateAllocs(t *testing.T) {
-	cfg := Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}
-	e, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	for _, c := range testCoders {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128, Coder: c.kind}
+			e, err := New(cfg)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
 
-	seed := uint64(1)
-	samples := planarSamples(&seed, 2, 0.7)
+			seed := uint64(1)
+			samples := planarSamples(&seed, 2, 0.7)
 
-	dst := make([]byte, 0, 4096)
-	for range 2 {
-		dst, err = e.EncodeFrame(dst[:0], samples)
-		if err != nil {
-			t.Fatalf("warmup EncodeFrame: %v", err)
-		}
-	}
+			dst := make([]byte, 0, 4096)
+			for range 2 {
+				dst, err = e.EncodeFrame(dst[:0], samples)
+				if err != nil {
+					t.Fatalf("warmup EncodeFrame: %v", err)
+				}
+			}
 
-	avg := testing.AllocsPerRun(5, func() {
-		var encErr error
-		dst, encErr = e.EncodeFrame(dst[:0], samples)
-		if encErr != nil {
-			t.Fatalf("EncodeFrame: %v", encErr)
-		}
-	})
-	if avg != 0 {
-		t.Fatalf("steady-state allocs = %v, want 0", avg)
+			avg := testing.AllocsPerRun(5, func() {
+				var encErr error
+				dst, encErr = e.EncodeFrame(dst[:0], samples)
+				if encErr != nil {
+					t.Fatalf("EncodeFrame: %v", encErr)
+				}
+			})
+			if avg != 0 {
+				t.Fatalf("steady-state allocs = %v, want 0", avg)
+			}
+		})
 	}
 }
 
@@ -60,32 +64,36 @@ func TestEncodeSteadyStateAllocs(t *testing.T) {
 // frame, a per-call heap allocation the 128kbps stereo case above (area 381 <
 // huffCap 2047) never exercised.
 func TestEncodeMonoHighRateAllocs(t *testing.T) {
-	e, err := New(Config{SampleRate: 32000, Channels: 1, BitrateKbps: 320})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	// A low-amplitude fs/4 tone: low perceptual entropy, so the reservoir
-	// banks toward its cap and the anti-overflow floor drives spendMin up to
-	// the frame's main-data area.
-	samples := [][]float32{make([]float32, 1152)}
-	for i := range samples[0] {
-		samples[0][i] = []float32{0.02, 0, -0.02, 0}[i&3]
-	}
-	dst := make([]byte, 0, 4096)
-	for range 8 { // saturate reservoir occupancy so lo == area
-		if dst, err = e.EncodeFrame(dst[:0], samples); err != nil {
-			t.Fatalf("warmup EncodeFrame: %v", err)
-		}
-	}
-	avg := testing.AllocsPerRun(5, func() {
-		var encErr error
-		dst, encErr = e.EncodeFrame(dst[:0], samples)
-		if encErr != nil {
-			t.Fatalf("EncodeFrame: %v", encErr)
-		}
-	})
-	if avg != 0 {
-		t.Fatalf("steady-state allocs = %v, want 0", avg)
+	for _, c := range testCoders {
+		t.Run(c.name, func(t *testing.T) {
+			e, err := New(Config{SampleRate: 32000, Channels: 1, BitrateKbps: 320, Coder: c.kind})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			// A low-amplitude fs/4 tone: low perceptual entropy, so the reservoir
+			// banks toward its cap and the anti-overflow floor drives spendMin up to
+			// the frame's main-data area.
+			samples := [][]float32{make([]float32, 1152)}
+			for i := range samples[0] {
+				samples[0][i] = []float32{0.02, 0, -0.02, 0}[i&3]
+			}
+			dst := make([]byte, 0, 4096)
+			for range 8 { // saturate reservoir occupancy so lo == area
+				if dst, err = e.EncodeFrame(dst[:0], samples); err != nil {
+					t.Fatalf("warmup EncodeFrame: %v", err)
+				}
+			}
+			avg := testing.AllocsPerRun(5, func() {
+				var encErr error
+				dst, encErr = e.EncodeFrame(dst[:0], samples)
+				if encErr != nil {
+					t.Fatalf("EncodeFrame: %v", encErr)
+				}
+			})
+			if avg != 0 {
+				t.Fatalf("steady-state allocs = %v, want 0", avg)
+			}
+		})
 	}
 }
 
@@ -95,30 +103,34 @@ func TestEncodeMonoHighRateAllocs(t *testing.T) {
 // run, so EncodeFrame takes the short analysis, short MDCT, reorder and
 // short-layout coding paths on every measured call.
 func TestEncodeShortBlockAllocs(t *testing.T) {
-	e, err := New(Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	seed := uint64(1)
-	samples := transientSamples(&seed, 2, 0.8)
+	for _, c := range testCoders {
+		t.Run(c.name, func(t *testing.T) {
+			e, err := New(Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128, Coder: c.kind})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			seed := uint64(1)
+			samples := transientSamples(&seed, 2, 0.8)
 
-	dst := make([]byte, 0, 4096)
-	for range 4 { // the first call only fills the lookahead; the run opens two frames later
-		if dst, err = e.EncodeFrame(dst[:0], samples); err != nil {
-			t.Fatalf("warmup EncodeFrame: %v", err)
-		}
-	}
-	avg := testing.AllocsPerRun(5, func() {
-		var encErr error
-		dst, encErr = e.EncodeFrame(dst[:0], samples)
-		if encErr != nil {
-			t.Fatalf("EncodeFrame: %v", encErr)
-		}
-		if e.bt[0][0] != blockShort || e.bt[1][1] != blockShort {
-			t.Fatalf("block types %v: the measured frame is not a short-block frame", e.bt)
-		}
-	})
-	if avg != 0 {
-		t.Fatalf("steady-state allocs = %v, want 0", avg)
+			dst := make([]byte, 0, 4096)
+			for range 4 { // the first call only fills the lookahead; the run opens two frames later
+				if dst, err = e.EncodeFrame(dst[:0], samples); err != nil {
+					t.Fatalf("warmup EncodeFrame: %v", err)
+				}
+			}
+			avg := testing.AllocsPerRun(5, func() {
+				var encErr error
+				dst, encErr = e.EncodeFrame(dst[:0], samples)
+				if encErr != nil {
+					t.Fatalf("EncodeFrame: %v", encErr)
+				}
+				if e.bt[0][0] != blockShort || e.bt[1][1] != blockShort {
+					t.Fatalf("block types %v: the measured frame is not a short-block frame", e.bt)
+				}
+			})
+			if avg != 0 {
+				t.Fatalf("steady-state allocs = %v, want 0", avg)
+			}
+		})
 	}
 }

@@ -190,31 +190,35 @@ func memoCapCase(seed uint64) (c memoCase) {
 	return c
 }
 
-// memoMatchesRecompute runs outerLoop on c with memo and without one and
-// fails unless both return the same coding and iteration count. memo keeps
-// the first run's counters.
-func memoMatchesRecompute(t *testing.T, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) {
+// memoMatchesRecompute runs loop on c with memo and without one and fails
+// unless both return the same coding and iteration count. memo keeps the first
+// run's counters.
+func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) {
 	t.Helper()
 	var got, gotBest, want, wantBest granuleCoding
 	got.blockType, want.blockType = c.blockType, c.blockType
-	gotIters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &got, &gotBest, qc, memo)
-	wantIters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &want, &wantBest, qc, nil)
+	gotIters := loop(&c.xr, &c.xmin, c.budget, c.lay, &got, &gotBest, qc, memo)
+	wantIters := loop(&c.xr, &c.xmin, c.budget, c.lay, &want, &wantBest, qc, nil)
 	if got != want || gotIters != wantIters {
 		t.Fatalf("%s seed %d: with the memo iters=%d gain=%d part23=%d, without iters=%d gain=%d part23=%d (ix equal: %v, sf equal: %v)",
 			name, seed, gotIters, got.globalGain, got.part23Length, wantIters, want.globalGain, want.part23Length, got.ix == want.ix, got.sf == want.sf)
 	}
 }
 
-// TestOuterLoopMemoMatchesRecompute requires outerLoop with a coding memo to
-// return the same coding and iteration count as outerLoop without one, on
+// TestOuterLoopMemoMatchesRecompute requires each outer loop with a coding
+// memo to return the same coding and iteration count as without one, on
 // granules that revisit scalefactor states. The memo and the quantization
 // cache are shared by every case, as the Encoder shares them between
 // granule-channels and frames.
 func TestOuterLoopMemoMatchesRecompute(t *testing.T) {
-	memo, qc := new(codingMemo), new(quantCache)
-	for seed := uint64(1); seed <= 600; seed++ {
-		c := memoDenseCase(seed)
-		memoMatchesRecompute(t, "dense", seed, &c, qc, memo)
+	for _, l := range testLoops {
+		t.Run(l.name, func(t *testing.T) {
+			memo, qc := new(codingMemo), new(quantCache)
+			for seed := uint64(1); seed <= 600; seed++ {
+				c := memoDenseCase(seed)
+				memoMatchesRecompute(t, l.run, "dense", seed, &c, qc, memo)
+			}
+		})
 	}
 }
 
@@ -226,17 +230,31 @@ func TestOuterLoopMemoMatchesRecompute(t *testing.T) {
 // again the same way.
 var memoRecodeSeeds = []uint64{46920, 58386, 63553, 63824, 68783, 76137, 116283}
 
-// TestOuterLoopMemoRecodesAcceptedState requires the coding outerLoop returns
-// to be the coding of the winning scalefactor state when that state was
-// served from the memo on the iteration that accepted it.
+// TestOuterLoopMemoRecodesAcceptedState requires the coding an outer loop
+// returns to be the coding of the winning scalefactor state when that state
+// was served from the memo on the iteration that accepted it. outerLoop codes
+// a state again on every memoRecodeSeeds case; outerLoopFast takes other
+// paths through the same cases, so it must do so on at least one.
 func TestOuterLoopMemoRecodesAcceptedState(t *testing.T) {
-	memo, qc := new(codingMemo), new(quantCache)
-	for _, seed := range memoRecodeSeeds {
-		c := memoCapCase(seed)
-		memoMatchesRecompute(t, "cap", seed, &c, qc, memo)
-		if memo.codings == memo.n {
-			t.Fatalf("cap seed %d: no state was coded again; the case no longer reaches the path under test", seed)
-		}
+	for _, l := range testLoops {
+		t.Run(l.name, func(t *testing.T) {
+			memo, qc := new(codingMemo), new(quantCache)
+			need := 1 // outerLoopFast takes its own paths through these cases
+			if l.name == nameExhaustive {
+				need = len(memoRecodeSeeds)
+			}
+			recoded := 0
+			for _, seed := range memoRecodeSeeds {
+				c := memoCapCase(seed)
+				memoMatchesRecompute(t, l.run, "cap", seed, &c, qc, memo)
+				if memo.codings != memo.n {
+					recoded++
+				}
+			}
+			if recoded < need {
+				t.Fatalf("%d of %d cap seeds coded a state again, want at least %d: the cases no longer reach the path under test", recoded, len(memoRecodeSeeds), need)
+			}
+		})
 	}
 }
 

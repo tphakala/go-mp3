@@ -107,8 +107,9 @@ const (
 )
 
 // goTestValueFlags are the go test flags that take their value as the next
-// argument, so wholeSuite does not read that value as a package pattern. A
-// value flag missing here shows up as an unexpected package in its message.
+// argument, so wholeSuite and selectsTest do not read that value as a package
+// pattern. A value flag missing here shows up in wholeSuite's message as an
+// unexpected package.
 // -run and -skip are absent because wholeSuite rejects them outright.
 var goTestValueFlags = map[string]bool{
 	"bench": true, "benchtime": true, "count": true, "covermode": true,
@@ -173,12 +174,13 @@ func TestWholeSuite(t *testing.T) {
 	}
 }
 
-// selectsTest reports whether cmd is a go test command over pkg whose -run and
-// -skip patterns select the top-level test name. As go test reads them: with
-// no -run every test runs, the last -run and the last -skip win, only the
-// pattern element before the first slash applies to a top-level test, and a
-// -skip with no slash that matches removes the test (with a slash it skips
-// subtests only).
+// selectsTest reports whether cmd is a go test command over pkg that runs the
+// top-level test name. It reads the selection flags conservatively, so the
+// guard that uses it fails loudly instead of trusting a step that may not run
+// the test: no -run selects every test, the last -run wins and must match name
+// as a regexp, and a -run containing a slash or any -skip makes it report
+// false (go test splits such patterns per level and per alternative, which
+// this reader does not model).
 func selectsTest(cmd, pkg, name string) bool {
 	f := unquoted(cmd)
 	if len(f) < 2 || f[0] != "go" || f[1] != "test" {
@@ -210,17 +212,14 @@ func selectsTest(cmd, pkg, name string) bool {
 	if !slices.Contains(pkgs, pkg) {
 		return false
 	}
-	if top, _, _ := strings.Cut(run, "/"); top != "" {
-		if ok, err := regexp.MatchString(top, name); err != nil || !ok {
-			return false
-		}
+	if skip != "" || strings.Contains(run, "/") {
+		return false
 	}
-	if skip != "" && !strings.Contains(skip, "/") {
-		if ok, err := regexp.MatchString(skip, name); err != nil || ok {
-			return false
-		}
+	if run == "" {
+		return true
 	}
-	return true
+	ok, err := regexp.MatchString(run, name)
+	return err == nil && ok
 }
 
 func TestSelectsTest(t *testing.T) {
@@ -231,17 +230,20 @@ func TestSelectsTest(t *testing.T) {
 	}{
 		{"go test ./tools/quality -run 'TestHarness|TestGuard' -v -timeout 10m", true},
 		{"go test ./tools/quality -run=TestGuard", true},
+		{"go test ./tools/quality -run=TestOther", false},
 		{"go test ./tools/quality --run TestGuard", true},
+		{"go test ./tools/quality --run TestOther", false},
 		{"go test -test.run=TestGuard ./tools/quality", true},
+		{"go test -test.run=TestOther ./tools/quality", false},
 		{"go test ./tools/quality -timeout 10m", true},
-		{"go test ./tools/quality -run TestGuard/sub", true},
 		{"go test ./tools/quality -run TestOther -run TestGuard", true},
-		{"go test ./tools/quality -skip TestGuard/sub", true},
-		{"go test ./tools/quality -run TestHarness", false},
 		{"go test ./tools/quality -run TestGuard -run TestOther", false},
+		{"go test ./tools/quality -run TestHarness", false},
+		{"go test ./tools/quality -run TestGuard/sub", false},
+		{"go test ./tools/quality -run 'TestOther/x|TestGuard'", false},
 		{"go test ./tools/quality -skip TestGuard", false},
-		{"go test ./tools/quality -run TestGuard -skip=Guard", false},
-		{"go test ./tools/quality -run TestOther/TestGuard", false},
+		{"go test ./tools/quality -skip TestOther", false},
+		{"go test ./tools/quality -run TestGuard -skip 'TestGuard|TestOther/sub'", false},
 		{"go test ./pcm -run TestGuard", false},
 		{"go test -run ./tools/quality", false},
 		{"go vet ./tools/quality", false},
@@ -309,13 +311,11 @@ func TestParseSteps(t *testing.T) {
 // the gate step and drops this test from that other step at once is not caught.
 func TestQualityGateStepRunsWholeSuite(t *testing.T) {
 	const path = ".github/workflows/ci.yml"
+	steps := parseSteps(readRepoFile(t, path))
 	var gated []ciStep
-	outside := false
-	for _, s := range parseSteps(readRepoFile(t, path)) {
-		if s.env["MP3_QUALITY_BASELINE"] != "" {
+	for _, s := range steps {
+		if isGateStep(s) {
 			gated = append(gated, s)
-		} else if selectsTest(s.run, "./tools/quality", t.Name()) {
-			outside = true
 		}
 	}
 	if len(gated) == 0 {
@@ -327,10 +327,50 @@ func TestQualityGateStepRunsWholeSuite(t *testing.T) {
 			t.Errorf("%s:%d: the quality gate step %v", path, s.line, err)
 		}
 	}
-	if !outside {
+	if !runsOutsideGate(steps, "./tools/quality", t.Name()) {
 		t.Errorf("%s: no step other than the quality gate step runs %s on ./tools/quality, so an edit that "+
 			"narrows the gate step would stop this check from running anywhere; keep it in the compat step's -run filter",
 			path, t.Name())
+	}
+}
+
+// isGateStep reports whether a step turns the quality regression gate on: its
+// MP3_QUALITY_BASELINE is non-empty, the activation predicate gateEnabled uses.
+func isGateStep(s ciStep) bool { return s.env["MP3_QUALITY_BASELINE"] != "" }
+
+// runsOutsideGate reports whether a step that is not a gate step runs the test
+// name on pkg.
+func runsOutsideGate(steps []ciStep, pkg, name string) bool {
+	for _, s := range steps {
+		if !isGateStep(s) && selectsTest(s.run, pkg, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunsOutsideGate(t *testing.T) {
+	const gate = `      - run: go test ./... -timeout 20m
+        env:
+          MP3_QUALITY_BASELINE: '1'
+`
+	const compat = `      - run: go test ./tools/quality -run 'TestHarness|TestGuard' -v
+        env:
+          MP3_REQUIRE_LAME: '1'
+`
+	cases := []struct {
+		name, wf string
+		ok       bool
+	}{
+		{"gate and compat", gate + compat, true},
+		{"gate only", gate, false},
+		{"selecting step is itself a gate step", gate + strings.Replace(compat, "MP3_REQUIRE_LAME", "MP3_QUALITY_BASELINE", 1), false},
+		{"compat drops the test", gate + strings.Replace(compat, "|TestGuard", "", 1), false},
+	}
+	for _, c := range cases {
+		if got := runsOutsideGate(parseSteps([]byte(c.wf)), "./tools/quality", "TestGuard"); got != c.ok {
+			t.Errorf("%s: runsOutsideGate = %v, want %v", c.name, got, c.ok)
+		}
 	}
 }
 

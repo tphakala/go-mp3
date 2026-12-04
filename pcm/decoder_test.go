@@ -433,12 +433,8 @@ func TestDecoderXingDurationAndFirstFrame(t *testing.T) {
 	if head >= n1 {
 		t.Fatalf("test assumes the head-trim (%d) lands within the first frame (%d samples/ch)", head, n1)
 	}
-	wantS16 := make([]int16, (n1-head)*fi1.Channels)
-	convertF32toS16(wantS16, scratch[head*fi1.Channels:n1*fi1.Channels])
-	wantBytes := make([]byte, len(wantS16)*bytesPerS16Sample)
-	for i, v := range wantS16 {
-		binary.LittleEndian.PutUint16(wantBytes[i*bytesPerS16Sample:], uint16(v))
-	}
+	wantBytes := make([]byte, (n1-head)*fi1.Channels*bytesPerS16Sample)
+	packS16LE(wantBytes, scratch[head*fi1.Channels:n1*fi1.Channels])
 
 	got := make([]byte, len(wantBytes))
 	if _, err := io.ReadFull(d, got); err != nil {

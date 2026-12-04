@@ -1138,7 +1138,7 @@ func (d *Decoder) probeEnd() {
 	}
 	d.probe = seekReaderAt{rs}
 	audioEnd := tag.TrailerStart(&d.probe, d.audioStart, end, d.trailerBuf)
-	d.probe = seekReaderAt{} // do not keep the source alive past the probe
+	d.probe = seekReaderAt{} // a later Reset binds another source; do not keep this one reachable through d.probe
 	if _, err := rs.Seek(cur, io.SeekStart); err != nil {
 		// The trailer probe moved the source and it could not be put back.
 		// Continuing would decode from the wrong offset, so fail rather than

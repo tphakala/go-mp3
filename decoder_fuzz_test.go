@@ -2,6 +2,7 @@ package mp3_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"hash/fnv"
 	"math"
@@ -63,8 +64,7 @@ func fuzzWalk(t *testing.T, d *mp3.Decoder, data []byte, step int) []fuzzCall {
 		h := fnv.New64a()
 		var b [4]byte
 		for _, v := range pcm[:n*fi.Channels] {
-			u := math.Float32bits(v)
-			b[0], b[1], b[2], b[3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+			binary.LittleEndian.PutUint32(b[:], math.Float32bits(v))
 			_, _ = h.Write(b[:])
 		}
 		calls = append(calls, fuzzCall{pos, w, n, fi, err != nil, h.Sum64()})

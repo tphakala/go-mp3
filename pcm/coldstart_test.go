@@ -3,6 +3,7 @@ package pcm
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -197,14 +198,28 @@ func TestColdStartConcatenated(t *testing.T) {
 			t.Fatalf("decoded %d bytes, want 80 copies of the %d bytes one stream decodes to", len(got), len(alone))
 		}
 	})
-	t.Run("short stream after a tag larger than the steady window", func(t *testing.T) {
-		// After the long stream pcm reads in windows narrower than the tag, so
-		// the call at the tag misses and is retried with a wider window that
-		// starts at the tag.
-		tagged := slices.Concat(tagtest.ID3v2(5000, false), clip)
-		want := slices.Concat(decodeBytes(t, sine), decodeBytes(t, tagged), decodeBytes(t, chirp))
-		if got := decodeBytes(t, slices.Concat(sine, tagged, chirp)); !bytes.Equal(got, want) {
-			t.Fatalf("decoded %d bytes, want the %d bytes of the parts decoded alone", len(got), len(want))
+	// After the long stream pcm reads in windows narrower than the tag, so the
+	// call at the tag misses and is retried with a wider window that starts at
+	// the tag (5000), or, past the 16 KiB window, with windows that begin inside
+	// the tag body and reach its declared end (30000).
+	for _, size := range []int{5000, 30000} {
+		t.Run(fmt.Sprintf("short stream after a tag of %d bytes", size), func(t *testing.T) {
+			tagged := slices.Concat(tagtest.ID3v2(size, false), clip)
+			want := slices.Concat(decodeBytes(t, sine), decodeBytes(t, tagged), decodeBytes(t, chirp))
+			if got := decodeBytes(t, slices.Concat(sine, tagged, chirp)); !bytes.Equal(got, want) {
+				t.Fatalf("decoded %d bytes, want the %d bytes of the parts decoded alone", len(got), len(want))
+			}
+		})
+	}
+	t.Run("tag that overstates its size keeps the audio inside it", func(t *testing.T) {
+		// The tag declares 30000 bytes but only 10+29500 are there, and the
+		// chirp starts where the tag ends. The search finds the chirp before the
+		// declared end, so the decode must not restart at that end and drop the
+		// audio inside the tag's declared span.
+		want := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(29500, false), chirp))
+		got := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(30000, false)[:10], tagtest.Filler(29500), chirp))
+		if !bytes.Equal(got, want) {
+			t.Fatalf("decoded %d bytes, want %d: the audio inside the overstated tag was dropped", len(got), len(want))
 		}
 	})
 	t.Run("single frame at a discard boundary in junk", func(t *testing.T) {

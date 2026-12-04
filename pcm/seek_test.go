@@ -757,10 +757,10 @@ func TestSeekMidFailureLatchesAndClears(t *testing.T) {
 
 // maxWarmSeeks bounds the source Seek calls a warm (cache-resumed)
 // SeekToSample may make: one to capture the source position, one header probe
-// at the landing frame, and one inside reseek to rebind the decode path there.
-// The extra slack keeps the assertion from being brittle about an added probe
-// while still being far below a re-walk from audioStart, which costs one Seek
-// per frame (dozens for these fixtures).
+// at the landing frame, one probe of that frame's last byte, and one inside
+// reseek to rebind the decode path there. That leaves no slack, while a
+// re-walk from audioStart costs one Seek per frame (dozens for these
+// fixtures).
 const maxWarmSeeks = 4
 
 // minColdSeeks is the sanity floor for a cold walk's Seek count in the cache
@@ -789,7 +789,7 @@ func assertF32Equal(t *testing.T, got, want []float32, ctx string) {
 // than re-walking from audioStart. A cold seek pays one source Seek per frame;
 // a repeat, a backward, or a forward seek into already-walked ground must then
 // cost only the constant handful (position capture, one header probe at the
-// landing frame, one reseek). The fresh-decoder case at the end covers the
+// landing frame, one probe of its last byte, one reseek). The fresh-decoder case at the end covers the
 // partial resume: a forward seek past the cached range pays only the delta.
 func TestSeekWarmWalkSkipsReWalk(t *testing.T) {
 	raw := readFixture(t, sine44s128)
@@ -987,6 +987,25 @@ func TestSeekWarmCacheMidFrameEOF(t *testing.T) {
 	if coldEnd <= 0 {
 		t.Fatalf("cold seek past the end landed on %d, want the stream end", coldEnd)
 	}
+	// The stream end is where Read stops: the truncated final frame is not a
+	// sample the stream has, so a seek past the end must not count it.
+	readDec := newDec()
+	readOut, readErr := readAllFromDecoder(readDec)
+	if !errors.Is(readErr, mp3.ErrCorruptStream) {
+		t.Fatalf("precondition: a full Read ends with %v, want mp3.ErrCorruptStream (the cut frame)", readErr)
+	}
+	if readEnd := int64(len(readOut) / readDec.Info().Channels / bytesPerF32Sample); coldEnd != readEnd {
+		t.Fatalf("cold seek past the end landed on %d, want %d, the samples Read emits", coldEnd, readEnd)
+	}
+	// A seek into the cut frame lands at the same end and leaves the decoder at
+	// a clean end, rather than decoding the cut frame and latching its error.
+	endDec := newDec()
+	if got, err := endDec.SeekToSample(coldEnd + 100); err != nil || got != coldEnd {
+		t.Fatalf("SeekToSample(%d) into the cut frame = (%d, %v), want (%d, nil)", coldEnd+100, got, err, coldEnd)
+	}
+	if n, err := endDec.Read(make([]byte, 64)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Read after a seek into the cut frame = (%d, %v), want (0, io.EOF)", n, err)
+	}
 	mid := coldEnd / 4
 	coldDec := newDec()
 	coldMid, err := coldDec.SeekToSample(mid)
@@ -1057,9 +1076,14 @@ func TestDecoderExcludesVBRITagFrame(t *testing.T) {
 		t.Errorf("Info().TotalSamples = %d, want %d (from the VBRI frame count)",
 			d.Info().TotalSamples, wantTotal)
 	}
-	// An exact total is the stream end for SeekToSample.
-	if landed, err := d.SeekToSample(math.MaxInt64); err != nil || landed != vbriFrames*576 {
-		t.Errorf("SeekToSample(MaxInt64) = (%d, %v), want (%d, nil): the VBRI total clamps", landed, err, vbriFrames*576)
+	// Read plays the frames on disk past the 40 the tag counts, so those frames
+	// are not the stream end for SeekToSample: it lands where Read ends.
+	wantEnd := int64(len(want) / bytesPerS16Sample / d.Info().Channels)
+	if wantEnd <= vbriFrames*576 {
+		t.Fatalf("precondition: Read emits %d samples, want more than the %d counted", wantEnd, vbriFrames*576)
+	}
+	if landed, err := d.SeekToSample(math.MaxInt64); err != nil || landed != wantEnd {
+		t.Errorf("SeekToSample(MaxInt64) = (%d, %v), want (%d, nil): frames follow the count, so the seek lands where Read ends", landed, err, wantEnd)
 	}
 }
 

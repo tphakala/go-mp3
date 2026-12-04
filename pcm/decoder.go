@@ -94,8 +94,12 @@ type Info struct {
 	// when the stream carries a Xing or VBRI frame count, otherwise estimated
 	// from the byte length on a seekable source (the package documentation
 	// says what the estimate counts), and 0 when unknown. Only an exact total
-	// is the stream end for SeekToSample; an estimate serves Duration and
-	// never stops decoding or seeking.
+	// is the stream end for SeekToSample, and only when no frame of the stream
+	// follows the counted frames; an estimate serves Duration and never stops
+	// decoding or seeking. A stream whose counted frames are followed by a
+	// frame of the same format (clips joined back to back) plays those frames
+	// too, so Read emits more than the count: TotalSamples stays the count
+	// taken at construction, and SeekToSample walks past it.
 	TotalSamples uint64
 	// EncoderDelay and EncoderPadding are the RAW LAME tag fields, 0 when
 	// absent. They are not the window the decoder applies: the tag's delay
@@ -177,6 +181,14 @@ type Decoder struct {
 	vbri        *vbriHeader
 	xingChecked bool
 
+	// countEnd is the raw sample position where the frames a Xing or VBRI
+	// frame count counts end, math.MaxUint64 without one. countSettled marks
+	// that whether a frame of the stream follows them has been decided, and
+	// runsOn is the answer (see settleCount).
+	countEnd     uint64
+	countSettled bool
+	runsOn       bool
+
 	// Gapless-trim window, in per-channel sample positions of the raw decoded
 	// stream (before any trim). gaplessStart is the LAME encoder delay plus the
 	// standard lameDecoderDelay (the tag's delay field covers the encoder side
@@ -188,7 +200,8 @@ type Decoder struct {
 	// unknown, meaning no tail trim. producedSamples counts the
 	// per-channel samples produced by real audio frames so far, giving each new
 	// frame its position in that raw timeline. All three are set by applyLAME
-	// and reset per Reset.
+	// and reset per Reset. settleCount reopens gaplessEnd to math.MaxUint64
+	// when a frame of the stream follows the counted frames.
 	gaplessStart    uint64
 	gaplessEnd      uint64
 	producedSamples uint64
@@ -273,7 +286,9 @@ func NewDecoder(r io.Reader, opts ...Option) (*Decoder, error) {
 // Reset rebinds the Decoder to a new source, reusing the internal buffers and
 // the wrapped mp3.Decoder so a caller decoding many streams pays no per-stream
 // allocation after warm-up. It clears any latched error and re-establishes
-// Info from the new stream's first audio frame.
+// Info from the new stream's first audio frame. A stream with no such frame
+// fails with mp3.ErrCorruptStream, as does one whose LAME gapless window
+// leaves no samples to play.
 func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 	if r == nil {
 		return fmt.Errorf("go-mp3/pcm: nil reader")
@@ -310,6 +325,9 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 	d.xing = nil
 	d.vbri = nil
 	d.xingChecked = false
+	d.countEnd = math.MaxUint64
+	d.countSettled = false
+	d.runsOn = false
 	d.gaplessStart = 0
 	d.gaplessEnd = math.MaxUint64 // no tail trim until a LAME tag with a known total arms one
 	d.producedSamples = 0
@@ -349,7 +367,11 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 	// (never emitting its samples) and continues to the first real frame.
 	if err := d.decodeNextFrame(); err != nil {
 		if errors.Is(err, io.EOF) {
-			d.err = fmt.Errorf("%w: no MP3 frame found", mp3.ErrCorruptStream)
+			if d.gaplessEnd != math.MaxUint64 && d.gaplessEnd <= max(d.gaplessStart, d.producedSamples) {
+				d.err = fmt.Errorf("%w: the LAME gapless window leaves no samples to play", mp3.ErrCorruptStream)
+			} else {
+				d.err = fmt.Errorf("%w: no MP3 frame found", mp3.ErrCorruptStream)
+			}
 			return d.err
 		}
 		return d.err // decodeNextFrame already latched d.err
@@ -479,9 +501,10 @@ func (d *Decoder) finish() error {
 // packs its samples into the output buffer, and points pending at them.
 // Valid-but-skippable frames (resync, non-audio, trailing junk) are consumed
 // and skipped. It returns io.EOF at a clean end, including once the gapless
-// tail trim has passed its last playable sample (nothing after it is decoded
-// and no further bytes are read), and latches d.err on a decode error (e.g. an
-// unsupported layer).
+// tail trim has passed its last playable sample and no frame of the stream
+// follows the counted frames (nothing after it is decoded and no further bytes
+// are read beyond the check for such a frame), and latches d.err on a decode
+// error (e.g. an unsupported layer).
 //
 // The very first Layer III frame it sees (per Reset call) is checked for a
 // Xing/Info or VBRI tag before being consumed. A tag frame is metadata, not
@@ -505,14 +528,16 @@ func (d *Decoder) decodeNextFrame() error {
 	var anchorRate int
 	afterTag := false
 	for {
-		if d.producedSamples >= d.gaplessEnd {
+		if d.producedSamples >= d.gaplessEnd && !d.settleCount() {
 			// A LAME tag and a frame count armed the tail trim and the last
 			// playable sample is out (checked before every frame, so leading or
-			// head-trimmed frames that reach it stop here too): every later
-			// sample would be dropped by the tail trim anyway, so the trailer is
-			// neither searched nor read any further. finish still reports a
-			// source failure the read-ahead has already met: the early end does
-			// not hide an error the source returned.
+			// head-trimmed frames that reach it stop here too), and no frame of
+			// the stream follows the counted frames: every later sample would be
+			// dropped by the tail trim anyway, so the trailer is neither searched
+			// nor read any further (settleCount looks at most 16 KiB ahead, by
+			// headers only). finish still reports a source failure the read-ahead
+			// has already met: the early end does not hide an error the source
+			// returned.
 			return d.finish()
 		}
 		d.fillTo(run.window)
@@ -526,6 +551,21 @@ func (d *Decoder) decodeNextFrame() error {
 			in = soleFrame(in)
 		}
 		n, fi, err := d.dec.DecodeFrame(in, d.sampleBuf)
+		// Inside a tag the search followed (see handleMiss), the window that
+		// reaches the end the tag declares restarts the decode there, as at the
+		// start of a stream, unless the search found a frame before that end (a
+		// tag that overstates its size keeps its audio). The miss before made the
+		// frame decoder skip its lead step for input that does not start with a
+		// tag, so a short stream right after the tag would otherwise be skipped
+		// for a longer one behind it.
+		if err == nil && run.skipped > 0 && run.nextTag >= d.bufPos && run.nextTag < d.bufPos+int64(len(in)) {
+			if cut := int(run.nextTag - d.bufPos); fi.FrameBytes == 0 || fi.Layer == 0 || fi.FrameOffset >= cut {
+				d.dec.Reset()
+				n, fi, err = d.dec.DecodeFrame(in[cut:], d.sampleBuf)
+				fi.FrameOffset += cut
+				fi.FrameBytes += cut
+			}
+		}
 		if err != nil {
 			// A Layer I/II frame yields mp3.ErrUnsupported. This is terminal by
 			// choice: skipping and continuing would mask a malformed or mixed
@@ -597,6 +637,9 @@ func (d *Decoder) decodeNextFrame() error {
 		frameStart := d.producedSamples
 		frameEnd := frameStart + uint64(n)
 		d.producedSamples = frameEnd
+		if frameEnd > d.gaplessEnd {
+			d.settleCount() // decide before the tail trim clips this frame
+		}
 
 		if frameEnd <= d.gaplessStart {
 			continue // entirely within the head trim: emit nothing, keep decoding
@@ -620,8 +663,10 @@ func (d *Decoder) decodeNextFrame() error {
 // window and an exact total, which a frame count and the LAME fields gave in
 // the old timeline, move with it: both window edges come down by the samples
 // left behind, and the total loses the part of them that lay inside the
-// window. A frame count also counts frames the bytes skipped before the new
-// anchor may have held; those cannot be known, as with junk later in a stream.
+// window, and the end of the counted frames (countEnd) comes down with the
+// window edges. A frame count also counts frames the bytes skipped before the
+// new anchor may have held; those cannot be known, as with junk later in a
+// stream.
 func (d *Decoder) restartTimeline() {
 	left := d.producedSamples
 	d.producedSamples = 0
@@ -635,6 +680,55 @@ func (d *Decoder) restartTimeline() {
 	if d.gaplessEnd != math.MaxUint64 {
 		d.gaplessEnd -= min(d.gaplessEnd, left)
 	}
+	if d.countEnd != math.MaxUint64 {
+		d.countEnd -= min(d.countEnd, left)
+	}
+}
+
+// settleCount decides, once per Reset, whether a frame of the stream follows
+// the frames its frame count counts, and when one does opens the tail trim so
+// decoding runs on: clips joined back to back play through, with the first
+// clip's head trim and no per-clip window, as ffmpeg and mpg123 play them.
+// It reports the answer.
+func (d *Decoder) settleCount() bool {
+	if d.countSettled {
+		return d.runsOn
+	}
+	runsOn, decided := d.framesAfterCount()
+	if decided {
+		d.countSettled, d.runsOn = true, runsOn
+		if runsOn {
+			d.gaplessEnd = math.MaxUint64
+		}
+	}
+	return runsOn
+}
+
+// framesAfterCount reports whether a frame of the stream's sample rate and
+// channel count, sized by its header and complete, begins where the counted
+// frames end. frameBuf[0] is where the frame after producedSamples begins; the
+// counted frames still ahead are stepped over by their headers, which 16 KiB
+// always covers (the tail trim spans at most 3566 samples). decided is false
+// when a source failure cut the read-ahead short: finish reports it.
+func (d *Decoder) framesAfterCount() (runsOn, decided bool) {
+	if d.info.SampleRate == 0 || d.countEnd == math.MaxUint64 || d.firstBitrate == 0 {
+		return false, true
+	}
+	d.fillTo(resyncWindowBytes)
+	if d.readErr != nil && !errors.Is(d.readErr, io.EOF) {
+		return false, false
+	}
+	spf := uint64(samplesPerFrame(d.info.SampleRate))
+	b := d.frameBuf
+	for range (d.countEnd - min(d.countEnd, d.producedSamples)) / spf {
+		l, ok := frameLength(b)
+		if !ok || l > len(b) {
+			return false, true
+		}
+		b = b[l:]
+	}
+	l, ok := streamFrame(b, d.info.SampleRate, d.info.Channels)
+	return ok && l <= len(b), true
 }
 
 // startsRun reports whether the confirmed non-tag frame fi, starting at source
@@ -691,8 +785,10 @@ func (d *Decoder) applyTagFrame(fi mp3.FrameInfo) bool {
 // discarded during the search, bounded by resyncBudgetBytes plus allowance,
 // the sizes of the tag that begins where the next frame was expected (or right
 // after one unaccepted frame there) and of each further tag that begins where
-// the previous one ends. nextTag is the
-// source offset where such a further tag may begin, -1 when none is followed.
+// the previous one ends. nextTag is the source offset where such a further tag
+// may begin, -1 when none is followed; it is the end of the tags followed so
+// far, where decodeNextFrame restarts the decode when the search found no
+// frame before it.
 type resyncRun struct {
 	window, skipped, allowance int
 	nextTag                    int64
@@ -713,7 +809,9 @@ type resyncRun struct {
 // before the first discard, so a Lyrics3 end marker that arrives with the wider
 // window is picked up.
 // Before each discard, each further tag that begins where the previous one
-// ends, within the bytes about to be discarded, raises it too.
+// ends, within the bytes about to be discarded, raises it too. The search
+// still goes through the tag's bytes, and decodeNextFrame restarts the decode
+// at the end the followed tags declare when no frame was found before it.
 func (d *Decoder) handleMiss(run *resyncRun) (proceed bool, err error) {
 	if run.skipped == 0 && d.firstFrameSeen {
 		if d.bufPos == d.trailerStart {
@@ -815,7 +913,8 @@ func (d *Decoder) handleNoFrame(run *resyncRun) (proceed bool, err error) {
 // a further tag may begin, or 0 when there is no tag or its end is not in view.
 // Nothing is skipped: the tag's bytes are still searched, so frames after the
 // tag are found as before and a trailer made of the tag ends the stream cleanly
-// instead of overrunning the budget.
+// instead of overrunning the budget, and the decode restarts exactly at the
+// declared end when the search finds no frame before it.
 func trailerAllowance(b []byte) (allowance int, size int64) {
 	k, size := tag.At(b)
 	switch {
@@ -891,14 +990,17 @@ func wrapTruncation() error {
 // (verified against several fixtures' raw header bytes: the field exactly
 // equals the on-disk frame count minus the tag frame, with no further
 // adjustment needed), so no further arithmetic is needed here beyond the
-// samples-per-frame multiply, and the total is marked exact. When the flag is
-// absent (or present but zero), TotalSamples is left for the length estimate.
+// samples-per-frame multiply, and the total is marked exact. The raw position
+// where the counted frames end is kept in countEnd, for the check whether more
+// frames follow them. When the flag is absent (or present but zero),
+// TotalSamples is left for the length estimate.
 func (d *Decoder) applyXing(xh *xingHeader, sampleRate int) {
 	d.xing = xh
 	if xh.frames == 0 {
 		return
 	}
 	d.info.TotalSamples = uint64(xh.frames) * uint64(samplesPerFrame(sampleRate))
+	d.countEnd = d.info.TotalSamples
 	d.totalExact = true
 }
 
@@ -906,12 +1008,14 @@ func (d *Decoder) applyXing(xh *xingHeader, sampleRate int) {
 // present and no length was established yet, derives TotalSamples from it (audio
 // frames times samples-per-frame, the tag frame already excluded). Only the
 // frame count is used; SeekToSample lands via the frameOffsets header walk and
-// never consults the VBRI TOC. A VBRI stream carries no LAME gapless extension,
-// so no head/tail trim is armed here.
+// never consults the VBRI TOC. The raw position where the counted frames end
+// is kept in countEnd, as for a Xing tag. A VBRI stream carries no LAME
+// gapless extension, so no head/tail trim is armed here.
 func (d *Decoder) applyVBRI(vh *vbriHeader, sampleRate int) {
 	d.vbri = vh
 	if d.info.TotalSamples == 0 && vh.frames > 0 {
 		d.info.TotalSamples = uint64(vh.frames) * uint64(samplesPerFrame(sampleRate))
+		d.countEnd = d.info.TotalSamples
 		d.totalExact = true
 	}
 }

@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"slices"
 	"testing"
+
+	mp3 "github.com/tphakala/go-mp3"
 )
 
 // TestGaplessTrim is the Task 3 conformance gate. It decodes a real
@@ -312,5 +315,113 @@ func TestGaplessHeadOnlyTrimSeekable(t *testing.T) {
 	if got := d.Info().TotalSamples; got != gotSamples {
 		t.Errorf("Info().TotalSamples = %d, want %d (== emitted); the CBR byte-length "+
 			"fallback must also lose the head trim", got, gotSamples)
+	}
+}
+
+// encodeClip encodes a mono sine as a 128 kbps stream with an Info/LAME tag.
+func encodeClip(t *testing.T, samples, freq, rate int) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	cfg := Config{SampleRate: rate, Channels: 1, Bitrate: 128000}
+	if err := EncodeInterleaved(&b, cfg, genSineS16(samples, 1, freq, rate)); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// assertSeekMatchesRead seeks d to target and requires it to land at
+// min(target, the stream length) and to read exactly what a Read of the whole
+// stream (want, mono S16) emits from there.
+func assertSeekMatchesRead(t *testing.T, d *Decoder, target int64, want []byte) {
+	t.Helper()
+	length := int64(len(want) / bytesPerS16Sample)
+	wantAt := min(target, length)
+	landed, err := d.SeekToSample(target)
+	if err != nil || landed != wantAt {
+		t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, wantAt)
+	}
+	rest, err := readAllFromDecoder(d)
+	if err != nil {
+		t.Fatalf("Read after SeekToSample(%d): %v", target, err)
+	}
+	if !bytes.Equal(rest, want[wantAt*bytesPerS16Sample:]) {
+		t.Fatalf("Read after SeekToSample(%d) emitted %d bytes, want the %d bytes Read emits from there",
+			target, len(rest), len(want)-int(wantAt)*bytesPerS16Sample)
+	}
+}
+
+// TestConcatenatedTaggedClips joins clips that each carry an Info/LAME tag. The
+// first clip's frame count and gapless window describe the first clip only, so
+// when a frame of the same format begins right where its counted frames end
+// the later clips play too, with the first clip's head trim and no tail trim:
+// the count 0 decode of the same bytes, which has the head trim and no stop.
+// A clip of another sample rate there leaves the stream ending at the first
+// clip's gapless end. Read and SeekToSample must agree on every source.
+func TestConcatenatedTaggedClips(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	b := encodeClip(t, 30870, 880, 44100)
+	c := encodeClip(t, 24000, 660, 48000)
+	bAudio := b[frameOffsets(t, b)[1]:] // B without its Info frame
+	// A padding under the 529-sample decoder delay leaves no tail trim, so
+	// the first clip's window ends exactly where its counted frames do.
+	aNoTail := setLAMEWindow(t, a, mp3.EncoderDelay, 0)
+
+	tests := []struct {
+		name        string
+		first, rest []byte
+		// runsOn marks the rows where the later clip plays after the first
+		// clip's gapless end.
+		runsOn bool
+	}{
+		{"tagged clip follows", a, b, true},
+		{"tagless clip follows", a, bAudio, true},
+		{"tagged clip follows a window without a tail trim", aNoTail, b, true},
+		{"clip at another sample rate follows", a, c, false},
+	}
+	for _, tc := range tests {
+		stream := slices.Concat(tc.first, tc.rest)
+		want := decodeBytes(t, tc.first)
+		total := int64(len(want) / bytesPerS16Sample)
+		if tc.runsOn {
+			want = decodeBytes(t, slices.Concat(setInfoFrameCount(t, tc.first, 0), tc.rest))
+		}
+		length := int64(len(want) / bytesPerS16Sample)
+		targets := []int64{total - 10, total, total + 500, length - 5, length, length + 1000}
+		for _, kind := range readerKinds {
+			t.Run(tc.name+"/"+kind.name, func(t *testing.T) {
+				d, err := NewDecoder(kind.wrap(stream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// TotalSamples is the first clip's playable count taken at
+				// construction, also when Read plays on past it.
+				if got := int64(d.Info().TotalSamples); got != total {
+					t.Errorf("Info().TotalSamples = %d, want %d (the first clip's count)", got, total)
+				}
+				got, err := readAllFromDecoder(d)
+				if err != nil {
+					t.Fatalf("Read: %v", err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("Read emitted %d bytes, want the %d bytes of the same stream without a frame count", len(got), len(want))
+				}
+				if !kind.seekable {
+					return
+				}
+				// A fresh decoder settles whether the stream runs on by walking
+				// the frame headers; the decoder that has read to the end settled
+				// it while reading.
+				for _, target := range targets {
+					fresh, err := NewDecoder(kind.wrap(stream))
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertSeekMatchesRead(t, fresh, target, want)
+				}
+				for _, target := range targets {
+					assertSeekMatchesRead(t, d, target, want)
+				}
+			})
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
@@ -487,10 +488,11 @@ func TestStreamingGaplessEndReportsReadError(t *testing.T) {
 
 	// A degenerate LAME window ends the stream before any sample, inside the
 	// construction decode: a failing source reports its own error there, a
-	// clean one mp3.ErrCorruptStream. The first window ends at the frame count,
-	// before the head trim; the second ends inside the first audio frame.
+	// clean one mp3.ErrCorruptStream saying the window leaves nothing to play.
+	// The first window ends at the frame count, before the head trim; the second
+	// ends inside the first audio frame. The stream ends at its counted frames,
+	// since frames after them would play on.
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
-	short := tagged[:len(tagged)-len(plain)+frameStarts(plain)[7]] // tag frame and 7 audio frames
 	for _, c := range []struct {
 		name           string
 		frames         uint32
@@ -499,12 +501,14 @@ func TestStreamingGaplessEndReportsReadError(t *testing.T) {
 		{"window ends at the frame count", 2, 4000, 0},
 		{"window ends inside the first frame", 1, 300, 1029},
 	} {
+		short := tagged[:len(tagged)-len(plain)+frameStarts(plain)[c.frames]] // tag frame and the counted frames
 		degenerate := setLAMEWindow(t, setInfoFrameCount(t, short, c.frames), c.delay, c.padding)
 		if _, err := NewDecoder(errAtEOFReader{bytes.NewReader(degenerate), errSource}); !errors.Is(err, errSource) || errors.Is(err, mp3.ErrCorruptStream) {
 			t.Errorf("%s: NewDecoder on a failing source = %v, want the source's error", c.name, err)
 		}
-		if _, err := NewDecoder(bytes.NewReader(degenerate)); !errors.Is(err, mp3.ErrCorruptStream) {
-			t.Errorf("%s: NewDecoder on a clean source = %v, want mp3.ErrCorruptStream", c.name, err)
+		_, err := NewDecoder(bytes.NewReader(degenerate))
+		if !errors.Is(err, mp3.ErrCorruptStream) || !strings.Contains(err.Error(), "gapless window") {
+			t.Errorf("%s: NewDecoder on a clean source = %v, want mp3.ErrCorruptStream naming the gapless window", c.name, err)
 		}
 	}
 }

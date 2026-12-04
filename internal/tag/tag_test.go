@@ -146,6 +146,10 @@ func TestTrailerStart(t *testing.T) {
 	tagInLyrics := []byte("LYRICSBEGIN" + strings.Repeat("A", 200) + "LYRICSEND")
 	copy(tagInLyrics[len(tagInLyrics)-128:], "TAG")
 
+	// One scratch buffer serves every row, as a caller probing many streams
+	// reuses one, so a row must not see bytes an earlier one left in it.
+	scratch := make([]byte, tag.TrailerScratchSize)
+
 	tests := []struct {
 		name    string
 		trailer []byte
@@ -178,7 +182,7 @@ func TestTrailerStart(t *testing.T) {
 			if tt.want < 0 {
 				want = int64(len(stream))
 			}
-			if got := tag.TrailerStart(bytes.NewReader(stream), 0, int64(len(stream))); got != want {
+			if got := tag.TrailerStart(bytes.NewReader(stream), 0, int64(len(stream)), scratch); got != want {
 				t.Fatalf("TrailerStart = %d, want %d", got, want)
 			}
 		})
@@ -195,7 +199,7 @@ func TestTrailerStartLo(t *testing.T) {
 		stream := append(tagtest.Filler(50), tt.trailer...)
 		end := int64(len(stream))
 		for _, c := range []struct{ lo, want int64 }{{0, 50}, {49, 50}, {50, end}} {
-			if got := tag.TrailerStart(bytes.NewReader(stream), c.lo, end); got != c.want {
+			if got := tag.TrailerStart(bytes.NewReader(stream), c.lo, end, nil); got != c.want {
 				t.Errorf("%s, lo %d: TrailerStart = %d, want %d", tt.name, c.lo, got, c.want)
 			}
 		}
@@ -203,7 +207,7 @@ func TestTrailerStartLo(t *testing.T) {
 }
 
 func TestTrailerStartReadError(t *testing.T) {
-	if got := tag.TrailerStart(failingReader{}, 0, 2000); got != 2000 {
+	if got := tag.TrailerStart(failingReader{}, 0, 2000, nil); got != 2000 {
 		t.Fatalf("TrailerStart = %d, want 2000", got)
 	}
 }

@@ -68,13 +68,14 @@ func samplesPerFrame(sampleRate int) int {
 // parseXing uses only to size the side-information block; it does not
 // re-parse the header bits itself.
 //
-// It bounds-checks every read against len(frame) and returns (nil, false)
-// rather than panicking whenever frame is too short for a field its own
-// flags word claims is present, or for the magic and flags themselves.
-func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
+// It bounds-checks every read against len(frame) and returns a zero header and
+// false rather than panicking whenever frame is too short for a field its own
+// flags word claims is present, or for the magic and flags themselves. The
+// header is returned by value so parsing a tag frame allocates nothing.
+func parseXing(frame []byte, sampleRate, channels int) (xingHeader, bool) {
 	const headerLen = 4
 	if len(frame) < headerLen {
-		return nil, false
+		return xingHeader{}, false
 	}
 	// The tag follows the side information with no CRC term, whatever the
 	// protection bit says: LAME writes it there in a CRC-protected frame too
@@ -84,7 +85,7 @@ func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
 	off := headerLen + sideInfoSize(sampleRate, channels)
 
 	if off+xingMagicLen > len(frame) {
-		return nil, false
+		return xingHeader{}, false
 	}
 	var isInfo bool
 	switch string(frame[off : off+xingMagicLen]) {
@@ -93,35 +94,35 @@ func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
 	case "Info":
 		isInfo = true
 	default:
-		return nil, false
+		return xingHeader{}, false
 	}
 	off += xingMagicLen
 
 	if off+xingFlagsLen > len(frame) {
-		return nil, false
+		return xingHeader{}, false
 	}
 	flags := binary.BigEndian.Uint32(frame[off:])
 	off += xingFlagsLen
 
-	xh := &xingHeader{isInfo: isInfo, quality: -1}
+	xh := xingHeader{isInfo: isInfo, quality: -1}
 
 	if flags&xingFlagFrames != 0 {
 		if off+xingFieldLen > len(frame) {
-			return nil, false
+			return xingHeader{}, false
 		}
 		xh.frames = binary.BigEndian.Uint32(frame[off:])
 		off += xingFieldLen
 	}
 	if flags&xingFlagBytes != 0 {
 		if off+xingFieldLen > len(frame) {
-			return nil, false
+			return xingHeader{}, false
 		}
 		xh.bytes = binary.BigEndian.Uint32(frame[off:])
 		off += xingFieldLen
 	}
 	if flags&xingFlagTOC != 0 {
 		if off+xingTOCLen > len(frame) {
-			return nil, false
+			return xingHeader{}, false
 		}
 		copy(xh.toc[:], frame[off:off+xingTOCLen])
 		xh.hasTOC = true
@@ -129,7 +130,7 @@ func parseXing(frame []byte, sampleRate, channels int) (*xingHeader, bool) {
 	}
 	if flags&xingFlagQuality != 0 {
 		if off+xingFieldLen > len(frame) {
-			return nil, false
+			return xingHeader{}, false
 		}
 		xh.quality = int(binary.BigEndian.Uint32(frame[off:]))
 		off += xingFieldLen

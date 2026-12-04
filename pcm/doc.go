@@ -13,8 +13,8 @@
 // # Decoding
 //
 // NewDecoder reads far enough to establish the stream configuration, skipping a
-// leading ID3v2 tag and syncing to the first audio frame, and returns a
-// Decoder whose Info is populated:
+// leading ID3v2 tag and syncing to the first audio frame (up to about 1 MiB of
+// leading junk is skipped), and returns a Decoder whose Info is populated:
 //
 //	d, err := mp3pcm.NewDecoder(r)
 //	if err != nil {
@@ -70,7 +70,8 @@
 // the stream follows the counted frames (see above): what follows is not
 // searched or decoded, and no more of it is read than the decoder's buffer had
 // already read ahead and, on a seekable source, the length probe looked at;
-// the check for a following frame reads at most 16 KiB, by headers only.
+// the check for a following frame reads the counted frames still ahead and the
+// frame after them, by their headers.
 //
 // Frames at the start of a stream that decode to no samples, as in a stream cut
 // from a longer one where the first frames rely on the bit reservoir, emit

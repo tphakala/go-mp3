@@ -78,6 +78,16 @@ const (
 	// scanned without limit, so a pure-garbage or badly-damaged source fails
 	// fast instead of streaming megabytes of junk.
 	resyncBudgetBytes = 128 * 1024
+	// leadingJunkBudgetBytes bounds the bytes skipped before the first audio
+	// frame, where handleNoFrame uses it in place of resyncBudgetBytes. A file
+	// can start with more non-audio bytes than a mid-stream gap holds (a
+	// mis-sized ID3v2 tag with cover art left over, a zero-filled lead-in). A
+	// source that is not MP3 at all costs about this many bytes read, plus
+	// resyncWindowBytes and the source buffer, before NewDecoder fails. As
+	// reference points, the ffmpeg CLI decoded a stream behind 16 MiB of zero
+	// bytes and the mpg123 CLI none behind 64 KiB (black-box runs, not part of
+	// the test suite).
+	leadingJunkBudgetBytes = 1 << 20
 	// maxTrailerAllowance caps the budget a tag's declared size can add (see
 	// trailerAllowance). An APEv2 size field can claim 4 GiB; 1 GiB keeps
 	// resyncBudgetBytes plus the allowance far from int overflow on 32-bit
@@ -280,10 +290,9 @@ type Decoder struct {
 // NewDecoder reads enough of r to establish the stream configuration and
 // returns a Decoder with Info populated. A nil reader, or a stream with no
 // decodable MP3 frame, returns an error. Bytes before the first frame that are
-// not a leading ID3v2 tag are skipped, up to the resync budget of about
-// 128 KiB; more leading junk than that returns mp3.ErrCorruptStream. A source
-// that implements io.Seeker but cannot report its position (a pipe) is
-// treated as not seekable.
+// not a leading ID3v2 tag are skipped, up to about 1 MiB; more leading junk
+// than that returns mp3.ErrCorruptStream. A source that implements io.Seeker
+// but cannot report its position (a pipe) is treated as not seekable.
 func NewDecoder(r io.Reader, opts ...Option) (*Decoder, error) {
 	d := &Decoder{}
 	if err := d.Reset(r, opts...); err != nil {
@@ -541,10 +550,10 @@ func (d *Decoder) decodeNextFrame() error {
 			// head-trimmed frames that reach it stop here too), and no frame of
 			// the stream follows the counted frames: every later sample would be
 			// dropped by the tail trim anyway, so the trailer is neither searched
-			// nor read any further (settleCount looks at most 16 KiB ahead, by
-			// headers only). finish still reports a source failure the read-ahead
-			// has already met: the early end does not hide an error the source
-			// returned.
+			// nor read any further (settleCount reads only the counted frames
+			// still ahead, by their headers, and the frame after them). finish
+			// still reports a source failure the read-ahead has already met: the
+			// early end does not hide an error the source returned.
 			return d.finish()
 		}
 		d.fillTo(run.window)
@@ -719,30 +728,41 @@ func (d *Decoder) settle(runsOn bool) {
 
 // framesAfterCount reports whether a frame of the stream's sample rate and
 // channel count, sized by its header and complete, begins where the counted
-// frames end. frameBuf[0] is where the frame after producedSamples begins; the
-// counted frames still ahead are stepped over by their headers, which 16 KiB
-// always covers (the tail trim spans at most 3566 samples). It decides from the
-// bytes buffered, also when the source failed after them. decided is false
+// frames end. frameBuf[0] is where the frame after producedSamples begins. It
+// reads only what the check needs: the header of each counted frame still
+// ahead, which steps over it, then the header of the frame after them and,
+// when that has the stream's format, the rest of that frame. It decides from
+// the bytes buffered, also when the source failed after them. decided is false
 // when a source failure left the counted frames, or the frame that follows
 // them, incomplete in the buffer: finish reports it.
 func (d *Decoder) framesAfterCount() (runsOn, decided bool) {
 	if d.info.SampleRate == 0 || d.countEnd == math.MaxUint64 || d.firstBitrate == 0 {
 		return false, true
 	}
-	d.fillTo(resyncWindowBytes)
-	srcErr := d.readErr != nil && !errors.Is(d.readErr, io.EOF)
+	srcFailed := func() bool { return d.readErr != nil && !errors.Is(d.readErr, io.EOF) }
 	spf := uint64(samplesPerFrame(d.info.SampleRate))
-	b := d.frameBuf
+	off := 0
 	for range (d.countEnd - min(d.countEnd, d.producedSamples)) / spf {
-		l, ok := frameLength(b)
-		if !ok || l > len(b) {
-			return false, !srcErr
+		d.fillTo(off + frameHeaderSize)
+		if off > len(d.frameBuf) { // a counted frame is cut short
+			return false, !srcFailed()
 		}
-		b = b[l:]
+		l, ok := frameLength(d.frameBuf[off:])
+		if !ok {
+			return false, !srcFailed()
+		}
+		off += l
 	}
-	l, ok := streamFrame(b, d.info.SampleRate, d.info.Channels)
-	runsOn = ok && l <= len(b)
-	return runsOn, runsOn || !srcErr
+	d.fillTo(off + frameHeaderSize)
+	if off > len(d.frameBuf) {
+		return false, !srcFailed()
+	}
+	l, ok := streamFrame(d.frameBuf[off:], d.info.SampleRate, d.info.Channels)
+	if ok {
+		d.fillTo(off + l)
+	}
+	runsOn = ok && off+l <= len(d.frameBuf)
+	return runsOn, runsOn || !srcFailed()
 }
 
 // startsRun reports whether the confirmed non-tag frame fi, starting at source
@@ -796,8 +816,9 @@ func (d *Decoder) applyTagFrame(fi mp3.FrameInfo) bool {
 // span handed to DecodeFrame: resyncWindowBytes until the first audio frame is
 // decoded (see decodeWindow) and while skipping garbage, then the small
 // maxFrameBytes for the steady decode. skipped is the running total of bytes
-// discarded during the search, bounded by resyncBudgetBytes plus allowance,
-// the sizes of the tag that begins where the next frame was expected (or right
+// discarded during the search, bounded by resyncBudgetBytes (or
+// leadingJunkBudgetBytes before the first audio frame) plus allowance, the
+// sizes of the tag that begins where the next frame was expected (or right
 // after one unaccepted frame there) and of each further tag that begins where
 // the previous one ends. nextTag is the source offset where such a further tag
 // may begin, -1 when none is followed; it is the end of the tags followed so
@@ -891,11 +912,11 @@ func (d *Decoder) followTags(run *resyncRun) {
 // still all garbage the confirmed-garbage head is discarded while a frame-sized
 // tail is retained, so a frame bridging the discard boundary is not lost. It
 // gives up with mp3.ErrCorruptStream only after skipping more than the budget
-// (resyncBudgetBytes plus run.allowance), so a pure-garbage source fails fast
-// rather than scanning without limit. At true EOF a leftover whose frame
-// header overruns the remaining bytes is a truncated frame
-// (mp3.ErrCorruptStream); any other leftover (an ID3v1 tag, trailing padding)
-// is a clean end, reported by finish.
+// (resyncBudgetBytes, or leadingJunkBudgetBytes before the first audio frame,
+// plus run.allowance), so a pure-garbage source fails fast rather than
+// scanning without limit. At true EOF a leftover whose frame header overruns
+// the remaining bytes is a truncated frame (mp3.ErrCorruptStream); any other
+// leftover (an ID3v1 tag, trailing padding) is a clean end, reported by finish.
 func (d *Decoder) handleNoFrame(run *resyncRun) (proceed bool, err error) {
 	if d.readErr == nil {
 		run.window = resyncWindowBytes
@@ -904,7 +925,11 @@ func (d *Decoder) handleNoFrame(run *resyncRun) (proceed bool, err error) {
 		}
 		discard := len(d.frameBuf) - resyncRetainBytes
 		run.skipped += discard
-		if run.skipped > resyncBudgetBytes+run.allowance {
+		budget := resyncBudgetBytes
+		if d.info.SampleRate == 0 {
+			budget = leadingJunkBudgetBytes // before the first audio frame
+		}
+		if run.skipped > budget+run.allowance {
 			d.err = fmt.Errorf("%w: no frame sync within %d bytes", mp3.ErrCorruptStream, run.skipped)
 			return false, d.err
 		}

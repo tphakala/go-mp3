@@ -98,10 +98,13 @@ func TestTrailerAllowance(t *testing.T) {
 	}
 }
 
-// TestStreamingLeadingGarbage feeds 1000 bytes of leading garbage before a real
-// Xing/Info+LAME stream. The decoder must resync to the first real frame and
-// parse its tag at fi.FrameOffset (not offset 0), so both Info and the full PCM
-// output match a clean decode of the same stream.
+// TestStreamingLeadingGarbage feeds leading garbage before a real Xing/Info+LAME
+// stream. The decoder must resync to the first real frame and parse its tag at
+// fi.FrameOffset (not offset 0), so both Info and the full PCM output match a
+// clean decode of the same stream. The 1000-byte row is a short lead-in; the
+// large row is the most the leading budget leaves room for, which is far more
+// than the budget a gap after the first frame gets (resyncBudgetBytes), so a
+// leading run falling back to that smaller budget fails it.
 func TestStreamingLeadingGarbage(t *testing.T) {
 	const path = fixturesDir + "/sine48m_128.mp3"
 	raw := readFixture(t, path)
@@ -116,24 +119,28 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 		t.Fatalf("read clean: %v", err)
 	}
 
-	garbage := make([]byte, 1000) // zero bytes: no frame sync anywhere
-	stream := make([]byte, 0, len(garbage)+len(raw))
-	stream = append(stream, garbage...)
-	stream = append(stream, raw...)
+	for _, n := range []int{1000, leadingJunkBudgetBytes - resyncWindowBytes} {
+		t.Run(fmt.Sprintf("%d bytes", n), func(t *testing.T) {
+			garbage := make([]byte, n) // zero bytes: no frame sync anywhere
+			stream := make([]byte, 0, len(garbage)+len(raw))
+			stream = append(stream, garbage...)
+			stream = append(stream, raw...)
 
-	d, err := NewDecoder(bytes.NewReader(stream))
-	if err != nil {
-		t.Fatalf("NewDecoder(garbage-prefixed): %v", err)
-	}
-	if got := d.Info(); got != wantInfo {
-		t.Errorf("Info after leading garbage = %+v, want %+v", got, wantInfo)
-	}
-	out, err := readAllFromDecoder(d)
-	if err != nil {
-		t.Fatalf("read garbage-prefixed: %v", err)
-	}
-	if !bytes.Equal(out, cleanOut) {
-		t.Errorf("output after leading garbage differs: got %d bytes, want %d", len(out), len(cleanOut))
+			d, err := NewDecoder(bytes.NewReader(stream))
+			if err != nil {
+				t.Fatalf("NewDecoder(garbage-prefixed): %v", err)
+			}
+			if got := d.Info(); got != wantInfo {
+				t.Errorf("Info after leading garbage = %+v, want %+v", got, wantInfo)
+			}
+			out, err := readAllFromDecoder(d)
+			if err != nil {
+				t.Fatalf("read garbage-prefixed: %v", err)
+			}
+			if !bytes.Equal(out, cleanOut) {
+				t.Errorf("output after leading garbage differs: got %d bytes, want %d", len(out), len(cleanOut))
+			}
+		})
 	}
 }
 
@@ -144,21 +151,24 @@ func TestStreamingLeadingGarbage(t *testing.T) {
 // lead adds its 128 bytes to the bound; the bound's read-ahead slack means the
 // row catches an allowance that is unbounded or far above the declared size.
 // A tag before the first audio frame raises nothing: a leading APEv2 header
-// that declares 1 GiB still fails within the plain budget.
+// that declares 1 GiB still fails within the leading budget, which is the
+// larger of the two budgets and applies only before the first audio frame; the
+// rows after audio pin that it does not leak into a mid-stream gap.
 func TestStreamingResyncBudget(t *testing.T) {
 	plain := plainCBRFrames(t, fixturesDir+"/sine44s_128.mp3")
-	garbage := make([]byte, 8*resyncBudgetBytes) // zero bytes: no frame sync anywhere
-	hugeAPE := tagtest.APEv2(0, true)[:32]       // header block only
+	garbage := make([]byte, 2*leadingJunkBudgetBytes) // zero bytes: no frame sync anywhere
+	hugeAPE := tagtest.APEv2(0, true)[:32]            // header block only
 	binary.LittleEndian.PutUint32(hugeAPE[12:], 1<<30)
 	tests := []struct {
 		name  string
 		audio []byte // frames before the lead
 		lead  []byte // bytes between the audio and the garbage
 		extra int64  // the budget the lead may add
+		base  int64  // the budget that applies without a lead
 	}{
-		{"zeros", plain, nil, 0},
-		{"zeros after an ID3v1 tag", plain, tagtest.ID3v1(), tag.ID3v1Size},
-		{"zeros after a leading APEv2 header declaring 1 GiB", nil, hugeAPE, 0},
+		{"zeros", plain, nil, 0, resyncBudgetBytes},
+		{"zeros after an ID3v1 tag", plain, tagtest.ID3v1(), tag.ID3v1Size, resyncBudgetBytes},
+		{"zeros after a leading APEv2 header declaring 1 GiB", nil, hugeAPE, 0, leadingJunkBudgetBytes},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -172,7 +182,7 @@ func TestStreamingResyncBudget(t *testing.T) {
 				t.Fatalf("decode error = %v, want mp3.ErrCorruptStream", err)
 			}
 
-			limit := int64(len(tt.audio)) + resyncBudgetBytes + tt.extra + resyncWindowBytes + 2*readerBufSize
+			limit := int64(len(tt.audio)) + tt.base + tt.extra + resyncWindowBytes + 2*readerBufSize
 			if cr.n > limit {
 				t.Errorf("read %d bytes before giving up, want <= %d (unbounded scan)", cr.n, limit)
 			}
@@ -484,6 +494,22 @@ func TestStreamingGaplessEndReportsReadError(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("decoded %d bytes before the error, want all %d playable bytes", len(got), len(want))
+	}
+
+	// More than the steady window's worth of filler behind the last frame: the
+	// check for a frame after the counted ones reads only that frame's header,
+	// so the source's failure past the filler is never met and the stream ends
+	// cleanly. The 1000-byte case above ends inside the steady window.
+	d, err = NewDecoder(errAtEOFReader{bytes.NewReader(slices.Concat(tagged, tagtest.Filler(4000))), errSource})
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	got, err = readAllFromDecoder(d)
+	if err != nil {
+		t.Errorf("decode with 4000 filler bytes ended with %v, want a clean end", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("decoded %d bytes with 4000 filler bytes, want all %d playable bytes", len(got), len(want))
 	}
 
 	// A degenerate LAME window ends the stream before any sample, inside the

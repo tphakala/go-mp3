@@ -39,8 +39,8 @@ const seekPrimeFrames = 16
 // format begins where the counted frames end (clips joined back to back): Read
 // then plays on, so the seek walks the frame headers to find where the stream
 // really ends. Otherwise the frame-header walk finds where the stream ends, and
-// a seek to or past that // lands there and returns the samples that exist; an estimated TotalSamples is
-// not used.
+// a seek to or past that lands there and returns the samples that exist; an
+// estimated TotalSamples is not used.
 //
 // Sample 0 is the first sample Read emits. Frames at the start of a stream
 // that decode to no samples (a stream cut where its first frames rely on the
@@ -170,9 +170,8 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // avail is the number of frames present; atEnd tells whether the source ran
 // out (a missing frame, or one cut short) or the walk stopped at a header that
 // does not size (a trailer or junk), where it cannot tell how far the stream
-// goes. A frame counts as present only when
-// its header sizes and its last byte is in the source, the target frame
-// included (frame 0 excepted, which the construction decode confirmed). Only
+// goes. A frame counts as present only when its header sizes and its last
+// byte is in the source, the target frame included (frame 0 excepted, which the construction decode confirmed). Only
 // the target frame and the frame before the end are probed for that last byte:
 // any other frame has a later header read after it. The walk is exact for CBR
 // and VBR alike, which is what lets the landing be sample-accurate.
@@ -181,9 +180,9 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // resumes from the highest frame already walked instead of re-walking from
 // audioStart: a repeat or backward seek costs a header probe and a probe of
 // the landing frame's last byte, and a forward seek pays only the frames past
-// the cached range. The returns are byte-identical either way, because a cached entry is the very pos the
-// uncached walk would have computed at that index and the cache never extends
-// past the frame the walk stopped on.
+// the cached range. The returns are byte-identical either way, because a
+// cached entry is the very pos the uncached walk would have computed at that
+// index and the cache never extends past the frame the walk stopped on.
 func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reached, atEnd bool, err error) {
 	// The caller guarantees d.seeker != nil (SeekToSample's pre-flight check).
 	//

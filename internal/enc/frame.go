@@ -89,7 +89,8 @@ func regionsFor(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockTy
 //
 // qc must have been reset for xr and lay (and stays valid only while xr is
 // unchanged): codeGranule panics otherwise. outerLoop resets it once per call
-// and shares it across its iterations; any other caller resets it first.
+// and shares it across its iterations; any other caller resets it first. Each
+// call counts in qc.coded, which quantCache.noiseOf reads.
 //
 // The rate loop targets min(budgetBits, maxPart23Length): see
 // maxPart23Length's doc comment for why. Any unused remainder of budgetBits
@@ -100,6 +101,7 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	gc.lay = lay
 	effBudget := min(budgetBits, maxPart23Length)
 	qc.check(xr, lay)
+	qc.coded++
 
 	q0 := bandExponentBase(&gc.sf, lay)
 	gg := searchGlobalGainExact(qc, &q0, effBudget, qc.minGain(&gc.sf, lay), lay, gc)

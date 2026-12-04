@@ -424,3 +424,59 @@ func (h *hintSearch) checkIgnoredHints() {
 		}
 	}
 }
+
+// TestNoiseOfMatchesNoiseGranule requires quantCache.noiseOf to return, for
+// every coding codeGranule makes below global_gain 255, exactly the 39 floats
+// noiseGranule measures on it (compared bit for bit), and to decline at 255,
+// where the truncation fallback may have zeroed lines the cache rows still
+// hold. One cache is reused across all the spectra of a layout with a reset
+// and the same xr address between them, so a noise entry that survives reset or
+// is keyed by band alone (not by band and exponent) serves a wrong value. After
+// each reset a coding of the previous spectrum is still in gc: noiseOf must
+// decline it until this cache has coded something.
+func TestNoiseOfMatchesNoiseGranule(t *testing.T) {
+	truncated := 0
+	for _, blk := range bisectBlockTypes {
+		lay := layoutFor(blk.bt, 1)
+		qc := new(quantCache)
+		var xr [576]float64
+		var gc granuleCoding
+		var noise, want [39]float64
+		for _, s := range bisectSweepSpectra() {
+			xr = s.xr
+			qc.reset(&xr, lay)
+			if qc.noiseOf(&gc, lay, &noise) {
+				t.Fatalf("%s/%s: noiseOf accepted a coding of another spectrum on a cache that has coded nothing since reset", blk.name, s.name)
+			}
+			for _, st := range bisectSweepSFStates() {
+				for _, budget := range bisectBudgets {
+					gc = granuleCoding{blockType: blk.bt, sf: st.sf}
+					codeGranule(&xr, budget, lay, &gc, qc)
+					if gc.globalGain >= 255 {
+						if qc.noiseOf(&gc, lay, &noise) {
+							t.Fatalf("%s/%s/%s budget %d: noiseOf accepted a coding at global_gain %d", blk.name, s.name, st.name, budget, gc.globalGain)
+						}
+						var full [576]int32
+						quantizeGranule(&xr, gc.globalGain, &gc.sf, lay, &full)
+						if gc.ix != full {
+							truncated++
+						}
+						continue
+					}
+					if !qc.noiseOf(&gc, lay, &noise) {
+						t.Fatalf("%s/%s/%s budget %d: noiseOf declined a coding at global_gain %d", blk.name, s.name, st.name, budget, gc.globalGain)
+					}
+					noiseGranule(&xr, &gc.ix, gc.globalGain, &gc.sf, lay, &want)
+					for b := range lay.nBands {
+						if math.Float64bits(noise[b]) != math.Float64bits(want[b]) {
+							t.Fatalf("%s/%s/%s budget %d gg %d band %d: noiseOf %v, noiseGranule %v", blk.name, s.name, st.name, budget, gc.globalGain, b, noise[b], want[b])
+						}
+					}
+				}
+			}
+		}
+	}
+	if truncated == 0 {
+		t.Fatal("no case reached global_gain 255 with its lines truncated; the guard at 255 is not exercised")
+	}
+}

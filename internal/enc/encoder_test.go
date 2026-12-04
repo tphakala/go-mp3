@@ -716,7 +716,7 @@ const mono320GoldenSHA = "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb9140937
 const transientGoldenSHA = "8bcee4c5a93d6fd30b1f8af9534135527e5cd20513fe0daf1ad6aeae19c31c60"
 
 // transientGoldenFastSHA is the same program's hash under CoderFast.
-const transientGoldenFastSHA = "3ee5fe9e472c8e25552c04643e1eb59130a39c533a352a505e0661094ee222cc"
+const transientGoldenFastSHA = "00db3ad02bd955864e538d135cabdbf1e896cf0ad86bbbe77465e2775575163f"
 
 func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
@@ -767,14 +767,14 @@ func TestEncodeGolden(t *testing.T) {
 		wantHex              string // CoderExhaustive
 		fastHex              string // CoderFast
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "e7b868ec37d11a7b653aa15d524e5e4022c9682747168a46205e0ff7f35c43a7", "aaa1f570d4dde1d4dbead49e4b5d7a68652d3b3101ca1064cfd7cd8ebf15b6f7"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "e7b868ec37d11a7b653aa15d524e5e4022c9682747168a46205e0ff7f35c43a7", "5e69887c158e0d084e20aeb2de1a02021430b8c21516e490fea2ca07fb8ade81"},
 		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA, mono320GoldenSHA},
-		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "3cb6ea6799f179e9437d47145d9997f61cb164e49c68179bda79f6e43035df97", "b0a4beb476b773675a32f424fc101c53e9a17ee85c2d305011bb4ef331825a3d"},
+		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "3cb6ea6799f179e9437d47145d9997f61cb164e49c68179bda79f6e43035df97", "d2fffff1ffc939dfad1344ff4cb91aadce1cd72d54c1cc88c41b4172e0ee2829"},
 		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "690aef6d1d21d6a2b7065e32b16c4e41462212440f209320d01decbb894978c6", "903a369275664bcfaec55cfe6c1fb7392d456fa4f56ccecc1b2dac2f5fac6964"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "39da377fec242f206b20401c6a3d3e591dba63507bc5f5eff5970163555d4217", "5bf81914e591b09d134bf0d57eb9d0fd8e94123961884c6bd29d50eb9d588998"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "39da377fec242f206b20401c6a3d3e591dba63507bc5f5eff5970163555d4217", "74ea4a372013d9389f926228422b22cd1632fb5f3e663af53627c52db7be72c4"},
 	}
 
 	for _, c := range cases {

@@ -29,6 +29,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - run: scripts/fetch-vectors.sh
       - run: tools/oracle/build.sh
       - run: tools/oracle/dump-all.sh

@@ -37,15 +37,21 @@ const PCMScale = 0.5
 // needs it. The package stays under internal/, so nothing leaks outside
 // this module.
 type Filterbank struct {
-	x [512]float64 // shift register, x[0] newest
+	// h holds the 512-sample register twice: h[q] == h[q+512] for every q
+	// in [0, 512), so the register, newest sample first, is the contiguous
+	// h[pos:pos+512] and advancing it moves no data.
+	h [1024]float64
+	// pos is the start of the register in h: a multiple of 32 in [0, 480],
+	// moving down by 32 (mod 512) per step. shiftIn's slices rely on that
+	// range.
+	pos int
 }
 
-// Reset clears the shift register, as at the start of a fresh stream. It is
-// the stream-restart hook a later task's Encoder calls between streams,
-// mirroring dec.Decoder.Reset; it has no caller within this package or the
-// test suite today.
+// Reset clears the register, as at the start of a fresh stream. It is the
+// stream-restart hook the Encoder calls between streams, mirroring
+// dec.Decoder.Reset.
 func (fb *Filterbank) Reset() {
-	fb.x = [512]float64{}
+	*fb = Filterbank{}
 }
 
 // AnalyzeGranule consumes 576 input samples (one granule) for one channel
@@ -53,7 +59,7 @@ func (fb *Filterbank) Reset() {
 // subband-sample time t. in has length 576; samples are already scaled by
 // PCMScale by the caller.
 //
-// Float discipline: window's product, z[i] = float64(fb.x[i] * fbWindow[i]),
+// Float discipline: window's product, z[i] = float64(x[i] * fbWindow[i]),
 // feeds a store into z[i], not an adjacent +/-, so its float64() wrap is not
 // a fusion barrier; this was verified empirically (GOARCH=arm64 go build
 // -gcflags=-S produces byte-identical codegen for that line with or without
@@ -68,22 +74,26 @@ func (fb *Filterbank) AnalyzeGranule(in []float64, out *[18][32]float64) {
 	var z [512]float64
 	var y [64]float64
 	for t := range 18 {
-		fb.shiftIn(in[t*32 : t*32+32])
+		fb.shiftIn((*[32]float64)(in[t*32 : t*32+32]))
 		fb.window(&z)
 		partialSums(&z, &y)
 		matrixStep(&y, &out[t])
 	}
 }
 
-// shiftIn implements the ISO C.1.3 flow chart's shift step: the 480 oldest
-// samples move up by 32 slots, and the 32 newest samples (in) are written
-// so the most recent lands at x[0]. copy is memmove-correct for this
-// overlapping up-shift, matching the decoder's own analog in
-// internal/dec/synth.go.
-func (fb *Filterbank) shiftIn(in []float64) {
-	copy(fb.x[32:], fb.x[:480])
+// shiftIn implements the ISO C.1.3 flow chart's shift step: the 32 newest
+// samples (in) enter the register so the most recent lands first. The
+// register start moves down by 32, so the 480 samples that stay sit right
+// after the new ones without being copied; the 32 new samples are written to
+// both copies, the most recent at h[pos].
+func (fb *Filterbank) shiftIn(in *[32]float64) {
+	p := (fb.pos + 480) & 511
+	fb.pos = p
+	lo := (*[32]float64)(fb.h[p : p+32])
+	hi := (*[32]float64)(fb.h[p+512 : p+544])
 	for k := range 32 {
-		fb.x[31-k] = in[k]
+		lo[31-k] = in[k]
+		hi[31-k] = in[k]
 	}
 }
 
@@ -91,7 +101,8 @@ func (fb *Filterbank) shiftIn(in []float64) {
 // per sample, into z (out-pointer form, matching partialSums and matrixStep;
 // issue #31).
 func (fb *Filterbank) window(z *[512]float64) {
+	x := (*[512]float64)(fb.h[fb.pos : fb.pos+512])
 	for i := range 512 {
-		z[i] = float64(fb.x[i] * fbWindow[i])
+		z[i] = float64(x[i] * fbWindow[i])
 	}
 }

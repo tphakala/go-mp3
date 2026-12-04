@@ -142,6 +142,12 @@ func pcmWindowStart(g int) int {
 // must be encoded in order with the same Encoder. An Encoder is not safe
 // for concurrent use.
 type Encoder struct {
+	// Four-way psychoacoustic model bank: repL/repR analyze the two
+	// physical channels' windows, repM/repS the butterflied M/S windows.
+	// Mono uses repL only. It is the first field so its offset is 0
+	// (TestPsyFFTBufferAlignment).
+	psy [4]PsyModel // psychoacoustic model 2 state, one per representation
+
 	cfg          Config
 	bitrateIndex int
 	srIndex      int
@@ -163,16 +169,13 @@ type Encoder struct {
 
 	in [2][576]float64 // per-granule staging: clamped, PCMScale-scaled samples
 
-	// Four-way psychoacoustic model bank: repL/repR analyze the two
-	// physical channels' windows, repM/repS the butterflied M/S windows.
-	// Mono uses repL only. psyOuts holds every representation's per-granule
-	// output (representation-major, granule-minor) so the M/S decision can
+	// psyOuts holds every representation's per-granule psy model output
+	// (representation-major, granule-minor) so the M/S decision can
 	// compare all four before the coding path commits to one. Its short-path
 	// fields (XminS, EnS, PES) are current only where repShort(rep, g) holds
 	// for the frame being coded; elsewhere they are not computed for the
 	// frame and must not be read, so a new reader of them needs that guard
 	// (see analyzeRep).
-	psy      [4]PsyModel      // psychoacoustic model 2 state, one per representation
 	psyWinMS [2][1024]float64 // M (index 0) and S (index 1) windows: butterflied per-granule from pcmHist's L/R slices
 	psyOuts  [4][2]PsyOut     // [representation][granule] psymodel output
 	xrM, xrS [576]float64     // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)

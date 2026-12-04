@@ -59,13 +59,28 @@ var psyShortBC = pexp2(-psyNmtDB * psyLog2TenOver10)
 // for field semantics. Not safe for concurrent use; all scratch is
 // preallocated here so AnalyzeGranule is allocation-free.
 type PsyModel struct {
+	// The FFT buffers come first so their offsets (0, 8192, 16384, 18432)
+	// stay multiples of 64 whatever the fields after them are; with the
+	// padding at the end and Encoder.psy at offset 0 this puts every
+	// model's buffers on a 64-byte boundary (TestPsyFFTBufferAlignment).
+	// fftReS and fftImS are short-path scratch (see below).
+	fftRe, fftIm   [1024]float64
+	fftReS, fftImS [256]float64
+
 	tab     *psyRateTable
 	srIndex int
 
+	// Long-path history: the previous two granules' spectra ([0] the most
+	// recent), the most recent one's squared magnitudes, and both
+	// granules' magnitudes, kept so the unpredictability measure does not
+	// recompute them. prevMag[magLast] belongs to prevRe[0]/prevIm[0],
+	// prevMag[magLast^1] to prevRe[1]/prevIm[1].
 	prevRe, prevIm [2][513]float64
+	prevSq         [513]float64
+	prevMag        [2][513]float64
+	magLast        int
 	nbPrev         [2][psyMaxParts]float64
 
-	fftRe, fftIm [1024]float64
 	r2, cw       [513]float64
 	e, ct        [psyMaxParts]float64
 	ecb, cbs, nb [psyMaxParts]float64
@@ -73,11 +88,17 @@ type PsyModel struct {
 	// Short-path scratch (decision 8): reused across the granule's three
 	// windows in sequence, never held across granules, since the short
 	// path carries no cross-granule or cross-window history (unlike the
-	// long path's prevRe/prevIm/nbPrev).
-	fftReS, fftImS [256]float64
-	r2S            [129]float64
-	eS, nbS        [psyMaxPartsS]float64
-	ecbS           [psyMaxPartsS]float64
+	// long path's history above).
+	r2S     [129]float64
+	eS, nbS [psyMaxPartsS]float64
+	ecbS    [psyMaxPartsS]float64
+
+	// Pads the size to a multiple of 64 so every element of Encoder.psy
+	// starts on a 64-byte boundary, given 8-byte pointer and int fields (on
+	// a 32-bit target the size differs and the layout is not kept);
+	// TestPsyFFTBufferAlignment reports the size when a field change needs
+	// a new value here.
+	_ [40]byte
 }
 
 // Reset prepares the model for a fresh stream at srIndex (0 = 44100,
@@ -96,25 +117,35 @@ func (p *PsyModel) Reset(srIndex int) {
 // (unpredictability) for bins 0..512, rotating the spectral history.
 func (p *PsyModel) analyzeSpectrum(pcm []float64) {
 	_ = pcm[1023]
+	// Store each windowed sample at its bit-reversed index, the order the
+	// butterfly stages read, so no separate permutation pass runs. fftIm is
+	// all zeros, which the permutation leaves unchanged.
+	p.fftIm = [1024]float64{}
 	for i := range 1024 {
-		p.fftRe[i] = pcm[i] * hannWindow1024[i] // stored product: no fusion hazard
-		p.fftIm[i] = 0
+		p.fftRe[fftBitrev1024[i]] = pcm[i] * hannWindow1024[i] // stored product: no fusion hazard
 	}
-	fft1024(&p.fftRe, &p.fftIm)
+	fftStages1024(&p.fftRe, &p.fftIm)
 
+	mag1 := &p.prevMag[p.magLast]   // magnitudes of the previous granule
+	mag2 := &p.prevMag[p.magLast^1] // two granules ago; overwritten with this granule's
 	for i := range 513 {
 		re, im := p.fftRe[i], p.fftIm[i]
 		re1, im1 := p.prevRe[0][i], p.prevIm[0][i]
 		re2, im2 := p.prevRe[1][i], p.prevIm[1][i]
+		// Bin i reads only index i of the history, so the rotation (current
+		// becomes [0], old [0] becomes [1]) happens in this loop.
+		p.prevRe[1][i], p.prevIm[1][i] = re1, im1
+		p.prevRe[0][i], p.prevIm[0][i] = re, im
 
 		rSq := float64(re*re) + float64(im*im)
+		r1Sq := p.prevSq[i]
 		p.r2[i] = rSq
+		p.prevSq[i] = rSq
 
-		r1Sq := float64(re1*re1) + float64(im1*im1)
-		r2Sq := float64(re2*re2) + float64(im2*im2)
 		r := math.Sqrt(rSq)
-		r1 := math.Sqrt(r1Sq)
-		r2m := math.Sqrt(r2Sq)
+		r1 := mag1[i]
+		r2m := mag2[i]
+		mag2[i] = r
 		rp := float64(2*r1) - r2m
 
 		if r1 == 0 || r2m == 0 || (r == 0 && rp == 0) {
@@ -140,12 +171,7 @@ func (p *PsyModel) analyzeSpectrum(pcm []float64) {
 			p.cw[i] = c
 		}
 	}
-
-	// Rotate spectral history: current becomes [0], old [0] becomes [1].
-	for i := range 513 {
-		p.prevRe[1][i], p.prevIm[1][i] = p.prevRe[0][i], p.prevIm[0][i]
-		p.prevRe[0][i], p.prevIm[0][i] = p.fftRe[i], p.fftIm[i]
-	}
+	p.magLast ^= 1
 }
 
 // computeThresholds derives the per-partition masking threshold nb from
@@ -392,9 +418,10 @@ func (p *PsyModel) AnalyzeGranule(pcm []float64, out *PsyOut) {
 // analyzeLong runs the long-block analysis alone (pcm as for AnalyzeGranule):
 // it advances the spectral and threshold history and fills out.Xmin, out.En,
 // out.SMR and out.PE, leaving out's short-path fields untouched. The long
-// path carries state from one granule to the next (prevRe, prevIm, nbPrev),
-// so it must run on every granule in stream order. analyzeShort carries none
-// and can be left out for a granule whose short outputs nobody reads.
+// path carries state from one granule to the next (prevRe, prevIm, the kept
+// magnitudes, nbPrev), so it must run on every granule in stream order.
+// analyzeShort carries none and can be left out for a granule whose short
+// outputs nobody reads.
 func (p *PsyModel) analyzeLong(pcm []float64, out *PsyOut) {
 	p.analyzeSpectrum(pcm)
 	p.computeThresholds()

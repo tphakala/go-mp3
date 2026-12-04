@@ -62,10 +62,9 @@ type quantCache struct {
 	noise      [39][qSpan]float64
 	noiseValid [39][(qSpan + 63) / 64]uint64
 
-	// coded counts the codeGranule calls since reset. A caller holding the
-	// result of an outer loop asks noiseOf only when the loop coded at least
-	// once; a loop that coded nothing hands back its input unchanged, which
-	// may be a coding of another spectrum.
+	// coded counts the codeGranule calls since reset. noiseOf declines while
+	// it is zero: an outer loop that coded nothing leaves gc's lines and
+	// global_gain as they were, which may be a coding of another spectrum.
 	coded int
 
 	// bandMax is each band's largest |xr|, and minGainOf[b][e] band b's

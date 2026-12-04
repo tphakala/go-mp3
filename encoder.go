@@ -22,9 +22,8 @@ const DefaultBitrate = 128000
 //
 // The zero value selects DefaultCoder. Which coder that is can change in a
 // minor release, so a caller that wants to keep a particular search names one.
-// Unlike go-aac's Coder, whose zero value is a named coder, the named coders
-// here start at 1 so that the zero value can move to another coder without
-// any named constant changing meaning, the way a zero Bitrate selects
+// The named coders start at 1 so that the zero value can move to another coder
+// without any named constant changing meaning, the way a zero Bitrate selects
 // DefaultBitrate.
 type Coder int
 

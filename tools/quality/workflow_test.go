@@ -113,8 +113,8 @@ var goTestValueFlags = map[string]bool{
 
 // wholeSuite reports an error unless cmd is a single go test command over
 // exactly ./... with no -run or -skip filter. The quality gate step must have
-// that shape: a narrower package list can leave ./tools/quality out, and then
-// neither TestQualityGateActivatedInCI nor the package TestMain runs to notice.
+// that shape: a narrower package list can leave ./tools/quality out, and the
+// gate's run-time guards in this package with it.
 func wholeSuite(cmd string) error {
 	f := strings.Fields(cmd)
 	if len(f) < 2 || f[0] != "go" || f[1] != "test" {
@@ -208,19 +208,30 @@ func TestParseSteps(t *testing.T) {
 	}
 }
 
-// TestQualityGateStepRunsWholeSuite checks the shape of the ci.yml step that
-// turns the quality regression gate on: it must test ./... unfiltered. The
-// runtime guards (TestQualityGateActivatedInCI's env check and the package
-// TestMain) live in this package, so they cannot report a step that stops
-// building it; this static check reads the step instead.
+// TestQualityGateStepRunsWholeSuite reads ci.yml and fails unless a step turns
+// the quality regression gate on (MP3_QUALITY_BASELINE non-empty, the
+// activation predicate gateEnabled uses) and every such step tests ./...
+// unfiltered. Dropping the env line would let TestQualityBaseline skip with CI
+// green, and narrowing the step can stop it from building this package, where
+// the run-time guards (TestQualityGateActivatedInCI and TestMain) live. It
+// reads the file rather than the environment so it fails in the commit that
+// breaks the step, and depends on no env itself.
 func TestQualityGateStepRunsWholeSuite(t *testing.T) {
 	const path = ".github/workflows/ci.yml"
-	gated := stepsWithEnv(parseSteps(readRepoFile(t, path)), "MP3_QUALITY_BASELINE")
-	if len(gated) != 1 {
-		t.Fatalf("%s: %d steps set MP3_QUALITY_BASELINE, want exactly one (the full-suite step of the test job)", path, len(gated))
+	var gated []ciStep
+	for _, s := range parseSteps(readRepoFile(t, path)) {
+		if s.env["MP3_QUALITY_BASELINE"] != "" {
+			gated = append(gated, s)
+		}
 	}
-	if err := wholeSuite(gated[0].run); err != nil {
-		t.Fatalf("%s:%d: the quality gate step %v", path, gated[0].line, err)
+	if len(gated) == 0 {
+		t.Fatalf("%s: no step sets MP3_QUALITY_BASELINE: the quality regression gate (TestQualityBaseline) "+
+			"would silently skip in CI. Restore the env on the test job's full-suite step.", path)
+	}
+	for _, s := range gated {
+		if err := wholeSuite(s.run); err != nil {
+			t.Errorf("%s:%d: the quality gate step %v", path, s.line, err)
+		}
 	}
 }
 

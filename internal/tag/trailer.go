@@ -8,6 +8,10 @@ import (
 // maxTrailerTags bounds how many tags TrailerStart peels off one stream.
 const maxTrailerTags = 8
 
+// TrailerScratchSize is the scratch length that lets TrailerStart run without
+// allocating: the largest read it makes, the Lyrics3 v1 search.
+const TrailerScratchSize = lyrics3v1Span
+
 // TrailerStart returns the offset at which the tags at the end of a stream
 // begin, given r over the stream and end, the stream's length; it returns end
 // when there are none. It returns end when end <= lo, and otherwise never an
@@ -23,9 +27,15 @@ const maxTrailerTags = 8
 // trusted, except where the start it implies can be checked against a header
 // or begin marker: an APEv2 header, "LYRICSBEGIN" and the "ID3" header of an
 // appended tag must be found there.
-func TrailerStart(r io.ReaderAt, lo, end int64) int64 {
-	// One buffer serves every read; the Lyrics3 v1 search needs the most.
-	tr := &trailerReader{r: r, buf: make([]byte, lyrics3v1Span)}
+//
+// scratch serves every read. One shorter than TrailerScratchSize is replaced by
+// a new buffer, so a caller that probes many streams passes the same buffer
+// each time and TrailerStart does not allocate.
+func TrailerStart(r io.ReaderAt, lo, end int64, scratch []byte) int64 {
+	if len(scratch) < TrailerScratchSize {
+		scratch = make([]byte, TrailerScratchSize)
+	}
+	tr := &trailerReader{r: r, buf: scratch}
 	for range maxTrailerTags {
 		start, ok := tr.peel(lo, end)
 		if !ok {

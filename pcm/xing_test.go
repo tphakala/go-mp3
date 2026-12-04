@@ -121,7 +121,7 @@ func TestParseXingSynthetic(t *testing.T) {
 		if !ok {
 			t.Fatal("parseXing returned ok=false, want true")
 		}
-		checkXingHeader(t, xh, wantXing{isInfo: false, frames: 1234, bytes: 567890, hasTOC: true, toc: toc, quality: 57})
+		checkXingHeader(t, &xh, wantXing{isInfo: false, frames: 1234, bytes: 567890, hasTOC: true, toc: toc, quality: 57})
 	})
 
 	t.Run("MPEG1 mono Info frames only", func(t *testing.T) {
@@ -131,7 +131,7 @@ func TestParseXingSynthetic(t *testing.T) {
 		if !ok {
 			t.Fatal("parseXing returned ok=false, want true")
 		}
-		checkXingHeader(t, xh, wantXing{isInfo: true, frames: 42, quality: -1})
+		checkXingHeader(t, &xh, wantXing{isInfo: true, frames: 42, quality: -1})
 	})
 
 	t.Run("MPEG2 stereo Xing", func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestParseXingSynthetic(t *testing.T) {
 		if !ok {
 			t.Fatal("parseXing returned ok=false, want true")
 		}
-		checkXingHeader(t, xh, wantXing{isInfo: false, frames: 999, bytes: 88888, quality: -1})
+		checkXingHeader(t, &xh, wantXing{isInfo: false, frames: 999, bytes: 88888, quality: -1})
 	})
 
 	// LAME 3.101 with -p (CRC protection) writes the tag at 4 + side-info size
@@ -157,7 +157,7 @@ func TestParseXingSynthetic(t *testing.T) {
 		if !ok {
 			t.Fatal("parseXing returned ok=false for a CRC-protected frame with the tag at 4 + side info, want true")
 		}
-		checkXingHeader(t, xh, wantXing{isInfo: false, frames: 10, quality: -1})
+		checkXingHeader(t, &xh, wantXing{isInfo: false, frames: 10, quality: -1})
 	})
 
 	t.Run("CRC-protected frame: tag after the CRC word is not found", func(t *testing.T) {
@@ -204,6 +204,19 @@ func TestParseXingSynthetic(t *testing.T) {
 		}
 	})
 
+	t.Run("truncated mid-bytes and mid-quality fields", func(t *testing.T) {
+		const fields = 36 + xingMagicLen + xingFlagsLen
+		full := buildTagFrame(36, false, "Xing", 0x0f, 1, 1, toc, 1)
+		for name, n := range map[string]int{
+			"bytes":   fields + xingFieldLen + 1,                // 1 of the 4 bytes field
+			"quality": fields + 2*xingFieldLen + xingTOCLen + 1, // 1 of the 4 quality bytes
+		} {
+			if _, ok := parseXing(full[:n], 44100, 2); ok {
+				t.Errorf("parseXing returned ok=true for a frame truncated mid-%s field, want false", name)
+			}
+		}
+	})
+
 	t.Run("frame shorter than the header", func(t *testing.T) {
 		if _, ok := parseXing([]byte{0xff, 0xfb}, 44100, 2); ok {
 			t.Fatal("parseXing returned ok=true for a 2-byte frame, want false")
@@ -232,7 +245,7 @@ func TestParseXingRealFixtures(t *testing.T) {
 		// Verified directly against the fixture bytes: offset 0x2c = 00 00
 		// 01 3c (frames), 0x30 = 00 02 05 8c (bytes, also the file's own
 		// size), 0x98 = 00 00 00 39 (quality).
-		checkXingHeader(t, xh, wantXing{isInfo: true, frames: 316, bytes: 132492, hasTOC: true, quality: 57})
+		checkXingHeader(t, &xh, wantXing{isInfo: true, frames: 316, bytes: 132492, hasTOC: true, quality: 57})
 	})
 
 	t.Run("corrupted side-info still parses (offset is content-agnostic)", func(t *testing.T) {
@@ -243,7 +256,7 @@ func TestParseXingRealFixtures(t *testing.T) {
 		}
 		// Same tag fields as vbrtag-only.bit: side-info garbage before the
 		// tag must not matter.
-		checkXingHeader(t, xh, wantXing{isInfo: true, frames: 316, bytes: 132492, hasTOC: true, quality: 57})
+		checkXingHeader(t, &xh, wantXing{isInfo: true, frames: 316, bytes: 132492, hasTOC: true, quality: 57})
 	})
 
 	t.Run("frames flag absent", func(t *testing.T) {
@@ -252,7 +265,7 @@ func TestParseXingRealFixtures(t *testing.T) {
 		if !ok {
 			t.Fatal("parseXing returned ok=false for l3-nonstandard-vbrtag-noframes.bit, want true")
 		}
-		checkXingHeader(t, xh, wantXing{isInfo: true, quality: -1})
+		checkXingHeader(t, &xh, wantXing{isInfo: true, quality: -1})
 	})
 
 	t.Run("frames flag present but value zero", func(t *testing.T) {
@@ -263,7 +276,7 @@ func TestParseXingRealFixtures(t *testing.T) {
 		}
 		// Distinct from the noframes case: bytes/toc/quality are still
 		// present (only the frames field itself was zeroed).
-		checkXingHeader(t, xh, wantXing{isInfo: true, bytes: 132492, hasTOC: true, quality: 57})
+		checkXingHeader(t, &xh, wantXing{isInfo: true, bytes: 132492, hasTOC: true, quality: 57})
 	})
 
 	t.Run("truncated tag (oob-read)", func(t *testing.T) {

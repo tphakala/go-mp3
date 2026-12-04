@@ -73,12 +73,11 @@ type wantVBRI struct {
 	tocScale    uint16
 	entrySize   uint16
 	entryFrames uint16
-	toc         []uint16
 }
 
 // checkVBRIHeader compares every captured field of a parsed vbriHeader against
 // want, keeping each subtest to a single call.
-func checkVBRIHeader(t *testing.T, vh *vbriHeader, want wantVBRI) {
+func checkVBRIHeader(t *testing.T, vh vbriHeader, want wantVBRI) {
 	t.Helper()
 	if vh.version != want.version {
 		t.Errorf("version = %d, want %d", vh.version, want.version)
@@ -104,14 +103,6 @@ func checkVBRIHeader(t *testing.T, vh *vbriHeader, want wantVBRI) {
 	if vh.entryFrames != want.entryFrames {
 		t.Errorf("entryFrames = %d, want %d", vh.entryFrames, want.entryFrames)
 	}
-	if len(vh.toc) != len(want.toc) {
-		t.Fatalf("len(toc) = %d, want %d", len(vh.toc), len(want.toc))
-	}
-	for i := range want.toc {
-		if vh.toc[i] != want.toc[i] {
-			t.Errorf("toc[%d] = %d, want %d", i, vh.toc[i], want.toc[i])
-		}
-	}
 }
 
 func TestParseVBRIValid(t *testing.T) {
@@ -122,7 +113,7 @@ func TestParseVBRIValid(t *testing.T) {
 		if !ok {
 			t.Fatal("parseVBRI returned ok=false, want true")
 		}
-		checkVBRIHeader(t, vh, wantVBRI{1, 576, 80, 123456, 789, 1, 2, 197, toc})
+		checkVBRIHeader(t, vh, wantVBRI{1, 576, 80, 123456, 789, 1, 2, 197})
 	})
 
 	t.Run("1-byte TOC", func(t *testing.T) {
@@ -132,7 +123,7 @@ func TestParseVBRIValid(t *testing.T) {
 		if !ok {
 			t.Fatal("parseVBRI returned ok=false, want true")
 		}
-		checkVBRIHeader(t, vh, wantVBRI{1, 0, 0, 42, 7, 1, 1, 1, toc})
+		checkVBRIHeader(t, vh, wantVBRI{1, 0, 0, 42, 7, 1, 1, 1})
 	})
 
 	t.Run("empty TOC", func(t *testing.T) {
@@ -141,22 +132,18 @@ func TestParseVBRIValid(t *testing.T) {
 		if !ok {
 			t.Fatal("parseVBRI returned ok=false for an empty TOC, want true")
 		}
-		checkVBRIHeader(t, vh, wantVBRI{1, 0, 0, 100, 10, 1, 2, 1, nil})
+		checkVBRIHeader(t, vh, wantVBRI{1, 0, 0, 100, 10, 1, 2, 1})
 	})
 
-	t.Run("wide TOC entry validated but not captured", func(t *testing.T) {
-		// entrySize 4 cannot fit a []uint16; the tag is still accepted (its
-		// frames/bytes remain usable) with toc left nil, and the 4-byte-per-
-		// entry TOC region is bounds-validated against the frame length.
+	t.Run("wide TOC entry validated", func(t *testing.T) {
+		// A 4-byte-per-entry TOC is still accepted (its frames/bytes remain
+		// usable), and its region is bounds-validated against the frame length.
 		vh, ok := parseVBRI(buildVBRIFrameWide(t))
 		if !ok {
 			t.Fatal("parseVBRI returned ok=false for a 4-byte-entry TOC, want true")
 		}
 		if vh.entrySize != 4 {
 			t.Errorf("entrySize = %d, want 4", vh.entrySize)
-		}
-		if vh.toc != nil {
-			t.Errorf("toc = %v, want nil (4-byte entries are not captured)", vh.toc)
 		}
 	})
 }

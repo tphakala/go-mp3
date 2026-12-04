@@ -7,10 +7,12 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 const (
@@ -263,6 +265,98 @@ func TestDecodeNextFrameNoAllocSteadyState(t *testing.T) {
 	})
 	if avg != 0 {
 		t.Errorf("steady-state decodeNextFrame allocs = %v, want 0", avg)
+	}
+}
+
+// TestResetNoAllocs pins that Reset allocates nothing once the Decoder is warm
+// and rebinds to a source of the same shape, whichever tag the stream opens
+// with and however the source's length is probed: an Info and LAME tag, a
+// VBRI tag, no tag at all, and trailing tags found by the length probe of a
+// seekable source.
+func TestResetNoAllocs(t *testing.T) {
+	infoLAME := readFixture(t, sine44s128)
+	tagless := plainCBRFrames(t, sine44s32)
+
+	orig := readFixture(t, sine44s32)
+	flen, ok := frameLength(orig[:4])
+	if !ok {
+		t.Fatal("frameLength(first frame header) failed; fixture layout changed")
+	}
+	// A VBRI tag with a TOC, so a regression that copies the TOC out of the
+	// frame allocates (an empty TOC would not).
+	vbriFrame := buildVBRITagFrame(orig[:4], flen, 40)
+	binary.BigEndian.PutUint16(vbriFrame[vbriOffset+vbriMagicLen+14:], 20) // tocEntries, 2 bytes each
+	vbri := slices.Concat(vbriFrame, orig)
+
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		trailer bool // the stream ends in tags the length probe of a seekable source finds
+	}{
+		{"info and lame tag", infoLAME, false},
+		{"vbri tag", vbri, false},
+		{"tagless", tagless, false},
+		{"trailing tags", slices.Concat(tagless, tagtest.APEv2(64, true), tagtest.ID3v1()), true},
+	} {
+		for _, rk := range readerKinds {
+			t.Run(tc.name+"/"+rk.name, func(t *testing.T) {
+				br := bytes.NewReader(tc.data)
+				var src io.Reader = br
+				if !rk.seekable {
+					src = readerOnly{br}
+				}
+				d, err := NewDecoder(src)
+				if err != nil {
+					t.Fatalf("NewDecoder: %v", err)
+				}
+				if rk.seekable && tc.trailer && d.trailerStart < 0 {
+					t.Fatal("the length probe found no trailing tags; the row does not reach that path")
+				}
+				avg := testing.AllocsPerRun(50, func() {
+					br.Reset(tc.data)
+					if err := d.Reset(src); err != nil {
+						t.Fatalf("Reset: %v", err)
+					}
+				})
+				if avg != 0 {
+					t.Errorf("Reset allocs = %v, want 0", avg)
+				}
+			})
+		}
+	}
+}
+
+// TestResetDropsEarlierOptions pins that a Reset without options does not keep
+// the ones the Decoder was built or last reset with, and one with options
+// applies them: float32 output is twice the size of the S16 default.
+func TestResetDropsEarlierOptions(t *testing.T) {
+	raw := readFixture(t, sine44s32)
+	readAll := func(d *Decoder) int {
+		t.Helper()
+		b, err := io.ReadAll(d)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		return len(b)
+	}
+
+	d, err := NewDecoder(bytes.NewReader(raw), WithF32())
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	f32 := readAll(d)
+	if err := d.Reset(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	s16 := readAll(d)
+	if s16 == 0 || f32 != 2*s16 {
+		t.Fatalf("WithF32 output = %d bytes, default output after Reset without options = %d, want twice the size", f32, s16)
+	}
+	if err := d.Reset(bytes.NewReader(raw), WithF32()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if got := readAll(d); got != f32 {
+		t.Errorf("Reset with WithF32 output = %d bytes, want %d", got, f32)
 	}
 }
 

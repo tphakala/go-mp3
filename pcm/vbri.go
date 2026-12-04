@@ -19,7 +19,9 @@ const (
 
 // vbriHeader holds the fields parsed from a Fraunhofer VBRI tag frame. Like a
 // Xing/Info tag frame, a VBRI frame carries stream metadata, not audio, so its
-// payload is never decoded as samples.
+// payload is never decoded as samples. The TOC itself is validated against the
+// frame but not kept: SeekToSample lands via the frameOffsets header walk and
+// nothing reads it.
 type vbriHeader struct {
 	version     uint16
 	delay       uint16
@@ -30,28 +32,23 @@ type vbriHeader struct {
 	tocScale    uint16 // scale factor applied to TOC values
 	entrySize   uint16 // bytes per TOC entry
 	entryFrames uint16 // frames represented by each TOC entry
-	// toc holds the seek table when each entry is 1 or 2 bytes wide. Wider
-	// entries are bounds-validated (so a malformed tag is still rejected) but
-	// left uncaptured, since a []uint16 cannot represent them; toc stays nil in
-	// that case. The seek TOC consumer (a later task) revisits wider entries if
-	// a real fixture ever needs them.
-	toc []uint16
 }
 
 // parseVBRI inspects a frame for a Fraunhofer VBRI tag at the fixed offset 36
-// and returns its parsed header. It bounds-checks every read against
-// len(frame) and returns (nil, false) rather than panicking on a short frame,
-// a wrong magic, a zero-width TOC entry, or a TOC that overruns the frame.
-func parseVBRI(frame []byte) (*vbriHeader, bool) {
+// and returns its parsed header by value, so parsing allocates nothing. It
+// bounds-checks every read against len(frame) and returns a zero header and
+// false rather than panicking on a short frame, a wrong magic, a zero-width TOC
+// entry, or a TOC that overruns the frame.
+func parseVBRI(frame []byte) (vbriHeader, bool) {
 	if vbriOffset+vbriHeaderLen > len(frame) {
-		return nil, false
+		return vbriHeader{}, false
 	}
 	if string(frame[vbriOffset:vbriOffset+vbriMagicLen]) != vbriMagic {
-		return nil, false
+		return vbriHeader{}, false
 	}
 
 	p := vbriOffset + vbriMagicLen
-	vh := &vbriHeader{}
+	var vh vbriHeader
 	vh.version = binary.BigEndian.Uint16(frame[p:])
 	p += 2
 	vh.delay = binary.BigEndian.Uint16(frame[p:])
@@ -72,27 +69,14 @@ func parseVBRI(frame []byte) (*vbriHeader, bool) {
 	p += 2
 
 	if vh.entrySize == 0 {
-		return nil, false // a zero-width entry cannot describe a TOC
+		return vbriHeader{}, false // a zero-width entry cannot describe a TOC
 	}
 	// The TOC (tocEntries entries, entrySize bytes each) must fit in the frame.
 	// Compute in uint64 so the product cannot overflow int on a 32-bit build
 	// (both fields are uint16, so the product can exceed math.MaxInt32).
 	tocLen := uint64(vh.tocEntries) * uint64(vh.entrySize)
 	if uint64(p)+tocLen > uint64(len(frame)) {
-		return nil, false
-	}
-	// Capture the TOC only when each entry fits a uint16 (entrySize 1 or 2).
-	// Wider entries are already bounds-validated above; toc stays nil.
-	if vh.entrySize == 1 || vh.entrySize == 2 {
-		vh.toc = make([]uint16, vh.tocEntries)
-		for i := range int(vh.tocEntries) {
-			off := p + i*int(vh.entrySize)
-			if vh.entrySize == 1 {
-				vh.toc[i] = uint16(frame[off])
-			} else {
-				vh.toc[i] = binary.BigEndian.Uint16(frame[off:])
-			}
-		}
+		return vbriHeader{}, false
 	}
 	return vh, true
 }

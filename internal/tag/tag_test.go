@@ -146,6 +146,10 @@ func TestTrailerStart(t *testing.T) {
 	tagInLyrics := []byte("LYRICSBEGIN" + strings.Repeat("A", 200) + "LYRICSEND")
 	copy(tagInLyrics[len(tagInLyrics)-128:], "TAG")
 
+	// One scratch buffer serves every row, as a caller probing many streams
+	// reuses one.
+	scratch := make([]byte, tag.TrailerScratchSize)
+
 	tests := []struct {
 		name    string
 		trailer []byte
@@ -178,7 +182,7 @@ func TestTrailerStart(t *testing.T) {
 			if tt.want < 0 {
 				want = int64(len(stream))
 			}
-			if got := tag.TrailerStart(bytes.NewReader(stream), 0, int64(len(stream))); got != want {
+			if got := tag.TrailerStart(bytes.NewReader(stream), 0, int64(len(stream)), scratch); got != want {
 				t.Fatalf("TrailerStart = %d, want %d", got, want)
 			}
 		})
@@ -195,15 +199,35 @@ func TestTrailerStartLo(t *testing.T) {
 		stream := append(tagtest.Filler(50), tt.trailer...)
 		end := int64(len(stream))
 		for _, c := range []struct{ lo, want int64 }{{0, 50}, {49, 50}, {50, end}} {
-			if got := tag.TrailerStart(bytes.NewReader(stream), c.lo, end); got != c.want {
+			if got := tag.TrailerStart(bytes.NewReader(stream), c.lo, end, nil); got != c.want {
 				t.Errorf("%s, lo %d: TrailerStart = %d, want %d", tt.name, c.lo, got, c.want)
 			}
 		}
 	}
 }
 
+// TestTrailerStartShortScratch pins that a scratch shorter than
+// TrailerScratchSize, not only a nil one, is replaced and still finds the
+// tags. The audio is longer than the Lyrics3 v1 search window, so the search
+// reads the full TrailerScratchSize bytes and a scratch one byte short has no
+// room for it. Each scratch is a fresh slice whose capacity equals its length,
+// so it cannot grow back into a larger backing array.
+func TestTrailerStartShortScratch(t *testing.T) {
+	stream := append(tagtest.Filler(2*tag.TrailerScratchSize), tagtest.Lyrics3v1()...)
+	end := int64(len(stream))
+	want := tag.TrailerStart(bytes.NewReader(stream), 0, end, make([]byte, tag.TrailerScratchSize))
+	if want != int64(2*tag.TrailerScratchSize) {
+		t.Fatalf("TrailerStart with a full scratch = %d, want %d", want, 2*tag.TrailerScratchSize)
+	}
+	for _, n := range []int{1, 10, tag.TrailerScratchSize - 1} {
+		if got := tag.TrailerStart(bytes.NewReader(stream), 0, end, make([]byte, n)); got != want {
+			t.Errorf("scratch of %d bytes: TrailerStart = %d, want %d", n, got, want)
+		}
+	}
+}
+
 func TestTrailerStartReadError(t *testing.T) {
-	if got := tag.TrailerStart(failingReader{}, 0, 2000); got != 2000 {
+	if got := tag.TrailerStart(failingReader{}, 0, 2000, nil); got != 2000 {
 		t.Fatalf("TrailerStart = %d, want 2000", got)
 	}
 }

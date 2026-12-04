@@ -160,67 +160,67 @@ any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
 
 ### Coders
 
-The table above is for `CoderExhaustive`, the only coder when it was measured. `CoderFast` searches less. It raises a batch of the worst bands per iteration instead of one, stops 16 iterations after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
+The table above is for `CoderExhaustive`, the only coder when it was measured. `CoderFast` searches less. It raises a batch of the worst bands per iteration instead of one, stops 16 iterations after its last improvement (the limit drops to 4 at iteration 10 when the pass the loop is keeping has no fewer bands over their masking threshold than the first pass), and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
 
 The speed figures below are instructions retired (in billions, from macOS `/usr/bin/time -l`) by the encode alone, on an Apple silicon arm64 laptop, for the first 30 seconds of each recording from a local corpus (loud and quiet mono recordings, stereo music and a stereo mix): a full run minus a run that only reads the WAV file. Instruction counts repeat to well under 1%, where CPU time on a shared host varies by tens of percent between identical builds, so CPU time is not used here. The last column is each coder's count divided by that of ffmpeg's libmp3lame on the same input (120 seconds of looped input minus a start-up run, scaled to 30 seconds; it includes ffmpeg reading the WAV file). The Intel NUC7 and the Raspberry Pi 5 are not measured for `CoderFast`.
 
 | input | kbps | CoderExhaustive Ginstr | CoderFast Ginstr | speedup | instructions vs libmp3lame: exhaustive / fast |
 |---|---|---|---|---|---|
-| loud_soundscape | 64 | 22.601 | 8.173 | 2.77x | 12.9x / 4.7x |
-| loud_soundscape | 80 | 20.357 | 7.894 | 2.58x | 13.4x / 5.2x |
-| loud_soundscape | 96 | 5.727 | 3.576 | 1.60x | 3.6x / 2.3x |
-| loud_bn_chloris_chloris | 64 | 10.335 | 5.314 | 1.95x | 5.6x / 2.9x |
-| loud_bn_chloris_chloris | 80 | 8.761 | 5.453 | 1.61x | 5.2x / 3.2x |
-| loud_bn_parus_major | 64 | 15.631 | 6.424 | 2.43x | 9.7x / 4.0x |
-| loud_bn_parus_major | 80 | 13.534 | 5.883 | 2.30x | 8.8x / 3.8x |
-| mix_stereo | 96 | 27.000 | 9.047 | 2.98x | 6.9x / 2.3x |
-| mix_stereo | 128 | 12.244 | 7.153 | 1.71x | 3.9x / 2.3x |
-| st_blue_moon_beach | 96 | 32.043 | 11.226 | 2.85x | 8.7x / 3.0x |
-| st_blue_moon_beach | 128 | 29.643 | 10.310 | 2.88x | 8.5x / 3.0x |
-| st_eroica_scherzo | 96 | 14.042 | 8.872 | 1.58x | 3.9x / 2.4x |
-| st_eroica_scherzo | 128 | 11.008 | 8.108 | 1.36x | 2.6x / 1.9x |
-| st_goldberg_var1 | 96 | 12.311 | 8.608 | 1.43x | 3.6x / 2.5x |
-| st_goldberg_var1 | 128 | 9.732 | 7.652 | 1.27x | 2.5x / 1.9x |
-| soundscape | 96 | 1.883 | 1.885 | 1.00x | 1.2x / 1.2x |
-| soundscape | 128 | 1.872 | 1.874 | 1.00x | 1.1x / 1.1x |
-| bn_parus_major | 96 | 1.736 | 1.735 | 1.00x | 1.1x / 1.1x |
-| bn_parus_major | 128 | 1.799 | 1.796 | 1.00x | 1.0x / 1.0x |
+| loud_soundscape | 64 | 22.632 | 5.114 | 4.43x | 12.9x / 2.9x |
+| loud_soundscape | 80 | 20.299 | 4.958 | 4.09x | 13.3x / 3.3x |
+| loud_soundscape | 96 | 5.750 | 3.843 | 1.50x | 3.7x / 2.5x |
+| loud_bn_chloris_chloris | 64 | 10.336 | 3.884 | 2.66x | 5.6x / 2.1x |
+| loud_bn_chloris_chloris | 80 | 8.790 | 3.953 | 2.22x | 5.2x / 2.3x |
+| loud_bn_parus_major | 64 | 15.652 | 4.302 | 3.64x | 9.7x / 2.7x |
+| loud_bn_parus_major | 80 | 13.609 | 3.918 | 3.47x | 8.8x / 2.5x |
+| mix_stereo | 96 | 27.082 | 7.553 | 3.59x | 6.9x / 1.9x |
+| mix_stereo | 128 | 12.244 | 6.833 | 1.79x | 3.9x / 2.2x |
+| st_blue_moon_beach | 96 | 32.128 | 7.653 | 4.20x | 8.7x / 2.1x |
+| st_blue_moon_beach | 128 | 29.760 | 7.269 | 4.09x | 8.5x / 2.1x |
+| st_eroica_scherzo | 96 | 14.046 | 7.479 | 1.88x | 3.8x / 2.0x |
+| st_eroica_scherzo | 128 | 11.052 | 7.340 | 1.51x | 2.6x / 1.7x |
+| st_goldberg_var1 | 96 | 12.360 | 7.676 | 1.61x | 3.6x / 2.2x |
+| st_goldberg_var1 | 128 | 9.776 | 7.184 | 1.36x | 2.5x / 1.8x |
+| soundscape | 96 | 1.878 | 1.881 | 1.00x | 1.2x / 1.2x |
+| soundscape | 128 | 1.887 | 1.886 | 1.00x | 1.1x / 1.1x |
+| bn_parus_major | 96 | 1.731 | 1.738 | 1.00x | 1.1x / 1.1x |
+| bn_parus_major | 128 | 1.812 | 1.806 | 1.00x | 1.0x / 1.0x |
 
-`CoderFast` is not faster on the quiet mono recordings measured at 96 and 128 kbps (1.00x), and gains 1.3x to 1.6x on the stereo piano and orchestra recordings.
+`CoderFast` is not faster on the quiet mono recordings measured at 96 and 128 kbps (1.00x), and gains 1.4x to 1.9x on the stereo piano and orchestra recordings. The stall rule in its patience stop stops some granule-channels that would have converged later, and for one measured row that costs more than it saves: loud_soundscape at 96 kbps takes 3.843 G instructions where a patience of 16 alone takes 3.592 G (about 7% more), and 8.99% of its granule-channels end over their masking threshold instead of 2.76%.
 
 Quality is the log-spectral distance (LSD, lower is better), SNR and segmental SNR of the decoded stream against the source, from `tools/quality` on 6 second cases. The table gives `CoderFast` minus `CoderExhaustive` over 138 cases: the synthetic programs at 44.1 and 48 kHz, 14 loud 48 kHz recordings, and four stereo recordings. A negative LSD change is better. Pre-echo event counts are the same in all 138 cases.
 
 | material | kbps | cases | mean LSD change (dB) | worst LSD change (dB) | mean SNR change (dB) | mean segmental SNR change (dB) |
 |---|---|---|---|---|---|---|
-| synthetic programs, 44.1 and 48 kHz | 64 | 22 | -0.13 | +0.25 | +0.09 | +0.01 |
-| synthetic programs, 44.1 and 48 kHz | 96 | 22 | -0.27 | +0.14 | +0.35 | +0.08 |
-| synthetic programs, 44.1 and 48 kHz | 128 | 22 | -0.08 | +0.24 | -0.09 | -0.01 |
-| synthetic programs, 44.1 and 48 kHz | 192 | 22 | +0.09 | +0.47 | -0.45 | -0.48 |
-| loud 48 kHz recordings | 64 | 14 | -0.55 | -0.13 | +0.37 | +0.74 |
-| loud 48 kHz recordings | 80 | 14 | +0.07 | +0.31 | -0.10 | +0.24 |
-| loud 48 kHz recordings | 96 | 14 | -0.07 | +0.82 | +0.00 | +0.04 |
-| stereo music and mix | 96 | 4 | -0.69 | -0.20 | +0.98 | +0.99 |
-| stereo music and mix | 128 | 4 | +0.14 | +0.59 | +0.52 | +0.64 |
+| synthetic programs, 44.1 and 48 kHz | 64 | 22 | -0.51 | +0.32 | +0.18 | +0.12 |
+| synthetic programs, 44.1 and 48 kHz | 96 | 22 | -0.34 | +0.63 | +0.46 | +0.14 |
+| synthetic programs, 44.1 and 48 kHz | 128 | 22 | -0.08 | +0.36 | +0.04 | +0.10 |
+| synthetic programs, 44.1 and 48 kHz | 192 | 22 | +0.07 | +0.42 | -0.03 | -0.41 |
+| loud 48 kHz recordings | 64 | 14 | -0.52 | -0.07 | +3.62 | +3.44 |
+| loud 48 kHz recordings | 80 | 14 | +0.19 | +0.53 | +3.31 | +3.15 |
+| loud 48 kHz recordings | 96 | 14 | -0.12 | +0.21 | -0.76 | -0.71 |
+| stereo music and mix | 96 | 4 | -0.67 | -0.15 | +2.94 | +2.45 |
+| stereo music and mix | 128 | 4 | +0.40 | +0.77 | +2.37 | +1.96 |
 
-`CoderFast` is within +0.23 dB LSD of `CoderExhaustive` in 126 of the 138 cases and has the lower LSD in 63 of them. The worst case is one loud recording (`loud_bn_cyanistes_caeruleus`) at 96 kbps, +0.82 dB LSD. The cap on re-offers costs most on transients at high bitrate: at 192 kbps the transient and wide-stereo programs have up to 0.47 dB more LSD (the click train at 48 kHz drops from 27.1 to 24.1 dB SNR), and the mean SNR change over the 22 synthetic cases at 192 kbps is -0.45 dB. `CoderFast` also leaves more granule-channels over their masking threshold than `CoderExhaustive` on loud and dense input, as the table below shows (first 30 seconds of each recording, counting a granule-channel when any band's noise ends above its masking threshold after the frame's re-offers). These are objective measurements only; no ViSQOL or PEAQ figure exists for `CoderFast`.
+`CoderFast` is within +0.23 dB LSD of `CoderExhaustive` in 121 of the 138 cases and has the lower LSD in 64 of them (equal in 12). The worst case is the stereo mix (`mix_stereo`) at 128 kbps and 48 kHz, +0.77 dB LSD (17.41 to 18.17). The cap on re-offers costs most on transients at high bitrate: at 192 kbps the transient and wide-stereo programs have up to 0.42 dB more LSD (the click train at 48 kHz drops from 27.1 to 24.2 dB SNR), and the mean segmental SNR change over the 22 synthetic cases at 192 kbps is -0.41 dB. `CoderFast` also leaves more granule-channels over their masking threshold than `CoderExhaustive` on loud and dense input, as the table below shows (first 30 seconds of each recording, counting a granule-channel when any band's noise ends above its masking threshold after the frame's re-offers). These are objective measurements only; no ViSQOL or PEAQ figure exists for `CoderFast`.
 
 | input | kbps | granule-channels over their masking threshold, `CoderExhaustive` / `CoderFast` |
 |---|---|---|
-| loud_soundscape | 64 | 46.04% / 50.96% |
-| loud_soundscape | 80 | 33.49% / 47.88% |
-| loud_soundscape | 96 | 2.04% / 2.76% |
-| loud_bn_chloris_chloris | 64 | 45.88% / 48.60% |
-| loud_bn_chloris_chloris | 80 | 32.61% / 40.41% |
-| loud_bn_parus_major | 64 | 31.73% / 43.65% |
-| loud_bn_parus_major | 80 | 20.70% / 35.89% |
-| mix_stereo | 96 | 40.85% / 48.00% |
-| mix_stereo | 128 | 4.82% / 11.05% |
-| st_blue_moon_beach | 96 | 73.22% / 74.37% |
-| st_blue_moon_beach | 128 | 71.30% / 74.37% |
-| st_eroica_scherzo | 96 | 71.74% / 73.02% |
-| st_eroica_scherzo | 128 | 57.43% / 62.63% |
-| st_goldberg_var1 | 96 | 68.47% / 69.60% |
-| st_goldberg_var1 | 128 | 58.31% / 61.91% |
+| loud_soundscape | 64 | 46.04% / 51.28% |
+| loud_soundscape | 80 | 33.49% / 48.28% |
+| loud_soundscape | 96 | 2.04% / 8.99% |
+| loud_bn_chloris_chloris | 64 | 45.88% / 48.76% |
+| loud_bn_chloris_chloris | 80 | 32.61% / 42.73% |
+| loud_bn_parus_major | 64 | 31.73% / 46.00% |
+| loud_bn_parus_major | 80 | 20.70% / 38.69% |
+| mix_stereo | 96 | 40.85% / 48.32% |
+| mix_stereo | 128 | 4.82% / 12.37% |
+| st_blue_moon_beach | 96 | 73.22% / 74.70% |
+| st_blue_moon_beach | 128 | 71.30% / 74.70% |
+| st_eroica_scherzo | 96 | 71.74% / 73.06% |
+| st_eroica_scherzo | 128 | 57.43% / 62.95% |
+| st_goldberg_var1 | 96 | 68.47% / 69.92% |
+| st_goldberg_var1 | 128 | 58.31% / 62.21% |
 
 ## Audio quality
 

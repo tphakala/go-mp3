@@ -4,7 +4,8 @@ package enc
 // (loop.go) except how it amplifies: outerLoop raises one scalefactor band per
 // iteration, outerLoopFast raises a batch of the worst violators at once and
 // sizes the batch from what the previous batch achieved, and it stops once
-// fastLoopPatience iterations in a row found no better pass.
+// fastLoopPatience iterations in a row found no better pass, or
+// fastStallPatience once the loop has stalled.
 //
 // Adjusting every scalefactor band whose noise exceeds its allowed distortion
 // and then repeating the rate loop is the distortion control (outer) loop
@@ -14,9 +15,21 @@ package enc
 // project's own.
 
 // fastLoopPatience is how many iterations outerLoopFast runs past its best
-// pass before it gives up looking for a better one; the Encoder passes it as
-// outerLoopFast's patience.
+// pass before it gives up looking for a better one, until the stall rule
+// lowers it; the Encoder passes it as outerLoopFast's patience.
 const fastLoopPatience = 16
+
+// fastStallCheck and fastStallPatience are the stall rule. At iteration
+// fastStallCheck, if the best pass so far (the one the loop keeps) still has
+// at least as many bands over their threshold as the first pass had, the
+// call's patience drops to fastStallPatience if it was larger. Such a call has
+// usually stopped converging, and the rule trades the excess it might still
+// remove for the codings it would spend. It also stops calls whose later
+// iterations would have removed every band over threshold.
+const (
+	fastStallCheck    = 10
+	fastStallPatience = 4
+)
 
 // slenCap returns the largest scalefactor band b can carry: sfMaxLo in the
 // slen1 bands, sfMaxHi above them.
@@ -136,7 +149,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 
 // outerLoopFast is CoderFast's distortion-control loop for one
 // granule-channel. Its inputs, outputs, caller-owned scratch and memo use are
-// outerLoop's (see its doc comment); it differs in four rules.
+// outerLoop's (see its doc comment); it differs in five rules.
 //
 // Batch: every iteration amplifies the batch worst fixable violators
 // (worstViolators) instead of one. The batch starts at 1, so the loop opens
@@ -168,6 +181,13 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // Patience: the loop stops once patience iterations in a row found no new
 // best pass, on top of outerLoop's exits. The Encoder passes
 // fastLoopPatience; tests pass other values.
+//
+// Stall: at iteration fastStallCheck, when the best pass so far (the one the
+// loop keeps) has at least as many bands over their threshold as the first
+// pass (it has made no progress on that count), patience drops to
+// fastStallPatience if it was larger. The rule reads only this call's own
+// passes and compares integers, so the loop stays a pure function of its
+// inputs.
 func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo, patience int) (iters int) {
 	qc.reset(xr, lay)
 	memo.begin(xr, lay)
@@ -183,6 +203,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 	bestSet := false
 	var bestExcess, bestRatio float64
 	var bestOver, bestIter int
+	firstOver := -1 // bands over their threshold in the first pass
 
 	// pending marks the bands the previous iteration amplified, pendingNoise
 	// their noise just before; this iteration checks them.
@@ -220,6 +241,12 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 		futile := checkPending(&noise, &pending, &pendingNoise, lastBatch == 1, &unfixable, lay)
 
 		excess, ratio, over := maskingMetrics(&noise, xmin, lay)
+		if iters == 1 {
+			firstOver = over
+		}
+		if iters == fastStallCheck && bestOver >= firstOver {
+			patience = min(patience, fastStallPatience)
+		}
 		accept := !futile && (!bestSet || betterPass(excess, ratio, over, bestExcess, bestRatio, bestOver))
 		if fromMemo && (accept || over == 0) {
 			memo.recode(xr, huffBudget, lay, gc, qc)
@@ -232,6 +259,14 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 			bestIter = iters
 			bestExcess, bestRatio, bestOver = excess, ratio, over
 		}
+		// A futile pass never reaches this return: a band is pending only when
+		// worstViolators took it with noise above xmin (amplifyBatch registers
+		// only batch bands, at the noise it was taken at), a futile check means
+		// that noise did not fall, and xmin is fixed for the call, so the band
+		// is still over its threshold and over >= 1. A pass with over == 0
+		// therefore was accepted: its excess is 0, below that of any best pass
+		// (which has over >= 1, or the loop would have returned), or it is the
+		// first pass.
 		if over == 0 {
 			return iters // gc holds the winning (best) pass
 		}

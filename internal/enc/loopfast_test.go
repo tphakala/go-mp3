@@ -158,23 +158,28 @@ func TestOuterLoopFastOpensWithOneBand(t *testing.T) {
 // fastLoopPatience. A futile pass trades the coded detail of bands below their
 // threshold for less excess in the amplified ones, which betterPass does not
 // count against it. They were found by keeping futile passes and listing the
-// seeds whose result then changed; a change to the amplification rule needs
-// them found again the same way.
-var fastFutileSeeds = []struct {
-	seed                uint64
-	gain, part23, iters int
-}{
+// seeds whose result then changed; a change to the amplification rule or to
+// when the loop stops needs them found again the same way.
+var fastFutileSeeds = []fastSeedWant{
 	{7, 247, 3052, 27},
-	{16, 255, 1465, 26},
-	{21, 244, 3593, 20},
+	{16, 255, 1378, 15},
+	{21, 244, 3593, 11},
 	{26, 242, 1662, 8},
-	{64, 255, 799, 54},
+	{74, 255, 717, 23},
 }
 
-// TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.
-func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
+// fastSeedWant is outerLoopFast's expected result on a memoDenseCase seed at
+// fastLoopPatience.
+type fastSeedWant struct {
+	seed                uint64
+	gain, part23, iters int
+}
+
+// checkFastSeeds runs outerLoopFast on each seed and compares its result.
+func checkFastSeeds(t *testing.T, want []fastSeedWant) {
+	t.Helper()
 	qc, memo := new(quantCache), new(codingMemo)
-	for _, f := range fastFutileSeeds {
+	for _, f := range want {
 		c := memoDenseCase(f.seed)
 		var gc, best granuleCoding
 		gc.blockType = c.blockType
@@ -185,13 +190,52 @@ func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
 	}
 }
 
+// TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.
+func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
+	checkFastSeeds(t, fastFutileSeeds)
+}
+
+// fastStallSeeds are memoDenseCase seeds that pin the stall rule, each with
+// outerLoopFast's result (global gain, part23Length, iterations) at
+// fastLoopPatience. Each was listed by running the loop in a changed form and
+// keeping the seeds whose result changed:
+//   - without the rule (seeds 1, 5, 16, 104, which then run 20, 27, 26 and 23
+//     iterations);
+//   - with the check one iteration earlier (1, 3, 104) or later (1, 16, 104, 383);
+//   - with a stall patience of 3 (5, 16, 104) or 5 (5, 16, 104);
+//   - with a strict comparison, so that a best pass equal to the first pass's
+//     count does not stall the call (1, 5, 16, 104);
+//   - with the rule applied to every call, whatever its progress (7, 383),
+//     which pins that a call whose best pass has fewer bands over threshold
+//     than its first pass keeps its patience.
+//
+// A change to the amplification rule or to the other stopping rules needs them
+// found again the same way.
+var fastStallSeeds = []fastSeedWant{
+	{1, 245, 3672, 11},
+	{3, 255, 589, 11},
+	{5, 240, 1360, 15},
+	{7, 247, 3052, 27},
+	{16, 255, 1378, 15},
+	{104, 255, 629, 18},
+	{383, 250, 3105, 26},
+}
+
+// TestOuterLoopFastStallRule pins the results of the seeds above: the loop
+// cuts its patience at iteration fastStallCheck when its best pass has not
+// reduced the bands over threshold below the first pass's count, and only
+// then.
+func TestOuterLoopFastStallRule(t *testing.T) {
+	checkFastSeeds(t, fastStallSeeds)
+}
+
 // TestOuterLoopFastBounds requires every coding outerLoopFast returns to be a
 // legal granule: scalefactors within their slen caps and never negative,
 // subblock_gain at most 7 (and 0 on a long layout), part2+part3 within the
 // budget and the 12-bit field, at most outerLoopMaxIters iterations, and
-// requires patience to be what ends runs early: with a patience as long as
-// the loop, no case stops sooner than at fastLoopPatience and at least one
-// runs longer.
+// requires patience to be what ends runs early: a run with patience
+// outerLoopMaxIters takes no fewer iterations than one with fastLoopPatience,
+// and at least one case takes more.
 func TestOuterLoopFastBounds(t *testing.T) {
 	qc := new(quantCache)
 	longer := 0
@@ -206,7 +250,7 @@ func TestOuterLoopFastBounds(t *testing.T) {
 			t.Fatalf("%s seed %d: %d iterations, want 1 to %d", name, seed, iters, outerLoopMaxIters+1)
 		}
 		if itersAll < iters {
-			t.Fatalf("%s seed %d: %d iterations without a patience stop, %d with it", name, seed, itersAll, iters)
+			t.Fatalf("%s seed %d: %d iterations with patience %d, %d with patience %d", name, seed, itersAll, outerLoopMaxIters, iters, fastLoopPatience)
 		}
 		if itersAll > iters {
 			longer++
@@ -234,9 +278,16 @@ func TestOuterLoopFastBounds(t *testing.T) {
 		check("cap", seed, &c)
 	}
 	if longer == 0 {
-		t.Fatal("no case runs longer without the patience stop: the cases no longer reach it")
+		t.Fatal("no case runs longer with patience outerLoopMaxIters than with fastLoopPatience: the cases no longer reach the patience stop")
 	}
 }
+
+// fastCapSeeds are memoCapCase seeds on which outerLoopFast reaches the
+// scalefac_scale switch. The thresholds of a memoCapCase granule's demanding
+// bands are out of any amplification's reach, so the stall rule can end its
+// loop a few iterations after fastStallCheck, and a case reaches the switch
+// only when its climb is short enough: five of memoRecodeSeeds do not.
+var fastCapSeeds = []uint64{9, 10, 13, 14, 15, 16, 19}
 
 // TestOuterLoopFastClimbsToTheSlenCap requires outerLoopFast to take each
 // demanding band of a memoCapCase granule up to its slen cap and then try the
@@ -250,7 +301,7 @@ func TestOuterLoopFastClimbsToTheSlenCap(t *testing.T) {
 	scaleKey, _ := packScf(&scaleOn)
 
 	qc, memo := new(quantCache), new(codingMemo)
-	for _, seed := range memoRecodeSeeds {
+	for _, seed := range fastCapSeeds {
 		c := memoCapCase(seed)
 		var gc, best granuleCoding
 		outerLoopFast(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, fastLoopPatience)

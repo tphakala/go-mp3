@@ -67,8 +67,8 @@ drive it in a loop and drain at the end:
 e, err := mp3.NewEncoder(mp3.EncoderConfig{
 	SampleRate: 44100,
 	Channels:   2,
-	Bitrate:    128000,              // or leave 0 for the 128 kb/s default
-	Coder:      mp3.CoderExhaustive, // or mp3.CoderFast, or leave 0 for mp3.DefaultCoder
+	Bitrate:    128000,        // or leave 0 for the 128 kb/s default
+	Coder:      mp3.CoderFast, // or mp3.CoderExhaustive, or leave 0 for mp3.DefaultCoder
 })
 if err != nil {
 	log.Fatal(err)
@@ -96,8 +96,8 @@ loop has stopped improving, and re-offers a frame's spare bits in at most two
 attempts; it produces different bytes, and the Coders part of
 [Encoder speed](#encoder-speed) below has its measured speed and quality
 against `CoderExhaustive`. A zero `Coder` selects `mp3.DefaultCoder`, which is
-allowed to change between releases, so name a coder to keep a particular
-search.
+`mp3.CoderFast` and is allowed to change between releases, so name a coder to
+keep a particular search: `mp3.CoderExhaustive` keeps the bytes of v0.4.0.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,
@@ -160,7 +160,7 @@ any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
 
 ### Coders
 
-The table above is for `CoderExhaustive`, the only coder when it was measured. `CoderFast` searches less. It raises a batch of the worst bands per iteration instead of one, stops 16 iterations after its last improvement (the limit drops to 4 at iteration 10 when the pass the loop is keeping has no fewer bands over their masking threshold than the first pass), and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
+The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. It raises a batch of the worst bands per iteration instead of one, stops 16 iterations after its last improvement (the limit drops to 4 at iteration 10 when the pass the loop is keeping has no fewer bands over their masking threshold than the first pass), and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
 
 The speed figures below are instructions retired (in billions, from macOS `/usr/bin/time -l`) by the encode alone, on an Apple silicon arm64 laptop, for the first 30 seconds of each recording from a local corpus (loud and quiet mono recordings, stereo music and a stereo mix): a full run minus a run that only reads the WAV file. Instruction counts repeat to well under 1%, where CPU time on a shared host varies by tens of percent between identical builds, so CPU time is not used here. The last column is each coder's count divided by that of ffmpeg's libmp3lame on the same input (120 seconds of looped input minus a start-up run, scaled to 30 seconds; it includes ffmpeg reading the WAV file). The Intel NUC7 and the Raspberry Pi 5 are not measured for `CoderFast`.
 
@@ -249,6 +249,11 @@ Snapshot (2026-09-05), 128 kbps, decoded output scored against the source:
 | nature soundscape | 4.66 / -0.91         | 4.62 / -0.06       |
 | pygmy owl         | 4.47 / -0.13         | 4.38 / -0.11       |
 
+The snapshot was taken with the search `mp3.CoderExhaustive` now names. There
+is no ViSQOL or PEAQ figure for `mp3.CoderFast`, the default coder; the Coders
+part of [Encoder speed](#encoder-speed) has its objective measurements against
+`CoderExhaustive`.
+
 ViSQOL sometimes favours go-mp3 while PEAQ favours LAME; the PEAQ gap is the
 honest signal that go-mp3's noise shaping still lags LAME. This is a small
 directional sample, not a full benchmark; results vary with material and
@@ -293,7 +298,8 @@ reference encoder, `-lame`, `-visqol` and `-peaq` take explicit binary paths,
 and `-out` and `-json` redirect the two reports. To compare both producers,
 run twice (`-reference lame` and `-reference ffmpeg`) with distinct `-out` and
 `-json` paths. The default grid is the 11 synthetic programs at 44.1 kHz and
-128/192/256/320 kbps, 6 seconds each. `task quality:smoke` runs the same
+128/192/256/320 kbps, 6 seconds each, under the default coder
+(`-coders exhaustive,fast` measures both). `task quality:smoke` runs the same
 end-to-end check CI runs.
 
 ## Streaming decoder (package pcm)

@@ -95,11 +95,13 @@ type Info struct {
 	// from the byte length on a seekable source (the package documentation
 	// says what the estimate counts), and 0 when unknown. Only an exact total
 	// is the stream end for SeekToSample, and only when no frame of the stream
-	// follows the counted frames; an estimate serves Duration and never stops
-	// decoding or seeking. A stream whose counted frames are followed by a
-	// frame of the same format (clips joined back to back) plays those frames
-	// too, so Read emits more than the count: TotalSamples stays the count
-	// taken at construction, and SeekToSample walks past it.
+	// follows the counted frames and the stream holds all of them; an estimate
+	// serves Duration and never stops decoding or seeking. A stream whose
+	// counted frames are followed by a frame of the same format (clips joined
+	// back to back) plays those frames too, so Read emits more than the count:
+	// TotalSamples stays the count taken at construction, and SeekToSample walks
+	// past it. A stream that holds fewer frames than it counts emits fewer, so
+	// the count is an upper bound there, and SeekToSample lands where Read ends.
 	TotalSamples uint64
 	// EncoderDelay and EncoderPadding are the RAW LAME tag fields, 0 when
 	// absent. They are not the window the decoder applies: the tag's delay
@@ -240,7 +242,8 @@ type Decoder struct {
 
 	// totalExact marks that Info.TotalSamples comes from a Xing or VBRI frame
 	// count rather than the byte-length estimate; only an exact total ends a
-	// seek, and only when no frame of the stream follows the counted frames.
+	// seek, and only when no frame of the stream follows the counted frames
+	// and the stream holds all of them.
 	// trailerStart is the source offset where the tags recognized at the
 	// end of a seekable stream begin, or -1 when none were found or the length
 	// could not be measured.
@@ -722,8 +725,8 @@ func (d *Decoder) settle(runsOn bool) {
 // counted frames still ahead are stepped over by their headers, which 16 KiB
 // always covers (the tail trim spans at most 3566 samples). It decides from the
 // bytes buffered, also when the source failed after them. decided is false
-// when a source failure cut the read-ahead short of showing a frame there:
-// finish reports it.
+// when a source failure left the counted frames, or the frame that follows
+// them, incomplete in the buffer: finish reports it.
 func (d *Decoder) framesAfterCount() (runsOn, decided bool) {
 	if d.info.SampleRate == 0 || d.countEnd == math.MaxUint64 || d.firstBitrate == 0 {
 		return false, true

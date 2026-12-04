@@ -93,7 +93,8 @@
 // two do not describe the applied window on their own. Info.TotalSamples is the
 // playable count. Taken from a Xing or VBRI frame count it equals the number of
 // samples per channel Read emits, unless the stream runs on past the counted
-// frames (clips joined back to back), when it stays the first clip's count;
+// frames (clips joined back to back), when it stays the first clip's count, or
+// holds fewer frames than it counts, when it is an upper bound;
 // without one it is estimated from the audio byte length on a seekable source,
 // and it is 0 when the length cannot be measured. The estimate counts frames by dividing the bytes from the first
 // frame to the tags recognized at the end of the stream (leading junk excluded)

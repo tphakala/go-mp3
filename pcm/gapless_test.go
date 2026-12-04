@@ -510,4 +510,58 @@ func TestRunOnDecidedBeforeSourceError(t *testing.T) {
 			t.Errorf("Read emitted %d bytes before the error, want the %d bytes of the joined clips", len(got), len(want))
 		}
 	})
+	t.Run("count end not in view", func(t *testing.T) {
+		// The source fails once, 100 bytes into the clip behind the count: fewer
+		// than a frame of it is in view, so nothing can be decided from the
+		// buffer. The audio up to the window's end is emitted and then the
+		// failure is reported. Nothing is remembered as decided, so a seek past
+		// the count walks the headers (the source reads again) and lands where
+		// a read of the whole stream ends.
+		// The first clip is longer than the decoder's 64 KiB source buffer, so
+		// the failure is met while reading on, after the decoder was built.
+		long := encodeClip(t, 8*44100, 440, 44100)
+		short := encodeClip(t, 2000, 880, 44100)
+		joined := slices.Concat(long, short)
+		wantJoined := decodeBytes(t, slices.Concat(setInfoFrameCount(t, long, 0), short))
+		src := &failOnceSeeker{Reader: bytes.NewReader(joined), failAt: int64(len(long)) + 100, err: errSource}
+		d, err := NewDecoder(src)
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		src.armed = true
+		got, err := readAllFromDecoder(d)
+		if !errors.Is(err, errSource) {
+			t.Fatalf("Read ended with %v, want the source's error", err)
+		}
+		if want := decodeBytes(t, long); !bytes.Equal(got, want) {
+			t.Fatalf("Read emitted %d bytes before the error, want the %d bytes up to the end of the window", len(got), len(want))
+		}
+		wantEnd := int64(len(wantJoined) / bytesPerS16Sample)
+		if landed, err := d.SeekToSample(wantEnd + 1000); err != nil || landed != wantEnd {
+			t.Fatalf("SeekToSample past the count = (%d, %v), want (%d, nil), where a read of the whole stream ends", landed, err, wantEnd)
+		}
+	})
+}
+
+// failOnceSeeker is a seekable source that, once armed, fails the first read
+// that starts at or after failAt with err, and reads normally from then on, as
+// a source with a transient failure does. Reads before failAt stop there.
+type failOnceSeeker struct {
+	*bytes.Reader
+	failAt int64
+	err    error
+	armed  bool
+	failed bool
+}
+
+func (f *failOnceSeeker) Read(p []byte) (int, error) {
+	pos := f.Size() - int64(f.Len())
+	if f.armed && !f.failed {
+		if pos >= f.failAt {
+			f.failed = true
+			return 0, f.err
+		}
+		p = p[:min(int64(len(p)), f.failAt-pos)]
+	}
+	return f.Reader.Read(p)
 }

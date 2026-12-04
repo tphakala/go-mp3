@@ -1328,54 +1328,67 @@ func mustOpen(t *testing.T, path string) *os.File {
 // and without its LAME window) before the counted frames end, at a frame
 // boundary and inside a frame. The count is more than the stream holds, so a
 // seek to or past it lands where Read ends, not at the count, and the next
-// read is io.EOF.
+// read is io.EOF. With a LAME padding of 2500 the window's end lies two frames
+// before the count end, so a cut in the last frame still holds every sample
+// the window keeps: the stream ends at the window, as Read does, not where its
+// frames end.
 func TestSeekPastCountOfShortStream(t *testing.T) {
 	tagged := readFixture(t, sine44s128) // Info and LAME tag
 	xingOnly := bytes.Clone(tagged)
 	info := bytes.Index(xingOnly, []byte("Info"))
 	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	delay, err := NewDecoder(bytes.NewReader(tagged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	widePadding := setLAMEWindow(t, tagged, delay.Info().EncoderDelay, 2500)
 	starts := frameStarts(tagged)
-	for _, src := range []struct {
+	last := starts[len(starts)-1]
+	type row struct {
 		name string
 		data []byte
-	}{{"info and lame", tagged}, {"info only", xingOnly}} {
-		for _, cut := range []struct {
-			name string
-			at   int
-		}{
-			{"at a frame boundary", starts[40]},
-			{"inside a frame", starts[40] + 100},
-		} {
-			t.Run(src.name+"/"+cut.name, func(t *testing.T) {
-				stream := bytes.Clone(src.data[:cut.at])
-				d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+		at   int
+		// inWindow marks a cut that leaves every sample the LAME window keeps.
+		inWindow bool
+	}
+	rows := []row{
+		{"info and lame/at a frame boundary", tagged, starts[40], false},
+		{"info and lame/inside a frame", tagged, starts[40] + 100, false},
+		{"info only/at a frame boundary", xingOnly, starts[40], false},
+		{"info only/inside a frame", xingOnly, starts[40] + 100, false},
+		{"wide padding/last frame cut off", widePadding, last, true},
+		{"wide padding/inside the last frame", widePadding, last + 100, true},
+	}
+	for _, cut := range rows {
+		t.Run(cut.name, func(t *testing.T) {
+			stream := bytes.Clone(cut.data[:cut.at])
+			d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := int64(d.Info().TotalSamples)
+			out, readErr := readAllFromDecoder(d) // a cut frame ends it with the truncation error
+			ch := d.Info().Channels
+			emitted := int64(len(out) / ch / bytesPerF32Sample)
+			if cut.inWindow != (emitted == total) || emitted > total {
+				t.Fatalf("precondition: Read emits %d samples of the %d counted; a cut inside the window's end should emit them all, any other fewer", emitted, total)
+			}
+			whole := float32BytesFromLE(t, out)
+			for _, target := range []int64{emitted - 100, total, total + 500, math.MaxInt64} {
+				sd, err := NewDecoder(bytes.NewReader(stream), WithF32())
 				if err != nil {
 					t.Fatal(err)
 				}
-				total := int64(d.Info().TotalSamples)
-				out, readErr := readAllFromDecoder(d) // a cut frame ends it with the truncation error
-				ch := d.Info().Channels
-				emitted := int64(len(out) / ch / bytesPerF32Sample)
-				if emitted >= total {
-					t.Fatalf("precondition: Read emits %d samples, want fewer than the %d counted", emitted, total)
+				landed, err := sd.SeekToSample(target)
+				if want := min(target, emitted); err != nil || landed != want {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil) (Read emits %d, the count is %d)", target, landed, err, want, emitted, total)
 				}
-				whole := float32BytesFromLE(t, out)
-				for _, target := range []int64{emitted - 100, total, total + 500, math.MaxInt64} {
-					sd, err := NewDecoder(bytes.NewReader(stream), WithF32())
-					if err != nil {
-						t.Fatal(err)
-					}
-					landed, err := sd.SeekToSample(target)
-					if want := min(target, emitted); err != nil || landed != want {
-						t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil) (Read emits %d, the count is %d)", target, landed, err, want, emitted, total)
-					}
-					tail, tailErr := readAllFromDecoder(sd)
-					if wantErr := readErr != nil && landed < emitted; wantErr != (tailErr != nil) {
-						t.Fatalf("Read after SeekToSample(%d) ended with %v; the full Read ended with %v", target, tailErr, readErr)
-					}
-					assertF32Equal(t, float32BytesFromLE(t, tail), whole[landed*int64(ch):], fmt.Sprintf("post-seek decode at %d", target))
+				tail, tailErr := readAllFromDecoder(sd)
+				if wantErr := readErr != nil && landed < emitted; wantErr != (tailErr != nil) {
+					t.Fatalf("Read after SeekToSample(%d) ended with %v; the full Read ended with %v", target, tailErr, readErr)
 				}
-			})
-		}
+				assertF32Equal(t, float32BytesFromLE(t, tail), whole[landed*int64(ch):], fmt.Sprintf("post-seek decode at %d", target))
+			}
+		})
 	}
 }

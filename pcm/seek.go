@@ -329,7 +329,9 @@ func (d *Decoder) reseek(pos int64) error {
 // gapless trim or output packing. SeekToSample uses it to prime decoder state
 // and to fetch the landing frame. Every frame it decodes is one the header walk
 // located at the start of the buffer, so the decoder is handed exactly that
-// frame when its header sizes it and it lies complete (see soleFrame).
+// frame when its header sizes it and it lies complete (see soleFrame). A frame
+// whose header cannot size it (a free-format frame 0) is handed the wide
+// resync window instead, so the decoder sees the headers that follow it.
 //
 // It decodes before looking at a latched read error, so a frame already
 // buffered decodes even when the source failed after it. When no frame decodes,
@@ -338,6 +340,14 @@ func (d *Decoder) reseek(pos int64) error {
 // mp3.ErrCorruptStream when the bytes the walk located are not a frame.
 func (d *Decoder) decodeRawFrame() (int, mp3.FrameInfo, error) {
 	d.fill()
+	// The only frame the walk hands over that its header cannot size is a
+	// free-format frame 0. The decoder sizes one only with the headers that
+	// follow it in view (minimp3 needs a third header, tools/oracle/minimp3.h:
+	// 1681-1687), and a frame of more than about half of maxFrameBytes leaves
+	// fewer than that in the small window, so widen it.
+	if _, ok := frameLength(d.frameBuf); !ok {
+		d.fillTo(resyncWindowBytes)
+	}
 	srcErr := d.readErr != nil && !errors.Is(d.readErr, io.EOF)
 	if len(d.frameBuf) == 0 {
 		if srcErr {

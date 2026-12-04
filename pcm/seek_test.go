@@ -2,12 +2,15 @@ package pcm
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -705,6 +708,61 @@ func TestSeekFreeFormatUnsupported(t *testing.T) {
 	}
 	if !bytes.Equal(again, want) {
 		t.Fatalf("decode after SeekToSample(0) differs from clean decode: got %d bytes, want %d", len(again), len(want))
+	}
+}
+
+// TestSeekFreeFormatLargeFramesCompat seeks to the start of a free-format
+// stream whose frames are more than half of maxFrameBytes (lame's 450 kbps
+// free-format output at 44.1 kHz). The decoder sizes a free-format frame only
+// with the next frames' headers in view, so a decode window of one maxFrameBytes
+// fill, which holds fewer than two such frames, cannot size frame 0 and the
+// seek fails (latched, as any failure after the reseek). SeekToSample(0) and
+// SeekToSample(1) must land and read what a full decode reads from there.
+func TestSeekFreeFormatLargeFramesCompat(t *testing.T) {
+	lame := requirePCMCompatBinary(t, "lame")
+	const rate, channels = 44100, 2
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.pcm")
+	out := filepath.Join(dir, "free.mp3")
+	if err := os.WriteFile(in, genSineS16(rate, channels, 440, rate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), compatCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, lame, "--quiet", "-r", "-s", "44.1", "--bitwidth", "16",
+		"--signed", "--little-endian", "-m", "j", "--freeformat", "-b", "450", in, out)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lame failed: %v\n%s", err, msg)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := decodeAllBytes(t, bytes.NewReader(raw))
+
+	d, err := NewDecoder(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	if _, ok := frameLength(raw[d.audioStart:]); ok {
+		t.Fatalf("frame 0 at %d is sized by its header; the stream is not free-format", d.audioStart)
+	}
+	if d.firstFrameBytes <= maxFrameBytes/2 {
+		t.Fatalf("first frame is %d bytes, want more than %d so the steady fill cannot hold two", d.firstFrameBytes, maxFrameBytes/2)
+	}
+	frameBytes := d.Info().Channels * bytesPerS16Sample
+	for _, sample := range []int64{0, 1} {
+		landed, err := d.SeekToSample(sample)
+		if err != nil || landed != sample {
+			t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", sample, landed, err, sample)
+		}
+		got, err := readAllFromDecoder(d)
+		if err != nil {
+			t.Fatalf("Read after SeekToSample(%d): %v", sample, err)
+		}
+		if !bytes.Equal(got, want[int(sample)*frameBytes:]) {
+			t.Fatalf("Read after SeekToSample(%d) = %d bytes, want the last %d bytes of the full decode", sample, len(got), len(want)-int(sample)*frameBytes)
+		}
 	}
 }
 

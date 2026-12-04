@@ -367,6 +367,21 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 	// A padding under the 529-sample decoder delay leaves no tail trim, so
 	// the first clip's window ends exactly where its counted frames do.
 	aNoTail := setLAMEWindow(t, a, mp3.EncoderDelay, 0)
+	// 320 kbps frames are about 1044 bytes, and a padding of 3500 puts the
+	// tail trim 2971 samples before the count end, so the check for a clip
+	// after the counted frames steps over two of them and then needs the
+	// next clip's whole first frame: 2 * 1044 + 1044 bytes, past the 2880-byte
+	// steady decode window.
+	wideClip := func(samples, freq int) []byte {
+		var buf bytes.Buffer
+		cfg := Config{SampleRate: 44100, Channels: 1, Bitrate: 320000}
+		if err := EncodeInterleaved(&buf, cfg, genSineS16(samples, 1, freq, 44100)); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	wideA := setLAMEWindow(t, wideClip(44100, 440), mp3.EncoderDelay, 3500)
+	wideB := wideClip(30870, 880)
 
 	tests := []struct {
 		name        string
@@ -379,6 +394,7 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 		{"tagless clip follows", a, bAudio, true},
 		{"tagged clip follows a window without a tail trim", aNoTail, b, true},
 		{"clip at another sample rate follows", a, c, false},
+		{"320 kbps frames, tail trim spanning two of them", wideA, wideB, true},
 	}
 	for _, tc := range tests {
 		stream := slices.Concat(tc.first, tc.rest)
@@ -488,15 +504,15 @@ func TestResetClearsRunOnDecision(t *testing.T) {
 
 // TestRunOnDecidedBeforeSourceError reads clips joined back to back from a
 // source that fails right after its last byte, close enough behind the first
-// clip's count that the look-ahead for a following frame meets the failure with
-// the second clip already buffered. The buffered bytes decide: the second clip
-// plays, and the failure is reported after it.
+// clip's count that the read-ahead meets the failure with the second clip
+// already buffered. The buffered bytes decide: the second clip plays, and the
+// failure is reported after it.
 func TestRunOnDecidedBeforeSourceError(t *testing.T) {
 	a := encodeClip(t, 44100, 440, 44100)
 	errSource := errors.New("source failed")
 
 	t.Run("second clip buffered", func(t *testing.T) {
-		short := encodeClip(t, 2000, 880, 44100) // a few frames, well inside the 16 KiB look-ahead
+		short := encodeClip(t, 2000, 880, 44100) // a few frames, all buffered when the source fails
 		want := decodeBytes(t, slices.Concat(setInfoFrameCount(t, a, 0), short))
 		d, err := NewDecoder(errAtEOFReader{bytes.NewReader(slices.Concat(a, short)), errSource})
 		if err != nil {

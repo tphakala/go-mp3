@@ -326,6 +326,40 @@ func TestResetNoAllocs(t *testing.T) {
 	}
 }
 
+// TestResetDropsEarlierOptions pins that a Reset without options does not keep
+// the ones the Decoder was built or last reset with, and one with options
+// applies them: float32 output is twice the size of the S16 default.
+func TestResetDropsEarlierOptions(t *testing.T) {
+	raw := readFixture(t, sine44s32)
+	readAll := func(d *Decoder) int {
+		t.Helper()
+		b, err := io.ReadAll(d)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		return len(b)
+	}
+
+	d, err := NewDecoder(bytes.NewReader(raw), WithF32())
+	if err != nil {
+		t.Fatalf("NewDecoder: %v", err)
+	}
+	f32 := readAll(d)
+	if err := d.Reset(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	s16 := readAll(d)
+	if s16 == 0 || f32 != 2*s16 {
+		t.Fatalf("WithF32 output = %d bytes, default output after Reset without options = %d, want twice the size", f32, s16)
+	}
+	if err := d.Reset(bytes.NewReader(raw), WithF32()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if got := readAll(d); got != f32 {
+		t.Errorf("Reset with WithF32 output = %d bytes, want %d", got, f32)
+	}
+}
+
 // TestDecoderXingDurationAndFirstFrame decodes a fixture whose first frame
 // is a LAME Xing/Info tag (l3-nonstandard-sin1k0db_lame_vbrtag.bit) and
 // checks two things Task 1 could not: TotalSamples is derived from the tag,

@@ -681,11 +681,11 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 // TestDecodeFrameAppendAndRetry checks a streaming caller that appends to a
 // buffer after a call that found no frame and retries at the same position.
 // The first call's data begins with a frame cut short, so the miss does not
-// say that data may start anywhere: the walk over the full buffer must decode
+// say that data may start anywhere: the walk over the full buffer of each row below must decode
 // the same frames, sample for sample, as a new Decoder's walk over it. The rows
 // are a lone frame before junk and before two stray bytes (too few for a
 // header), and, with the search step already used, two frames before junk and
-// one before a tag, which only the lead step can still supply.
+// one before a tag, which only the lead step can still supply; no row has the search step as the retry's only route.
 func TestDecodeFrameAppendAndRetry(t *testing.T) {
 	const cut = 100 // of the 144 bytes of a frame of sine44s_32
 	data, offs := fixtureFrames(t, sine44s32Fixture)

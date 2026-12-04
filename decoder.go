@@ -123,7 +123,7 @@ func NewDecoder() *Decoder {
 // data may start anywhere, so this step is taken then only when data begins
 // with a recognized tag, or when that call's data began with the header of a
 // Layer III frame (not free format) that ran past its end, so that a retry
-// with more data appended decodes as a fresh Decoder decodes it. Second, only
+// with more data appended gets this step as a fresh Decoder does. Second, only
 // when minimp3 finds no frame in data: a run of 2 to 10 frames at the start
 // of data or right after its leading tags, whatever follows it; a run anywhere
 // in data that ends where a recognized tag begins; or a single frame that
@@ -162,9 +162,9 @@ func NewDecoder() *Decoder {
 //     garbage, an ID3 tag, or trailing padding). This is normal,
 //     not an error; err is nil, and the caller advances by info.FrameBytes
 //     as usual (a streaming caller would instead append more data and retry,
-//     since nothing conclusive was found; that retry decodes as a fresh
-//     Decoder when this call's data began with a frame cut short, and may
-//     decode less otherwise for a stream without a leading tag, as listed
+//     since nothing conclusive was found; that retry gets the first step, as
+//     a fresh Decoder does, when this call's data began with a frame cut
+//     short; a stream without a leading tag may still decode less, as listed
 //     above).
 //   - n == 0, info.FrameBytes > 0, info.Layer == 3: a Layer III frame was
 //     found and consumed but produced no samples. This is normal during

@@ -90,7 +90,7 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 	if len(jobs) != 4 {
 		t.Fatalf("built %d jobs, want 4 (2 programs x 2 bitrates x 1 coder)", len(jobs))
 	}
-	// Dense 1-based indices in program-major, then bitrate, then coder order.
+	// Dense 1-based indices in program-major, then bitrate, order.
 	want := []struct {
 		idx  int
 		name string
@@ -113,6 +113,52 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 		t.Error("program a's two bitrate jobs do not share the same reference backing array")
 	}
 	if &jobs[0].ref[0][0] == &jobs[2].ref[0][0] {
+		t.Error("programs a and b unexpectedly share a reference")
+	}
+}
+
+// TestBuildJobsCoderInnermost: the coder is the innermost loop, so the coders
+// of one (program, bitrate) are adjacent, and every coder case of a program
+// shares that program's reference. Two distinct coder values are needed to see
+// the order; coderName falls back to the number for the one the tool does not
+// know.
+func TestBuildJobsCoderInnermost(t *testing.T) {
+	other := mp3.Coder(100)
+	o := &options{
+		rates:    []int{44100},
+		bitrates: []int{128, 320},
+		coders:   []mp3.Coder{mp3.CoderExhaustive, other},
+		programs: []quality.Program{
+			{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
+			{Name: "b", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
+		},
+		seconds: 1,
+	}
+	jobs := buildJobs(t.Context(), o, io.Discard)
+	want := []struct {
+		name  string
+		kbps  int
+		coder mp3.Coder
+	}{
+		{"a", 128, mp3.CoderExhaustive}, {"a", 128, other}, {"a", 320, mp3.CoderExhaustive}, {"a", 320, other},
+		{"b", 128, mp3.CoderExhaustive}, {"b", 128, other}, {"b", 320, mp3.CoderExhaustive}, {"b", 320, other},
+	}
+	if len(jobs) != len(want) {
+		t.Fatalf("built %d jobs, want %d", len(jobs), len(want))
+	}
+	for i, w := range want {
+		j := jobs[i]
+		if j.idx != i+1 || j.spec.Program.Name != w.name || j.spec.Kbps != w.kbps || j.spec.Coder != w.coder {
+			t.Errorf("job %d = {idx %d %s %d coder %d}, want {idx %d %s %d coder %d}",
+				i, j.idx, j.spec.Program.Name, j.spec.Kbps, j.spec.Coder, i+1, w.name, w.kbps, w.coder)
+		}
+	}
+	for i := 1; i < 4; i++ {
+		if &jobs[0].ref[0][0] != &jobs[i].ref[0][0] {
+			t.Errorf("job %d does not share program a's reference", i)
+		}
+	}
+	if &jobs[0].ref[0][0] == &jobs[4].ref[0][0] {
 		t.Error("programs a and b unexpectedly share a reference")
 	}
 }

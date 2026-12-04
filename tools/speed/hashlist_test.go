@@ -89,6 +89,51 @@ func TestParseHashListKeysByCoder(t *testing.T) {
 	}
 }
 
+// -check encodes each line with the coder the line names, and -record writes
+// one line per coder it is given. The list knows one working coder so far, so
+// the test registers a second name whose number the encoder rejects: a line
+// naming it must come out as an error, whatever coder is the default or first.
+func TestCheckAndRecordUseEachCoder(t *testing.T) {
+	const other = "other"
+	saved := coderNames
+	coderNames = append(slices.Clone(coderNames), coderEntry{mp3.Coder(100), other})
+	t.Cleanup(func() { coderNames = saved })
+
+	f := newCheckFixture(t)
+	b, err := os.ReadFile(f.list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var otherLine string
+	for l := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+		if strings.HasPrefix(l, fileA+" ") {
+			otherLine = strings.Replace(l, " "+exhaustive+" ", " "+other+" ", 1)
+		}
+	}
+	if otherLine == "" {
+		t.Fatalf("no line for %s in the recorded list:\n%s", fileA, b)
+	}
+	if err := os.WriteFile(f.list, append(b, []byte(otherLine+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.check(t)
+	if code != exitFailed || !hasLine(out, "ok "+fileA+" 1 64 "+exhaustive) || !hasLine(out, "error "+fileA+" 1 64 "+other+":") {
+		t.Errorf("exit %d, want 1 with ok for exhaustive and an error for %s:\n%s", code, other, out)
+	}
+
+	var rec, errb bytes.Buffer
+	args := []string{flagRecord, flagSecs, "1", flagBitrates, "64", flagCoders, exhaustive + "," + other, filepath.Join(f.dir, fileA)}
+	if code := run(t.Context(), args, &rec, &errb); code != exitFailed {
+		t.Errorf("record exit %d, want 1 (one coder cannot encode)", code)
+	}
+	if n := strings.Count(rec.String(), "\n"); n != 1 || !strings.Contains(rec.String(), " "+exhaustive+" ") {
+		t.Errorf("record wrote %d lines, want the one exhaustive line:\n%s", n, rec.String())
+	}
+	if !strings.Contains(errb.String(), "("+other+")") {
+		t.Errorf("record never tried the second coder:\n%s", errb.String())
+	}
+}
+
 // checkFixture is three short mono files and a list recorded from them.
 type checkFixture struct {
 	dir, list string

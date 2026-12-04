@@ -292,7 +292,8 @@ func bandMinGain(bandMax float64, extra int) int {
 // is the exact negation of the quantizer's per-band exponent, so
 // stepQ((gg-quantGainBase)-extra) is the exact inverse of the step that
 // produced ix: pow43[|ix[i]|]*that inverse is the dequantized magnitude the
-// decoder would reconstruct at this gg and sf, not an approximation.
+// decoder would reconstruct at this gg and sf, not an approximation. Each
+// band's sum is bandNoise, which quantCache.noiseOf also uses.
 //
 // The dequant-error arithmetic (pow43 lookup, difference, square, running
 // sum) is FMA-blocked: float64(diff*diff) forces the squared difference to
@@ -305,14 +306,22 @@ func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *b
 	for sfb := range lay.nBands {
 		inv := stepQ((gg - quantGainBase) - sf.bandExtraQuarters(sfb, lay))
 		end := i + lay.width[sfb]
-		sum := 0.0
-		for ; i < end; i++ {
-			dequant := float64(pow43[abs32(ix[i])] * inv)
-			diff := math.Abs(xr[i]) - dequant
-			sum += float64(diff * diff)
-		}
-		noise[sfb] = sum
+		noise[sfb] = bandNoise(xr[i:end], ix[i:end], inv)
+		i = end
 	}
+}
+
+// bandNoise is one band's term of noiseGranule: the summed squared difference
+// between |xr| and the dequantized magnitude pow43[|ix|]*inv, in line order.
+// The two float64 conversions are the FMA blocks described above.
+func bandNoise(xr []float64, ix []int32, inv float64) float64 {
+	sum := 0.0
+	for i, x := range xr {
+		dequant := float64(pow43[abs32(ix[i])] * inv)
+		diff := math.Abs(x) - dequant
+		sum += float64(diff * diff)
+	}
+	return sum
 }
 
 // spectrumPartition is the rzero/count1/big-values split of a quantized

@@ -423,9 +423,9 @@ func bigValuesPrefixCostGo(ix *[576]int32, pb *[40]int, lay *bandLayout, prefixC
 // documents.
 //
 // This is the table-returning form the three final region costings need. The
-// range search in chooseRegions, which needs only the minimum cost and not the
-// table, uses rangeCostMin instead, whose SIMD reduction is the payoff of the
-// band-major layout.
+// range search in chooseRegionsWithin, which needs only the minimum cost and
+// not the table, uses rangeCostMin instead, whose SIMD reduction is the payoff
+// of the band-major layout.
 func rangeCost(prefixCost *[40][32]int32, pb *[40]int, a, b int) (cost int, table uint8) {
 	if pb[a] == pb[b] {
 		return 0, 0
@@ -462,23 +462,36 @@ func rangeCostMin(prefixCost *[40][32]int32, pb *[40]int, a, b int) int {
 // cheaper of table A and table B, and which table that is (0 = A,
 // 1 = B). partitionSpectrum guarantees every quad element's magnitude is
 // 0 or 1 here, so the presence pattern (which elements are nonzero) IS
-// the magnitude pattern.
+// the magnitude pattern, and an element's low bit is its presence.
 func count1Cost(ix *[576]int32, part spectrumPartition) (bitsCost int, table uint8) {
 	start := part.bigValues * 2
-	costA, costB := 0, 0
-	for i := range part.count1 {
-		base := start + 4*i
-		v, w, x, y := ix[base], ix[base+1], ix[base+2], ix[base+3]
-		idx := quadIndex(v, w, x, y)
-		signBits := quadSignBits(v, w, x, y)
-		costA += int(count1A[idx].len) + signBits
-		costB += 4 + signBits
+	quads := ix[start : start+4*part.count1]
+	costA, signs := 0, 0
+	for len(quads) >= 4 {
+		// Every element is -1, 0 or 1 here, so its low bit is its presence.
+		idx := int(quads[0]&1)<<3 | int(quads[1]&1)<<2 | int(quads[2]&1)<<1 | int(quads[3]&1)
+		costA += int(count1ALenSigns[idx])
+		signs += int(count1Signs[idx])
+		quads = quads[4:]
 	}
+	costB := 4*part.count1 + signs
 	if costA <= costB {
 		return costA, 0
 	}
 	return costB, 1
 }
+
+// count1ALenSigns[idx] is table A's codeword length plus the sign bits of the
+// count1 quad with presence pattern idx (quadIndex), and count1Signs[idx] the
+// sign bits alone; table B costs 4 plus the sign bits.
+var count1ALenSigns, count1Signs = func() (a, s [16]uint8) {
+	for idx := range 16 {
+		n := mbits.OnesCount8(uint8(idx))
+		a[idx] = count1A[idx].len + uint8(n)
+		s[idx] = uint8(n)
+	}
+	return a, s
+}()
 
 // quadIndex packs a count1 quad's presence pattern (1 for nonzero) into
 // the v<<3|w<<2|x<<1|y index count1A is keyed by, ISO Table B.7's count1
@@ -498,14 +511,6 @@ func quadIndex(v, w, x, y int32) int {
 		idx |= 1
 	}
 	return idx
-}
-
-// quadSignBits counts how many of a count1 quad's four elements are
-// nonzero, i.e. how many sign bits l3Huffman's count1 walk reads for it
-// (internal/dec/huffman.go). That is the number of set bits in the
-// presence index quadIndex builds.
-func quadSignBits(v, w, x, y int32) int {
-	return mbits.OnesCount8(uint8(quadIndex(v, w, x, y)))
 }
 
 // regionBounds converts region0Count/region1Count (ISO side-info
@@ -530,10 +535,46 @@ func regionBounds(region0Count, region1Count, nBands int) (a, c int) {
 // bands) keeps every explored split within lay's real coding bands; a
 // wider search would only reach nominal boundaries that already saturate to
 // lay.nBands via pairBoundaries' clamp, so nothing optimal is excluded.
+//
+// The search itself is chooseRegionsWithin, uncapped here.
 func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regionInfo {
+	c1Bits, c1Table := count1Cost(ix, part)
+	ri, _ := chooseRegionsWithin(ix, part, lay, c1Bits, c1Table, impossibleCost-1)
+	return ri
+}
+
+// chooseRegionsWithin is chooseRegions given the count1 cost (c1Bits, c1Table
+// as count1Cost returns them) and a cap on the big-values bits: it returns the
+// split chooseRegions would pick and true when that split's big-values cost is
+// at most capBits, and false otherwise (the returned regionInfo is then not a
+// coding). capBits impossibleCost-1 never binds: every split of magnitudes up
+// to maxQuant costs less than impossibleCost.
+//
+// The search prunes without changing the winner. bandFloor[k] sums, over the
+// coding bands below k, each band's cheapest single table, so the cheapest
+// table of any range [a, b) costs at least bandFloor[b]-bandFloor[a] (a
+// minimum of sums is at least the sum of minima). The running best is replaced
+// only by a strictly smaller total, so a split whose floor already reaches it
+// cannot win and is never costed; the first split that does win is the same
+// one the plain search finds, ties included. Starting the running best at
+// capBits+1 prunes every split over the cap from the start.
+func chooseRegionsWithin(ix *[576]int32, part spectrumPartition, lay *bandLayout, c1Bits int, c1Table uint8, capBits int) (regionInfo, bool) {
 	pb := pairBoundaries(lay, part.bigValues)
 	var prefixCost [40][32]int32
 	bigValuesPrefixCost(ix, &pb, lay, &prefixCost)
+	n := lay.nBands
+
+	// bandFloor is indexed up to n, which reaches 39 for a blockLong-typed
+	// granule over a short layout, so it is sized [40] like pb (AGENTS.md rule 9).
+	var bandFloor [40]int
+	for k := range n {
+		bandFloor[k+1] = bandFloor[k] + rangeCostMin(&prefixCost, &pb, k, k+1)
+	}
+	limit := min(capBits+1, impossibleCost)
+	bestBits := limit
+	if bandFloor[n] >= bestBits {
+		return regionInfo{}, false
+	}
 
 	// Every combo the bound admits has r0+r1+2 <= lay.nBands, so regionBounds
 	// never clamps it: a = r0+1 and c = r0+r1+2. Each middle range [a, c) is
@@ -543,8 +584,10 @@ func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regi
 	// memoized by c in tail. A middle range that ends at lay.nBands is also a
 	// tail range and is costed in both roles, which is 162 rangeCostMin calls
 	// for the 22-band long layout where a memo over every (a, b) pair would make
-	// 159. The bound makes both loops stop at the first combo it rejects, so
-	// they break instead of skipping each rejected combo.
+	// 159; that is the count without pruning, and the band floor and the cap
+	// skip the ranges of a split that cannot win. The nBands bound makes both
+	// loops stop at the first combo it rejects, so they break instead of skipping each
+	// rejected combo.
 	//
 	// tail is indexed by c = r0+r1+2, which the loop bounds r0 <= 15 and
 	// r1 <= 7 keep within 24 (within [2, 22] on the production long-block
@@ -561,10 +604,8 @@ func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regi
 	// Issue #48 proposed carrying the table through the memo instead, judging
 	// it negligible; measured on the frame benchmarks it is a 6% per-frame
 	// REGRESSION, so the proposal was dropped rather than applied.
-	n := lay.nBands
 	var tail [40]int
 	var tailSet [40]bool
-	bestBits := impossibleCost
 	var bestR0, bestR1, bestA, bestC int
 	for r0 := range 16 {
 		a := r0 + 1
@@ -572,13 +613,23 @@ func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regi
 			break
 		}
 		head := rangeCostMin(&prefixCost, &pb, 0, a)
+		if head+bandFloor[n]-bandFloor[a] >= bestBits {
+			continue
+		}
 		for r1 := range 8 {
 			c := a + r1 + 1
 			if c > n {
 				break
 			}
+			floor := head + bandFloor[c] - bandFloor[a]
 			if !tailSet[c] {
+				if floor+bandFloor[n]-bandFloor[c] >= bestBits {
+					continue
+				}
 				tail[c], tailSet[c] = rangeCostMin(&prefixCost, &pb, c, n), true
+			}
+			if floor+tail[c] >= bestBits {
+				continue
 			}
 			total := head + rangeCostMin(&prefixCost, &pb, a, c) + tail[c]
 			if total < bestBits {
@@ -587,21 +638,20 @@ func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regi
 			}
 		}
 	}
+	if bestBits == limit && capBits < impossibleCost-1 {
+		return regionInfo{}, false
+	}
 
 	cost0, t0 := rangeCost(&prefixCost, &pb, 0, bestA)
 	cost1, t1 := rangeCost(&prefixCost, &pb, bestA, bestC)
 	cost2, t2 := rangeCost(&prefixCost, &pb, bestC, lay.nBands)
-	best := regionInfo{
+	return regionInfo{
 		region0Count: bestR0,
 		region1Count: bestR1,
 		tableSelect:  [3]uint8{t0, t1, t2},
-		bits:         cost0 + cost1 + cost2,
-	}
-
-	c1Bits, c1Table := count1Cost(ix, part)
-	best.count1Table = c1Table
-	best.bits += c1Bits
-	return best
+		bits:         cost0 + cost1 + cost2 + c1Bits,
+		count1Table:  c1Table,
+	}, true
 }
 
 // chooseRegionsWS picks per-table costs for a window-switching granule's
@@ -627,6 +677,13 @@ func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regi
 // consumed by writeSpectrum, and writeSideInfo's window-switching branch
 // never emits them to the bitstream.
 func chooseRegionsWS(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockType int) regionInfo {
+	c1Bits, c1Table := count1Cost(ix, part)
+	return chooseRegionsWSC1(ix, part, lay, blockType, c1Bits, c1Table)
+}
+
+// chooseRegionsWSC1 is chooseRegionsWS given the count1 cost (c1Bits, c1Table
+// as count1Cost returns them).
+func chooseRegionsWSC1(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockType, c1Bits int, c1Table uint8) regionInfo {
 	a := 8
 	if blockType == blockShort {
 		a = 9
@@ -640,17 +697,13 @@ func chooseRegionsWS(ix *[576]int32, part spectrumPartition, lay *bandLayout, bl
 	cost0, t0 := rangeCost(&prefixCost, &pb, 0, a)
 	cost1, t1 := rangeCost(&prefixCost, &pb, a, lay.nBands)
 
-	ri := regionInfo{
+	return regionInfo{
 		region0Count: a - 1,
 		region1Count: lay.nBands, // saturates regionBounds' c to lay.nBands: no region 2
 		tableSelect:  [3]uint8{t0, t1, t1},
-		bits:         cost0 + cost1,
+		bits:         cost0 + cost1 + c1Bits,
+		count1Table:  c1Table,
 	}
-
-	c1Bits, c1Table := count1Cost(ix, part)
-	ri.count1Table = c1Table
-	ri.bits += c1Bits
-	return ri
 }
 
 // writeSpectrum emits the Huffman-coded spectrum (big values then count1)

@@ -258,7 +258,7 @@ type Encoder struct {
 	pad         paddingState
 	gr          [2][2]granuleCoding
 	bestScratch granuleCoding // outerLoop's caller-owned best-pass scratch
-	qc          quantCache    // outerLoop's quantization cache (about 0.9 MB, reset per call)
+	qc          quantCache    // outerLoop's quantization cache (about 1.0 MB, reset per call)
 	memo        codingMemo    // outerLoop's coding memo (about 50 KB, begun per call)
 	esc         escState      // codeFrame's masking-driven escalation scratch (Stage 2)
 
@@ -323,7 +323,8 @@ const maskEscalationMaxCalls = 64
 // Encoder value and re-seeded at the start of every masking-driven
 // escalation (design decision 9, third revision): the cross-budget
 // best-pass cache (best[i] plus its cached bestExcess/bestRatio/bestOver
-// metrics, ordered by loop.go's betterPass) that guarantees escalation is
+// metrics, ordered by loop.go's betterPass; escalateForMasking seeds best[i]
+// and codeFrame's stage-1 loop seeds the metrics) that guarantees escalation is
 // monotone non-worsening per granule-channel and doubles as the kept
 // coding's current over-count (bestOver[i] == 0 means satisfied, since
 // gr[i] always equals best[i]); parked marks a granule-channel the main
@@ -360,7 +361,8 @@ type escState struct {
 // escMemoEntry is one cached outerLoop-plus-measure result for a distinct
 // (i, budget) pair within a single frame's escalation. gc is the raw
 // outerLoop result (the coded granule-channel BEFORE any accept/rollback);
-// excess/ratio/over are its masking metrics (noiseGranule+maskingMetrics),
+// excess/ratio/over are its masking metrics (its per-band noise from noiseOf, or
+// noiseGranule where noiseOf declines, through maskingMetrics),
 // stored so a cache hit reproduces betterPass's operands bit-for-bit without
 // recomputing them. granuleCoding is a fixed-size value type with no slices
 // (its only pointer, lay, addresses a frame-constant shared table), so a
@@ -872,7 +874,16 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 		for ch := range e.nch {
 			budget := budgets[g*e.nch+ch]
 			lay := layoutFor(e.bt[g][ch], e.srIndex)
-			_ = outerLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, &e.gr[g][ch], &e.bestScratch, &e.qc, &e.memo)
+			gc := &e.gr[g][ch]
+			_ = outerLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc, &e.bestScratch, &e.qc, &e.memo)
+			// The escalation seeds its best-pass cache with this coding's
+			// masking metrics; the quantization cache still holds the rows
+			// and noise of the call that just coded it, so noiseOf serves
+			// them without measuring the 576 lines again.
+			i := g*e.nch + ch
+			var noise [39]float64
+			e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
+			e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 		}
 	}
 
@@ -1043,7 +1054,7 @@ func (e *Encoder) escTryBudget(i, budget int) {
 	} else {
 		_ = outerLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc, &e.bestScratch, &e.qc, &e.memo)
 		var noise [39]float64
-		noiseGranule(&e.xr[g][ch], &gc.ix, gc.globalGain, &gc.sf, lay, &noise)
+		e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
 		excess, ratio, over = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 		// Store the RAW outerLoop result, captured before the accept/rollback
 		// below mutates *gc or best[i]. The memoN < len guard is provably
@@ -1084,10 +1095,12 @@ func (e *Encoder) escAttempt(i, hiB, loB int) {
 // coding pass: PE-derived budgets are estimates and can under-allocate
 // below the masking threshold on frames the old flat pre-reservoir budget
 // satisfied. nGC, lay, padding, area, capBytes mirror codeFrame's own
-// locals. Also captures the (now final) per-granule-channel diagnostic via
-// SetDiagHookPin and updates the running global-gain stats, both moved
-// here (from the single Stage 1 coding pass) so they observe the frame's
-// FINAL coding rather than the pre-escalation one.
+// locals. The seed metrics e.esc.bestExcess/bestRatio/bestOver of Stage 1's
+// coding are written by codeFrame's stage-1 loop, right after each outerLoop
+// call, so it must run after that loop. Also captures the (now final)
+// per-granule-channel diagnostic via SetDiagHookPin and updates the running
+// global-gain stats, both moved here (from the single Stage 1 coding pass) so
+// they observe the frame's FINAL coding rather than the pre-escalation one.
 //
 // GREEDY NEEDIEST-FIRST MAIN LOOP: free capacity is the identity hi*8
 // minus the sum of every granule-channel's kept part23Length (escFreeCap;
@@ -1174,7 +1187,8 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 	_, hi := e.resv.spendBounds(area, capBytes)
 	flatShare := granuleBudgetBits(e.bitrateIndex, e.srIndex, padding, e.nch)
 
-	// Seed the cross-budget best-pass cache from Stage 1's initial pass.
+	// Seed the cross-budget best-pass cache from Stage 1's initial pass (its
+	// masking metrics were written by codeFrame's stage-1 loop).
 	// triedHi/triedLo start at -1 (an offer can never legally be
 	// negative), an unreachable sentinel that forces the fixpoint sweep
 	// to attempt any granule-channel the main loop never got to.
@@ -1185,11 +1199,9 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 	e.esc.memoN = 0
 	for i := range nGC {
 		g, ch := i/e.nch, i%e.nch
-		lay := e.layFor(i)
+		// bestExcess, bestRatio and bestOver were set from this coding by
+		// codeFrame's stage-1 loop.
 		e.esc.best[i] = e.gr[g][ch]
-		var noise [39]float64
-		noiseGranule(&e.xr[g][ch], &e.gr[g][ch].ix, e.gr[g][ch].globalGain, &e.gr[g][ch].sf, lay, &noise)
-		e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 		e.esc.parked[i] = false
 		e.esc.triedHi[i] = -1
 		e.esc.triedLo[i] = -1

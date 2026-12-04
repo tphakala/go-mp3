@@ -76,7 +76,8 @@ func (m *codingMemo) check(xr *[576]float64, lay *bandLayout) {
 // codeOrRecall produces the per-band noise of gc.sf's coding for one
 // outerLoop iteration. A state the memo holds is recalled: noise is copied out,
 // gc is left as it was, and the result is true. Any other state is coded into
-// gc with codeGranule, measured with noiseGranule and recorded. A scalefactor
+// gc with codeGranule, measured with quantCache.noiseFor (the cache's per-band
+// noise where it can serve it, else noiseGranule) and recorded. A scalefactor
 // state packScf cannot pack is coded and not recorded, and so is every state
 // when m is nil.
 func (m *codingMemo) codeOrRecall(xr *[576]float64, huffBudget int, lay *bandLayout, gc *granuleCoding, qc *quantCache, noise *[39]float64) (recalled bool) {
@@ -90,7 +91,7 @@ func (m *codingMemo) codeOrRecall(xr *[576]float64, huffBudget int, lay *bandLay
 		m.codings++
 	}
 	codeGranule(xr, huffBudget, lay, gc, qc)
-	noiseGranule(xr, &gc.ix, gc.globalGain, &gc.sf, lay, noise)
+	qc.noiseFor(xr, gc, lay, noise)
 	if keyOK {
 		m.put(&key, noise)
 	}

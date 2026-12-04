@@ -23,10 +23,12 @@ const (
 // quantization depends only on its lines and q), so serving them from here
 // replaces most quantizer work with copies.
 //
-// It also holds each band's largest |xr| and a memo of each band's minimum
-// gain per amplification (minGain), and the answer of an earlier bound search
-// (hint). The first two depend only on xr and lay, so reset refills and clears
-// them with the rows; the hint is not one of the entries and survives reset.
+// It also holds each band's largest |xr|, a memo of each band's minimum gain
+// per amplification (minGain), each band's quantization noise per exponent
+// (noiseOf), a count of the codings made since reset, and the answer of an
+// earlier bound search (hint). The first four depend only on xr and lay (and
+// the codings made with them), so reset refills and clears them with the rows;
+// the hint is not one of the entries and survives reset.
 //
 // Keys are (band, q), never the global_gain or the scalefactor state: two gains
 // and two scalefactor states that yield the same exponent for a band yield the
@@ -43,7 +45,7 @@ const (
 // A cache used with a different xr or lay than the one it was reset for
 // panics.
 //
-// It is about 0.9 MB and lives by value in the Encoder (allocated once, so the
+// It is about 1.0 MB and lives by value in the Encoder (allocated once, so the
 // steady-state encode stays allocation-free).
 type quantCache struct {
 	xr    *[576]float64
@@ -51,6 +53,19 @@ type quantCache struct {
 	valid [39][(qSpan + 63) / 64]uint64
 	bound [39][qSpan]uint16
 	ix    [qSpan][576]int32
+
+	// noise[b][k] is the quantization noise of band b's row at exponent index
+	// k, noiseGranule's per-band sum, valid where noiseValid has bit k set. A
+	// band's noise depends only on its lines, its row and the exponent (the
+	// dequantization step is stepQ(-q)), so like the row it is a function of
+	// (band, exponent) within one reset.
+	noise      [39][qSpan]float64
+	noiseValid [39][(qSpan + 63) / 64]uint64
+
+	// coded counts the codeGranule calls since reset. noiseOf declines while
+	// it is zero: an outer loop that coded nothing leaves gc's lines and
+	// global_gain as they were, which may be a coding of another spectrum.
+	coded int
 
 	// bandMax is each band's largest |xr|, and minGainOf[b][e] band b's
 	// bandMinGain at e extra quarter-steps where minGainValid has bit e set:
@@ -73,6 +88,8 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 	c.valid = [39][(qSpan + 63) / 64]uint64{}
 	bandMaxima(xr, lay, &c.bandMax)
 	c.minGainValid = [39][(maxExtraQuarters + 64) / 64]uint64{}
+	c.noiseValid = [39][(qSpan + 63) / 64]uint64{}
+	c.coded = 0
 }
 
 // minGain is minGlobalGain(c.xr, sf, c.lay), with each band's own minimum
@@ -159,6 +176,42 @@ func (c *quantCache) codeAt(gg int, q0 *[39]int, lay *bandLayout, gc *granuleCod
 		off += w
 	}
 	gc.part = partitionSpectrum(&gc.ix)
+}
+
+// noiseOf writes into noise the per-band noise of gc's coding, the values
+// noiseGranule(c.xr, &gc.ix, gc.globalGain, &gc.sf, lay, noise) computes, and
+// reports whether it could: gc must be a coding codeGranule made with this
+// cache since its last reset, and its lines must be the cache rows, which
+// holds below global_gain 255 (only at 255 can codeGranule's truncation
+// zero lines). It returns false at 255 without writing noise.
+func (c *quantCache) noiseOf(gc *granuleCoding, lay *bandLayout, noise *[39]float64) bool {
+	gg := gc.globalGain
+	if gg >= 255 || c.coded == 0 {
+		return false
+	}
+	off := 0
+	for b := range lay.nBands {
+		w := lay.width[b]
+		q := quantGainBase + gc.sf.bandExtraQuarters(b, lay) - gg
+		k := q - qMin
+		word, bit := k>>6, uint64(1)<<(k&63)
+		if c.noiseValid[b][word]&bit == 0 {
+			c.noise[b][k] = bandNoise(c.xr[off:off+w], c.ix[k][off:off+w], stepQ(-q))
+			c.noiseValid[b][word] |= bit
+		}
+		noise[b] = c.noise[b][k]
+		off += w
+	}
+	return true
+}
+
+// noiseFor writes into noise the per-band noise of gc's coding of xr: noiseOf's
+// values where it can serve them, else noiseGranule's. xr must be the spectrum
+// gc codes (the one the cache was reset for, when noiseOf serves it).
+func (c *quantCache) noiseFor(xr *[576]float64, gc *granuleCoding, lay *bandLayout, noise *[39]float64) {
+	if !c.noiseOf(gc, lay, noise) {
+		noiseGranule(xr, &gc.ix, gc.globalGain, &gc.sf, lay, noise)
+	}
 }
 
 // firstAdmissibleGain returns the smallest gg in [gg0, 254] whose bound

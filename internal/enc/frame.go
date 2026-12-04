@@ -89,7 +89,8 @@ func regionsFor(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockTy
 //
 // qc must have been reset for xr and lay (and stays valid only while xr is
 // unchanged): codeGranule panics otherwise. outerLoop resets it once per call
-// and shares it across its iterations; any other caller resets it first.
+// and shares it across its iterations; any other caller resets it first. Each
+// call counts in qc.coded, which quantCache.noiseOf reads.
 //
 // The rate loop targets min(budgetBits, maxPart23Length): see
 // maxPart23Length's doc comment for why. Any unused remainder of budgetBits
@@ -100,6 +101,7 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	gc.lay = lay
 	effBudget := min(budgetBits, maxPart23Length)
 	qc.check(xr, lay)
+	qc.coded++
 
 	q0 := bandExponentBase(&gc.sf, lay)
 	gg := searchGlobalGainExact(qc, &q0, effBudget, qc.minGain(&gc.sf, lay), lay, gc)
@@ -136,20 +138,37 @@ func bandExponentBase(sf *scfState, lay *bandLayout) (q0 [39]int) {
 // from there is the linear scan from gg0 with its provably failing prefix cut
 // off: same gg, same gc.
 //
-// Each step then quantizes and partitions from the cache and computes
-// part3LowerBound, a cheaper-than-coding and tighter bound on the Huffman bits
-// (it depends on the partition, which is why it cannot drive the search). A
-// step whose bound already exceeds effBudget cannot fit, so the region search
-// is skipped for it; the result is identical to coding every step. gg 255 is
-// never skipped.
+// Each step then quantizes and partitions from the cache and bounds the
+// Huffman bits from below with part3LowerBound, a cheaper-than-coding and
+// tighter bound (it depends on the partition, which is why it cannot drive the
+// search); the scan evaluates it in two parts, bigValuesLowerBound and then
+// count1Cost, so the count1 cost is computed once for the bound and the
+// search. A step whose bound already exceeds effBudget cannot fit, so the
+// region search is skipped for it; the result is identical to coding every
+// step. A long-block search is capped at what the step has left for the big
+// values after the count1 region, and chooseRegionsWithin stops costing
+// splits that cannot fit. gg 255 is never skipped and never capped: it takes
+// the uncapped regionsFor search.
 func searchGlobalGainExact(qc *quantCache, q0 *[39]int, effBudget, gg0 int, lay *bandLayout, gc *granuleCoding) int {
 	gg := qc.firstAdmissibleGain(gg0, effBudget, q0, lay)
 	for {
 		qc.codeAt(gg, q0, lay, gc)
-		if gg == 255 || part3LowerBound(&gc.ix, gc.part, effBudget) <= effBudget {
+		if gg == 255 {
 			gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)
-			if gc.ri.bits <= effBudget || gg == 255 {
-				return gg
+			return gg
+		}
+		if lb := bigValuesLowerBound(&gc.ix, gc.part, effBudget); lb <= effBudget {
+			c1Bits, c1Table := count1Cost(&gc.ix, gc.part)
+			if lb+c1Bits <= effBudget {
+				if gc.blockType == blockLong {
+					if ri, ok := chooseRegionsWithin(&gc.ix, gc.part, lay, c1Bits, c1Table, effBudget-c1Bits); ok {
+						gc.ri = ri
+						return gg
+					}
+				} else if ri := chooseRegionsWSC1(&gc.ix, gc.part, lay, gc.blockType, c1Bits, c1Table); ri.bits <= effBudget {
+					gc.ri = ri
+					return gg
+				}
 			}
 		}
 		gg++

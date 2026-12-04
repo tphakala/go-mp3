@@ -103,9 +103,21 @@ func pairMinCostEsc(ax, ay int32) int {
 // this sum adds one per pair, but such a coding costs at least impossibleCost
 // either way, far over any budget (maxPart23Length), so skip decisions agree.
 //
-// Integer-only: no float math, no libm, no assembly. The direct-table path is
-// written inline because Go charges a non-inlinable call heavily (issue #48).
+// Integer-only: no float math, no libm, no assembly. The big-values loop
+// (bigValuesLowerBound) writes the direct-table path inline because Go charges
+// a non-inlinable call heavily (issue #48).
 func part3LowerBound(ix *[576]int32, part spectrumPartition, limit int) int {
+	lb := bigValuesLowerBound(ix, part, limit)
+	if lb > limit {
+		return lb
+	}
+	c1, _ := count1Cost(ix, part)
+	return lb + c1
+}
+
+// bigValuesLowerBound is part3LowerBound's big-values half: the sum of the
+// per-pair minima, stopping once it exceeds limit.
+func bigValuesLowerBound(ix *[576]int32, part spectrumPartition, limit int) int {
 	lb := 0
 	for p := range part.bigValues {
 		ax, ay := abs32(ix[2*p]), abs32(ix[2*p+1])
@@ -118,8 +130,7 @@ func part3LowerBound(ix *[576]int32, part spectrumPartition, limit int) int {
 			return lb
 		}
 	}
-	c1, _ := count1Cost(ix, part)
-	return lb + c1
+	return lb
 }
 
 // nMagClasses is the number of magnitude classes magClassOf distinguishes.

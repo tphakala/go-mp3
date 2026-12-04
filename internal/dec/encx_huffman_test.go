@@ -217,12 +217,11 @@ func runBigTableRoundTrip(t *testing.T, tnum int) {
 	bitsWritten := enc.EncodeHuffmanPin(&w, &ix, bigValues, 0, uint8(tnum), 0, &sfbWidths)
 	buf = w.Flush()
 	// l3Huffman's count1 walk always attempts one more codeword peek past
-	// the granule's declared length before its `bs.Pos() > layer3gr`
-	// check catches the overshoot (internal/dec/huffman.go:251-258); pad
-	// generously so that peek (up to a two-level table lookup, at most a
-	// few bits past bitsWritten) never touches bits.Reader's true limit
-	// and spuriously latches Overrun, mirroring how a real bitstream
-	// always has further frame bytes beyond one granule's true end.
+	// the granule's declared length before its `h.pos > layer3gr` check
+	// catches the overshoot; pad generously so that peek (up to a
+	// two-level table lookup, at most a few bits past bitsWritten) stays
+	// inside the buffer, mirroring how a real bitstream always has
+	// further frame bytes beyond one granule's true end.
 	buf = append(buf, make([]byte, 8)...)
 
 	br := bits.NewReader(buf)
@@ -241,20 +240,16 @@ func runBigTableRoundTrip(t *testing.T, tnum int) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("table %d: decode overran the padded buffer", tnum)
-	}
 	// A genuine (non-tautological) check that writeSpectrum wrote exactly
 	// bitsWritten bits and nothing more: l3Huffman never zeroes dst
 	// itself (see its doc comment), so any entry past the last pair this
 	// test actually encoded must still hold its zero-initialized value.
 	// l3Huffman's count1 loop always attempts one further codeword read
-	// before its `bs.Pos() > layer3gr` check catches the overshoot
-	// (internal/dec/huffman.go:251-258), but that check fires before any
-	// dst write for that iteration (every codeword is at least 1 bit, so
-	// starting exactly at bitsWritten always pushes position past
-	// layer3gr immediately), so this is not a false-positive risk from
-	// that mechanism - only a real over-write bug would trip it. Checked
+	// before its `h.pos > layer3gr` check catches the overshoot, but that
+	// check fires before any dst write for that iteration (every codeword
+	// is at least 1 bit, so starting exactly at bitsWritten always pushes
+	// position past layer3gr immediately), so this is not a false-positive
+	// risk from that mechanism - only a real over-write bug would trip it. Checked
 	// with sabotage: see task-5-report.md's fix-wave section.
 	for i := 2 * len(pairs); i < 576; i++ {
 		if dst[i] != 0 {
@@ -321,9 +316,6 @@ func runCount1RoundTrip(t *testing.T, count1Table uint8, name string) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("%s: decode overran the padded buffer", name)
-	}
 	for i := range 64 {
 		if got := recoverIx(dst[i]); got != ix[i] {
 			t.Fatalf("%s: dst[%d] = %d, want %d", name, i, got, ix[i])
@@ -346,10 +338,10 @@ func runCount1RoundTrip(t *testing.T, count1Table uint8, name string) {
 // single {0,0} codeword, huffman.go), so writeSpectrum must emit exactly
 // 0 bits for the whole region, and l3Huffman must still decode every
 // declared pair back to (0,0) while advancing 0 bits per pair -
-// huffmanLeaf's `leaf>>8` flush is 0 for table 0's all-zero-entry
-// codebook (internal/dec/huffman.go:113-128), so bigValCnt is decremented
-// by np pairs' worth per sfb exactly as any other table, purely from the
-// side-info-derived sfb widths, with no actual bitstream consumption.
+// l3Huffman's `leaf>>8` code-length flush is 0 for table 0's all-zero-entry
+// codebook, so bigValCnt is decremented by np pairs' worth per sfb exactly
+// as any other table, purely from the side-info-derived sfb widths, with no
+// actual bitstream consumption.
 func TestEncTable0RoundTrip(t *testing.T) {
 	const bigValues = 20 // non-empty: enough pairs to span more than one sfb
 	var ix [576]int32    // already all zero; table 0 cannot represent anything else
@@ -380,12 +372,9 @@ func TestEncTable0RoundTrip(t *testing.T) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("table 0: decode overran the padded buffer")
-	}
-	// Tautological given l3Huffman's unconditional final bs.SetPos(layer3gr)
-	// (internal/dec/huffman.go:317), included for parity with the other
-	// round-trip helpers' documented pattern.
+	// Tautological given l3Huffman's unconditional final bs.SetPos(layer3gr),
+	// included for parity with the other round-trip helpers' documented
+	// pattern.
 	if br.Pos() != bitsWritten {
 		t.Fatalf("table 0: bits.Reader.Pos() = %d after the walk, want %d", br.Pos(), bitsWritten)
 	}

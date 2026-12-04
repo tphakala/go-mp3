@@ -1,6 +1,10 @@
 package dec
 
-import "github.com/tphakala/go-mp3/internal/bits"
+import (
+	"encoding/binary"
+
+	"github.com/tphakala/go-mp3/internal/bits"
+)
 
 // fourThirds and twoNinths mirror the two f-suffixed literal fractions in
 // l3Pow43's rational approximation (tools/oracle/minimp3.h:738: 4.f/3 and
@@ -53,87 +57,76 @@ func l3Pow43(x int) float32 {
 	return pow43Table[16+((x+sign)>>6)] * outer * float32(mult)
 }
 
-// peekBits returns bs's next n bits (n in [0,24]) without advancing its
-// position, mirroring upstream's PEEK_BITS macro (tools/oracle/minimp3.h:765)
-// against the local 32-bit cache l3Huffman keeps in bs_cache. bits.Reader
-// has no native peek, so this reads via Bits and rewinds: Bits is a pure
-// function of position and n (aside from latching Overrun, see below), so
-// the returned value is identical to a true peek.
-//
-// A peek that would cross bs's limit spuriously latches bs.Overrun(),
-// since Bits() checks that before touching the buffer. l3Huffman itself
-// never consults Overrun (mirroring upstream, which tracks no such flag
-// during Huffman decode: only the explicit BSPOS > layer3gr_limit check
-// gates anything), so this has no effect observable from this file.
-func peekBits(bs *bits.Reader, n int) uint32 {
-	pos := bs.Pos()
-	v := bs.Bits(n)
-	bs.SetPos(pos)
-	return v
+// hufReader is l3Huffman's local view of the main-data bitstream, the
+// counterpart of upstream's bs_cache/bs_sh/bs_next_ptr locals
+// (tools/oracle/minimp3.h:765-776). A peek loads the 64 bits at the byte
+// holding pos and shifts out what lies before pos, so it returns what
+// bits.Reader.Bits returns at that position: the real bits when the window
+// ends at or before limit, and 0 when it ends past limit, even if part of the
+// window lies inside. That is Bits' rule and the port has always had it;
+// upstream's cache instead holds the real bytes past the limit (loaded at
+// minimp3.h:767 and :773-776). The last bytes of buf are read through tail, a
+// copy padded with zeros, so a load never runs past buf; the padding lies past
+// limit, which never exceeds 8*len(buf) (bits.NewReaderBits clamps it), so no
+// returned bit comes from it. Overrun is not latched: no production code reads
+// the main-data reader's Overrun (decode.go reads the side-info reader's).
+type hufReader struct {
+	buf     []byte
+	tail    [16]byte
+	fastEnd int // byte index from which loads come from tail
+	pos     int
+	limit   int
 }
 
-// peekBitsAfter peeks n bits starting skip bits ahead of bs's current
-// position, without advancing it. This is for the one site (the count1
-// "quad" codebook's escape lookup) where upstream peeks bits it has
-// already peeked but not yet flushed: tools/oracle/minimp3.h:858's
+// newHufReader starts a window at bs's position. bs is not advanced: l3Huffman
+// puts the final position back with SetPos.
+func newHufReader(bs *bits.Reader) hufReader {
+	buf, pos, limit := bs.State()
+	h := hufReader{buf: buf, pos: pos, limit: limit}
+	h.fastEnd = max(len(buf)-8, 0)
+	copy(h.tail[:], buf[h.fastEnd:])
+	return h
+}
+
+// peek returns the next n bits (n in [0,24]) without advancing, mirroring
+// upstream's PEEK_BITS against bs_cache.
+func (h *hufReader) peek(n int) uint32 {
+	return h.peekAt(0, n)
+}
+
+// peekAt peeks n bits starting skip bits ahead of pos. This is for the one
+// site (the count1 "quad" codebook's escape lookup) where upstream peeks bits
+// it has already peeked but not yet flushed: tools/oracle/minimp3.h:858's
 // `bs_cache << 4 >> (32 - (leaf & 3))` reads (leaf&3) bits starting 4 bits
-// into the still-unflushed cache, i.e. peekBitsAfter(bs, 4, leaf&3).
-func peekBitsAfter(bs *bits.Reader, skip, n int) uint32 {
-	pos := bs.Pos()
-	bs.SetPos(pos + skip)
-	v := bs.Bits(n)
-	bs.SetPos(pos)
-	return v
-}
-
-// flushBits advances bs by n bits without reading a value, mirroring
-// upstream's FLUSH_BITS macro (tools/oracle/minimp3.h:766).
-//
-// Upstream's CHECK_BITS macro (minimp3.h:767) has no counterpart here: it
-// exists purely to keep bs_cache's manual 32-bit window topped up from
-// bs_next_ptr, with no semantic effect on the decode itself. Since this
-// port reads bits.Reader directly (a pure function of bit position) rather
-// than maintaining a local cache, there is nothing for it to keep topped
-// up, so every CHECK_BITS call site upstream is simply omitted below.
-func flushBits(bs *bits.Reader, n int) {
-	bs.SetPos(bs.Pos() + n)
-}
-
-// huffmanLeaf walks codebook's canonical Huffman tree from bs's current
-// position and returns the decoded leaf, mirroring the codeword lookup
-// that upstream's big-values loop performs identically in both its
-// linbits and no-linbits branches (tools/oracle/minimp3.h:791-801 and
-// :828-838): peek 5 bits, follow negative ("escape") table entries by
-// widening the peek per the entry's low 3 bits and re-indexing with its
-// remaining bits as a (wrapping, per C's uint32_t-int usual-arithmetic-
-// conversion) offset, until a non-negative leaf is found, then flush its
-// code length (leaf>>8). Factored out because the two upstream call sites
-// are otherwise byte-for-byte identical; this changes no operation or
-// order performed at either site.
-func huffmanLeaf(bs *bits.Reader, codebook []int16) int {
-	w := 5
-	leaf := int(codebook[peekBits(bs, w)])
-	for leaf < 0 {
-		flushBits(bs, w)
-		w = leaf & 7
-		// codebook[PEEK_BITS(w) - (leaf>>3)]: leaf>>3 is a signed
-		// arithmetic shift (leaf<0 here) of an int; PEEK_BITS(w) is
-		// uint32_t. C's usual arithmetic conversions convert the signed
-		// int to uint32_t before subtracting, giving two's-complement
-		// wraparound that adds the (positive) magnitude of leaf>>3.
-		leaf = int(codebook[peekBits(bs, w)-uint32(leaf>>3)])
+// into the still-unflushed cache, i.e. peekAt(4, leaf&3).
+func (h *hufReader) peekAt(skip, n int) uint32 {
+	p := h.pos + skip
+	if p+n > h.limit {
+		return 0
 	}
-	flushBits(bs, leaf>>8)
-	return leaf
+	i := p >> 3
+	var w uint64
+	if i < h.fastEnd {
+		w = binary.BigEndian.Uint64(h.buf[i:])
+	} else {
+		w = binary.BigEndian.Uint64(h.tail[i-h.fastEnd:])
+	}
+	return uint32(w << uint(p&7) >> uint(64-n))
 }
+
+// flush advances by n bits, mirroring upstream's FLUSH_BITS
+// (tools/oracle/minimp3.h:766). Upstream's CHECK_BITS refill has no
+// counterpart: every peek loads its own window.
+func (h *hufReader) flush(n int) { h.pos += n }
 
 // l3Huffman mirrors upstream L3_huffman (tools/oracle/minimp3.h:742-877):
 // decodes gr's Huffman-coded spectral coefficients into dst (576 entries,
 // dequantized against scf and gr's global gain via scf's already-applied
-// scaling), consuming bits from bs starting at its current position, and
-// finally sets bs's position to layer3gr, mirroring upstream's
-// unconditional `bs->pos = layer3gr_limit` at the very end regardless of
-// how far the actual decode reached.
+// scaling), reading bits through a local hufReader window that starts at bs's
+// current position (the reads do not advance bs), and finally sets bs's
+// position to layer3gr, mirroring upstream's unconditional
+// `bs->pos = layer3gr_limit` at the very end regardless of how far the
+// actual decode reached.
 //
 // dst is not zeroed by this function: upstream relies on the caller
 // memset-ing mp3dec_scratch_t.grbuf before every granule
@@ -143,6 +136,7 @@ func huffmanLeaf(bs *bits.Reader, codebook []int16) int {
 //
 //nolint:gocognit,gocyclo // faithful port of minimp3 L3_huffman; structure mirrors the pin for auditability and bit-exactness
 func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3gr int) {
+	h := newHufReader(bs)
 	dstIdx, sfbIdx, scfIdx := 0, 0, 0
 	one := float32(0)
 	ireg := 0
@@ -165,28 +159,46 @@ func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3
 				scfIdx++
 
 				for {
-					leaf := huffmanLeaf(bs, codebook)
+					// Codeword lookup, identical in upstream's linbits and
+					// no-linbits branches (tools/oracle/minimp3.h:791-801 and
+					// :828-838): peek 5 bits, follow negative ("escape") entries
+					// by widening the peek per the entry's low 3 bits and
+					// re-indexing with its remaining bits, then flush the leaf's
+					// code length. Inlined at both sites so h stays in registers.
+					leaf := int(codebook[h.peek(5)])
+					if leaf < 0 {
+						w := 5
+						for leaf < 0 {
+							h.flush(w)
+							w = leaf & 7
+							// codebook[PEEK_BITS(w) - (leaf>>3)]: leaf>>3 is a
+							// signed shift of a negative int and PEEK_BITS(w) is
+							// uint32_t, so C converts the int to uint32_t before
+							// subtracting; the wraparound adds the magnitude of
+							// leaf>>3, which uint32(leaf>>3) reproduces.
+							leaf = int(codebook[h.peek(w)-uint32(leaf>>3)])
+						}
+					}
+					h.flush(leaf >> 8)
 
 					for range 2 {
 						lsb := leaf & 0x0F
 						if lsb == 15 {
-							lsb += int(peekBits(bs, linbits))
-							flushBits(bs, linbits)
+							lsb += int(h.peek(linbits))
+							h.flush(linbits)
 							sign := float32(1)
-							if peekBits(bs, 1) != 0 {
+							if h.peek(1) != 0 {
 								sign = -1
 							}
 							dst[dstIdx] = one * l3Pow43(lsb) * sign
 						} else {
 							sign := 0
-							if peekBits(bs, 1) != 0 {
+							if h.peek(1) != 0 {
 								sign = 1
 							}
 							dst[dstIdx] = pow43Table[16+lsb-16*sign] * one
 						}
-						if lsb != 0 {
-							flushBits(bs, 1)
-						}
+						h.flush(b2i(lsb != 0)) // FLUSH_BITS(lsb != 0), branch-free
 						dstIdx++
 						leaf >>= 4
 					}
@@ -212,18 +224,26 @@ func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3
 				scfIdx++
 
 				for {
-					leaf := huffmanLeaf(bs, codebook)
+					// Codeword lookup, as in the linbits branch above.
+					leaf := int(codebook[h.peek(5)])
+					if leaf < 0 {
+						w := 5
+						for leaf < 0 {
+							h.flush(w)
+							w = leaf & 7
+							leaf = int(codebook[h.peek(w)-uint32(leaf>>3)])
+						}
+					}
+					h.flush(leaf >> 8)
 
 					for range 2 {
 						lsb := leaf & 0x0F
 						sign := 0
-						if peekBits(bs, 1) != 0 {
+						if h.peek(1) != 0 {
 							sign = 1
 						}
 						dst[dstIdx] = pow43Table[16+lsb-16*sign] * one
-						if lsb != 0 {
-							flushBits(bs, 1)
-						}
+						h.flush(b2i(lsb != 0)) // FLUSH_BITS(lsb != 0), branch-free
 						dstIdx++
 						leaf >>= 4
 					}
@@ -249,12 +269,12 @@ func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3
 		if gr.count1Table != 0 {
 			codebookCount1 = tab33Table[:]
 		}
-		leaf := int(codebookCount1[peekBits(bs, 4)])
+		leaf := int(codebookCount1[h.peek(4)])
 		if leaf&8 == 0 {
-			leaf = int(codebookCount1[(leaf>>3)+int(peekBitsAfter(bs, 4, leaf&3))])
+			leaf = int(codebookCount1[(leaf>>3)+int(h.peekAt(4, leaf&3))])
 		}
-		flushBits(bs, leaf&7)
-		if bs.Pos() > layer3gr {
+		h.flush(leaf & 7)
+		if h.pos > layer3gr {
 			break
 		}
 
@@ -270,19 +290,19 @@ func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3
 		}
 		if leaf&128 != 0 {
 			v := one
-			if peekBits(bs, 1) != 0 {
+			if h.peek(1) != 0 {
 				v = -one
 			}
 			dst[dstIdx+0] = v
-			flushBits(bs, 1)
+			h.flush(1)
 		}
 		if leaf&64 != 0 {
 			v := one
-			if peekBits(bs, 1) != 0 {
+			if h.peek(1) != 0 {
 				v = -one
 			}
 			dst[dstIdx+1] = v
-			flushBits(bs, 1)
+			h.flush(1)
 		}
 
 		np--
@@ -297,23 +317,32 @@ func l3Huffman(dst []float32, bs *bits.Reader, gr *grInfo, scf []float32, layer3
 		}
 		if leaf&32 != 0 {
 			v := one
-			if peekBits(bs, 1) != 0 {
+			if h.peek(1) != 0 {
 				v = -one
 			}
 			dst[dstIdx+2] = v
-			flushBits(bs, 1)
+			h.flush(1)
 		}
 		if leaf&16 != 0 {
 			v := one
-			if peekBits(bs, 1) != 0 {
+			if h.peek(1) != 0 {
 				v = -one
 			}
 			dst[dstIdx+3] = v
-			flushBits(bs, 1)
+			h.flush(1)
 		}
 
 		dstIdx += 4
 	}
 
 	bs.SetPos(layer3gr)
+}
+
+// b2i is 1 for true and 0 for false; the compiler lowers it to a
+// conditional set, so a data-dependent flush costs no branch.
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

@@ -189,6 +189,10 @@ type Decoder struct {
 	countSettled bool
 	runsOn       bool
 
+	// physEnd is the playable sample count the stream holds when it ends
+	// before its counted frames do (a seek found it), math.MaxUint64 otherwise.
+	physEnd uint64
+
 	// Gapless-trim window, in per-channel sample positions of the raw decoded
 	// stream (before any trim). gaplessStart is the LAME encoder delay plus the
 	// standard lameDecoderDelay (the tag's delay field covers the encoder side
@@ -329,6 +333,7 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 	d.countEnd = math.MaxUint64
 	d.countSettled = false
 	d.runsOn = false
+	d.physEnd = math.MaxUint64
 	d.gaplessStart = 0
 	d.gaplessEnd = math.MaxUint64 // no tail trim until a LAME tag with a known total arms one
 	d.producedSamples = 0
@@ -715,27 +720,28 @@ func (d *Decoder) settle(runsOn bool) {
 // channel count, sized by its header and complete, begins where the counted
 // frames end. frameBuf[0] is where the frame after producedSamples begins; the
 // counted frames still ahead are stepped over by their headers, which 16 KiB
-// always covers (the tail trim spans at most 3566 samples). decided is false
-// when a source failure cut the read-ahead short: finish reports it.
+// always covers (the tail trim spans at most 3566 samples). It decides from the
+// bytes buffered, also when the source failed after them. decided is false
+// when a source failure cut the read-ahead short of showing a frame there:
+// finish reports it.
 func (d *Decoder) framesAfterCount() (runsOn, decided bool) {
 	if d.info.SampleRate == 0 || d.countEnd == math.MaxUint64 || d.firstBitrate == 0 {
 		return false, true
 	}
 	d.fillTo(resyncWindowBytes)
-	if d.readErr != nil && !errors.Is(d.readErr, io.EOF) {
-		return false, false
-	}
+	srcErr := d.readErr != nil && !errors.Is(d.readErr, io.EOF)
 	spf := uint64(samplesPerFrame(d.info.SampleRate))
 	b := d.frameBuf
 	for range (d.countEnd - min(d.countEnd, d.producedSamples)) / spf {
 		l, ok := frameLength(b)
 		if !ok || l > len(b) {
-			return false, true
+			return false, !srcErr
 		}
 		b = b[l:]
 	}
 	l, ok := streamFrame(b, d.info.SampleRate, d.info.Channels)
-	return ok && l <= len(b), true
+	runsOn = ok && l <= len(b)
+	return runsOn, runsOn || !srcErr
 }
 
 // startsRun reports whether the confirmed non-tag frame fi, starting at source

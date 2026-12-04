@@ -33,6 +33,7 @@ const seekPrimeFrames = 16
 // returns the sample actually positioned at, which equals sampleIndex on
 // success. When TotalSamples is non-zero and comes from a frame count, a seek to
 // or past it lands at the stream end and returns it (the next read is io.EOF),
+// or the samples the stream holds when it has fewer frames than it counts,
 // unless a frame of the stream's format begins where the counted frames end
 // (clips joined back to back): Read then plays on, so the seek walks the frame
 // headers to find where the stream really ends. Otherwise the
@@ -96,7 +97,9 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 			return d.seekFailed(err)
 		}
 		if !runsOn {
-			return d.seekToEnd(int64(total)) //nolint:gosec // G115: same guard.
+			// The stream ends at its count, or earlier when it holds fewer
+			// frames than the count says.
+			return d.seekToEnd(int64(min(total, d.physEnd))) //nolint:gosec // G115: same guard.
 		}
 	}
 
@@ -424,7 +427,8 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 
 // seekRunsOn reports whether a frame of the stream follows the frames its frame
 // count counts, settling it by a header walk to where they end unless a decode
-// already settled it (see settleCount).
+// already settled it (see settleCount). When that walk finds the stream ends
+// before the counted frames do, it also records where (physEnd).
 func (d *Decoder) seekRunsOn() (bool, error) {
 	if d.countSettled {
 		return d.runsOn, nil
@@ -434,9 +438,13 @@ func (d *Decoder) seekRunsOn() (bool, error) {
 	}
 	spf := int64(samplesPerFrame(d.info.SampleRate))
 	cf := int64(d.countEnd) / spf //nolint:gosec // G115: a frame count times spf.
-	off, _, reached, err := d.frameOffsets(cf, cf)
+	off, avail, reached, err := d.frameOffsets(cf, cf)
 	if err != nil {
 		return false, err
+	}
+	if !reached && avail < cf {
+		// The stream ends before the counted frames do: Read ends there too.
+		d.physEnd = uint64(max(avail*spf-int64(d.playStart()), 0)) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 	}
 	runsOn := false
 	if reached {

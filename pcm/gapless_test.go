@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"slices"
 	"testing"
@@ -481,6 +482,32 @@ func TestResetClearsRunOnDecision(t *testing.T) {
 		}
 		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, wantJoined) {
 			t.Fatalf("second stream: %d bytes, err %v; want the %d bytes of the joined clips", len(got), err, len(wantJoined))
+		}
+	})
+}
+
+// TestRunOnDecidedBeforeSourceError reads clips joined back to back from a
+// source that fails right after its last byte, close enough behind the first
+// clip's count that the look-ahead for a following frame meets the failure with
+// the second clip already buffered. The buffered bytes decide: the second clip
+// plays, and the failure is reported after it.
+func TestRunOnDecidedBeforeSourceError(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	errSource := errors.New("source failed")
+
+	t.Run("second clip buffered", func(t *testing.T) {
+		short := encodeClip(t, 2000, 880, 44100) // a few frames, well inside the 16 KiB look-ahead
+		want := decodeBytes(t, slices.Concat(setInfoFrameCount(t, a, 0), short))
+		d, err := NewDecoder(errAtEOFReader{bytes.NewReader(slices.Concat(a, short)), errSource})
+		if err != nil {
+			t.Fatalf("NewDecoder: %v", err)
+		}
+		got, err := readAllFromDecoder(d)
+		if !errors.Is(err, errSource) {
+			t.Errorf("Read ended with %v, want the source's error", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("Read emitted %d bytes before the error, want the %d bytes of the joined clips", len(got), len(want))
 		}
 	})
 }

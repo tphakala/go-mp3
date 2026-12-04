@@ -209,9 +209,9 @@ func reorderGranuleChannel(grbuf *[2][576]float32, scf *[40]float32, ch, nLongBa
 // TestReorderGranuleChannelMixed8k checks that reorderGranuleChannel reads past
 // the channel as l3ReorderSpill does (reorder.go) on the MPEG-2.5 8 kHz mixed
 // table, the one whose walk passes the channel's 576 floats: channel 0's walk
-// reads channel 1's first floats and channel 1's reads scf. The oracle
-// differentials have no fixture with that table, so without this test the
-// helper could use a per-channel l3Reorder on it, which panics.
+// reads channel 1's first floats and channel 1's reads scf. The stage
+// differentials that call the helper have no fixture with that table, so
+// without this test it could use a per-channel l3Reorder on it, which panics.
 func TestReorderGranuleChannelMixed8k(t *testing.T) {
 	const nLongBands = 4
 	gi := &grInfo{sfbTab: scfMixedTable[1][:], nLongSfb: 6, nShortSfb: 30}

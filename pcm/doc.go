@@ -70,8 +70,9 @@
 // the stream follows the counted frames (see above): what follows is not
 // searched or decoded, and no more of it is read than the decoder's buffer had
 // already read ahead and, on a seekable source, the length probe looked at;
-// the check for a following frame reads the counted frames still ahead and the
-// frame after them, by their headers.
+// the check for a following frame reads the headers of the counted frames
+// still ahead and of the frame after them, and the rest of that frame only
+// when it has the stream's format.
 //
 // Frames at the start of a stream that decode to no samples, as in a stream cut
 // from a longer one where the first frames rely on the bit reservoir, emit

@@ -74,9 +74,10 @@ const (
 	// makes forward progress and the resync can never spin.
 	resyncRetainBytes = maxFrameBytes + frameHeaderSize
 	// resyncBudgetBytes bounds the total bytes skipped while hunting for the
-	// next frame sync. Past it the stream is declared corrupt rather than
-	// scanned without limit, so a pure-garbage or badly-damaged source fails
-	// fast instead of streaming megabytes of junk.
+	// next frame sync after the first audio frame (before it,
+	// leadingJunkBudgetBytes applies). Past it the stream is declared corrupt
+	// rather than scanned without limit, so a pure-garbage or badly-damaged
+	// source fails fast instead of streaming megabytes of junk.
 	resyncBudgetBytes = 128 * 1024
 	// leadingJunkBudgetBytes bounds the bytes skipped before the first audio
 	// frame, where handleNoFrame uses it in place of resyncBudgetBytes. A file
@@ -550,10 +551,11 @@ func (d *Decoder) decodeNextFrame() error {
 			// head-trimmed frames that reach it stop here too), and no frame of
 			// the stream follows the counted frames: every later sample would be
 			// dropped by the tail trim anyway, so the trailer is neither searched
-			// nor read any further (settleCount reads only the counted frames
-			// still ahead, by their headers, and the frame after them). finish
-			// still reports a source failure the read-ahead has already met: the
-			// early end does not hide an error the source returned.
+			// nor read any further (settleCount reads the headers of the counted
+			// frames still ahead and of the frame after them, and that frame's
+			// body only when it has the stream's format). finish still reports a
+			// source failure the read-ahead has already met: the early end does
+			// not hide an error the source returned.
 			return d.finish()
 		}
 		d.fillTo(run.window)
@@ -944,12 +946,14 @@ func (d *Decoder) handleNoFrame(run *resyncRun) (proceed bool, err error) {
 	return false, d.finish() // clean end (or a latched read error)
 }
 
-// trailerAllowance returns how many bytes beyond resyncBudgetBytes may be
-// searched for the next frame when b, the bytes where that frame was expected,
-// begins with a tag: the size the tag declares, or tag.MaxLyrics3Size for a
-// Lyrics3 tag whose end is not yet in b, capped at maxTrailerAllowance. It is 0
-// when b does not begin with a recognized tag. size is the declared size, where
-// a further tag may begin, or 0 when there is no tag or its end is not in view.
+// trailerAllowance returns how many bytes beyond the skip budget
+// (resyncBudgetBytes, or leadingJunkBudgetBytes before the first audio frame)
+// may be searched for the next frame when b, the bytes where that frame was
+// expected, begins with a tag: the size the tag declares, or
+// tag.MaxLyrics3Size for a Lyrics3 tag whose end is not yet in b, capped at
+// maxTrailerAllowance. It is 0 when b does not begin with a recognized tag.
+// size is the declared size, where a further tag may begin, or 0 when there is
+// no tag or its end is not in view.
 // Nothing is skipped: the tag's bytes are still searched, so frames after the
 // tag are found as before and a trailer made of the tag ends the stream cleanly
 // instead of overrunning the budget, and the decode restarts exactly at the

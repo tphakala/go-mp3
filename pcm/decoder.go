@@ -236,7 +236,8 @@ type Decoder struct {
 
 	// totalExact marks that Info.TotalSamples comes from a Xing or VBRI frame
 	// count rather than the byte-length estimate; only an exact total ends a
-	// seek. trailerStart is the source offset where the tags recognized at the
+	// seek, and only when no frame of the stream follows the counted frames.
+	// trailerStart is the source offset where the tags recognized at the
 	// end of a seekable stream begin, or -1 when none were found or the length
 	// could not be measured.
 	totalExact   bool
@@ -379,7 +380,7 @@ func (d *Decoder) Reset(r io.Reader, opts ...Option) error {
 
 	// A frame count counts the leading frames that decode to no samples, which
 	// Read does not emit; leave them out so an exact total equals what Read
-	// emits. playStart() - gaplessStart is 0 unless they outlast the head trim.
+	// emits from the counted frames. playStart() - gaplessStart is 0 unless they outlast the head trim.
 	if d.totalExact {
 		d.info.TotalSamples -= min(d.info.TotalSamples, d.playStart()-d.gaplessStart)
 	}

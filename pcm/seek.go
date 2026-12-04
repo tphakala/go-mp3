@@ -34,8 +34,8 @@ const seekPrimeFrames = 16
 // success. When TotalSamples is non-zero and comes from a frame count, a seek to
 // or past it lands at the stream end and returns it (the next read is io.EOF),
 // unless a frame of the stream's format begins where the counted frames end
-// (clips joined back to back): Read then plays on, so the first such seek walks
-// the frame headers to find where the stream really ends. Otherwise the
+// (clips joined back to back): Read then plays on, so the seek walks the frame
+// headers to find where the stream really ends. Otherwise the
 // frame-header walk finds where the stream ends, and a seek to or past that
 // lands there and returns the samples that exist; an estimated TotalSamples is
 // not used.
@@ -65,9 +65,11 @@ const seekPrimeFrames = 16
 // audio frame (a byte-based Xing/VBRI TOC is only approximate for a real VBR
 // stream and cannot place a sample exactly), primes the bit reservoir and MDCT
 // overlap by decoding seekPrimeFrames lead-in frames, then drops the leading
-// samples inside the landing frame to hit sampleIndex precisely. A seek to or
-// past a frame count that finds a frame after the counted frames costs a header
-// walk to the count end, once per Reset (the offsets are cached).
+// samples inside the landing frame to hit sampleIndex precisely. The first
+// seek to or past a frame count decides whether a frame follows the counted
+// frames, which costs a header walk to the count end (one Seek and a 4-byte
+// read per frame) unless a Read already decided it; the answer and the walked
+// offsets are kept until Reset.
 func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	if d.seeker == nil {
 		return 0, ErrSeekUnsupported
@@ -107,11 +109,10 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	rawTarget := sampleIndex + int64(d.playStart()) //nolint:gosec // G115: playStart is the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 	if rawTarget < sampleIndex {
 		// int64 overflow: sampleIndex plus the (small) playStart wrapped past
-		// math.MaxInt64. Only a length that is not exact reaches here for such
-		// an index, since an exact length clamps above. Saturate rather
-		// than let a negative rawTarget drive a negative slice index during
-		// priming: targetFrame is then huge-positive, the frame walk runs to EOF,
-		// and the !reached branch lands at the true end.
+		// math.MaxInt64. Saturate rather than let a negative rawTarget drive a
+		// negative slice index during priming: targetFrame is then
+		// huge-positive, the frame walk runs to EOF, and the !reached branch
+		// lands at the true end.
 		rawTarget = math.MaxInt64
 	}
 	targetFrame := rawTarget / spf
@@ -140,8 +141,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	}
 	if !reached {
 		// The stream ends before the target frame: a seek past the true end of a
-		// stream without an exact length (an exact one would have clamped above).
-		// Land at the end, reporting the playable samples that do exist.
+		// stream. Land at the end, reporting the playable samples that do exist.
 		end := max(avail*spf-int64(d.playStart()), 0) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 		return d.seekToEnd(end)
 	}
@@ -172,8 +172,8 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 //
 // Offsets established along the way are cached in frameOff, so a later seek
 // resumes from the highest frame already walked instead of re-walking from
-// audioStart: a repeat or backward seek costs a single header probe, and a
-// forward seek pays only the frames past the cached range. The returns are
+// audioStart: a repeat or backward seek costs a header probe and a probe of
+// the landing frame's last byte, and a forward seek pays only the frames past the cached range. The returns are
 // byte-identical either way, because a cached entry is the very pos the
 // uncached walk would have computed at that index and the cache never extends
 // past the frame the walk stopped on.

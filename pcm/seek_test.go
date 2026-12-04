@@ -461,11 +461,11 @@ func TestSeekNegative(t *testing.T) {
 	}
 }
 
-// TestSeekOverflowSaturates models the one state that reaches the rawTarget
+// TestSeekOverflowSaturates models a state that reaches the rawTarget
 // addition with the length clamp bypassed: a stream with a real LAME encoder
 // delay (gaplessStart > 0) whose total length could not be determined
 // (TotalSamples == 0, here because the source refuses SeekEnd so the CBR probe
-// fails). Seeking math.MaxInt64 then computes sampleIndex + gaplessStart, which
+// fails). A stream whose frames run on past an exact count reaches it too. Seeking math.MaxInt64 then computes sampleIndex + gaplessStart, which
 // overflows int64 to a negative rawTarget; without the saturation guard that
 // negative target drives a negative slice index panic during priming. The guard
 // must saturate instead, so the frame walk runs to EOF and the seek lands at the

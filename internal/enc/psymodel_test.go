@@ -1186,7 +1186,7 @@ const (
 // XminScale's own calibration lives) purely for direct access to the
 // unexported blockShort/MDCTGranuleBlock/reorderShort/pcmWindowCenterOffset
 // symbols the short-block DSP chain needs; the independence property that
-// matters (bypassing Encoder/quantizeGranule/outerLoop entirely, so the
+// matters (bypassing Encoder/quantizeBand/outerLoop entirely, so the
 // freeze is not tautological) is preserved identically.
 //
 // Decision 14 predicted XminScale itself would apply unchanged to XminS.
@@ -1287,7 +1287,7 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 // XminScale's own calibration lives) purely for direct access to the
 // unexported blockShort/MDCTGranuleBlock/reorderShort/pcmWindowCenterOffset
 // symbols the short-block DSP chain needs; the independence property that
-// matters (bypassing Encoder/quantizeGranule/outerLoop entirely, so the
+// matters (bypassing Encoder/quantizeBand/outerLoop entirely, so the
 // freeze is not tautological) is preserved identically.
 //
 // Decision 14 predicted XminScale itself would apply unchanged to XminS.

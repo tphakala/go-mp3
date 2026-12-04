@@ -1,6 +1,7 @@
 package enc
 
 import (
+	"math"
 	"math/bits"
 	"slices"
 	"testing"
@@ -260,23 +261,38 @@ func TestFirstAdmissibleGainWarmStart(t *testing.T) {
 }
 
 // TestFirstAdmissibleGainProbeCounts counts the band-0 cache entries a search
-// fills, which is the number of gains it probes. A search on a cache with no
-// earlier answer must probe no more than a plain bisection of [gg0+1, 255]
-// after the gg0 probe: the initial hint must not send it galloping from a gain
-// outside that interval. The same search repeated after reset (which keeps the
-// hint) must probe only gg0, the previous answer and one gain below it,
-// fewer than the cold search. The answer is the same either way, so only the
-// fill counts show whether the hint is stored, kept across reset and used.
+// fills, which is the number of distinct gains it probes. The answer is the
+// same with any hint, so only these counts show whether the hint is stored,
+// kept across reset, guarded and galloped from.
+//
+//   - A search on a cache with no earlier answer probes no more than a plain
+//     bisection of [gg0+1, 255] after the gg0 probe: the initial hint must not
+//     send it galloping from a gain outside that interval.
+//   - The same search repeated after reset (which keeps the hint) probes only
+//     gg0, the previous answer and one gain below it. That is fewer than the
+//     cold search whenever [gg0+1, 255] holds 8 or more gains, since a plain
+//     bisection of 8 or more candidates needs at least 3 probes; on a narrower
+//     interval the two counts can tie on correct code, so they are not compared.
+//   - With the hint d gains below or above the answer, the search probes gg0,
+//     the hint, k+1 gallop probes whose strides double (1, 2, 4, ...) and k
+//     bisection probes over the 2^k gains the last stride stepped over: 3+2k
+//     gains, where k is the smallest value with 2^(k+1)-1 >= d below the
+//     answer and 2^(k+1)-1 > d above it. This is checked for every d up to
+//     maxD, in the cases where a gallop that far stays inside [gg0+1, 254].
+//   - A search answered at gg0 leaves the hint as it was, and a hint at the
+//     255 sentinel is ignored: the search then probes exactly what the cold
+//     search did.
 func TestFirstAdmissibleGainProbeCounts(t *testing.T) {
+	const maxD = 32 // largest hint distance checked; strides up to 32 in both directions
 	lay := &layoutLong[0]
 	var sf scfState
-	checked := 0
+	q0 := bandExponentBase(&sf, lay)
+	checked, galloped := 0, 0
 	for _, s := range bisectSweepSpectra() {
 		for _, budget := range bisectBudgets {
 			xr := s.xr
 			qc := new(quantCache)
 			qc.reset(&xr, lay)
-			q0 := bandExponentBase(&sf, lay)
 			gg0 := minGlobalGain(&xr, &sf, lay)
 			eff := min(budget, maxPart23Length)
 			got := qc.firstAdmissibleGain(gg0, eff, &q0, lay)
@@ -289,18 +305,66 @@ func TestFirstAdmissibleGainProbeCounts(t *testing.T) {
 					s.name, budget, cold, gg0+1, limit)
 			}
 
-			qc.reset(&xr, lay)
-			if again := qc.firstAdmissibleGain(gg0, eff, &q0, lay); again != got {
-				t.Fatalf("%s budget %d: the repeated search answered %d, the first %d", s.name, budget, again, got)
+			// warm repeats the search after reset, which keeps qc.hint, and
+			// returns the band-0 entries it filled.
+			warm := func(what string) int {
+				t.Helper()
+				qc.reset(&xr, lay)
+				if again := qc.firstAdmissibleGain(gg0, eff, &q0, lay); again != got {
+					t.Fatalf("%s budget %d, %s: the search answered %d, the cold search %d", s.name, budget, what, again, got)
+				}
+				return band0Fills(qc)
 			}
-			if warm := band0Fills(qc); warm > 3 || warm >= cold {
-				t.Errorf("%s budget %d: %d band-0 entries filled by a search that repeats the previous answer after reset, want at most 3 and fewer than the cold search's %d",
-					s.name, budget, warm, cold)
+			if n := warm("hint at the answer"); n > 3 || 255-gg0 >= 8 && n >= cold {
+				t.Errorf("%s budget %d: %d band-0 entries filled by a search that repeats the previous answer after reset, want at most 3, and fewer than the cold search's %d when [%d, 255] holds 8 or more gains",
+					s.name, budget, n, cold, gg0+1)
 			}
 			checked++
+
+			if got-gg0 < maxD+2 || got+maxD >= 255 {
+				continue // a gallop of maxD from a hint would leave [gg0+1, 254]
+			}
+			galloped++
+
+			// A search answered at gg0 must not replace the hint: the next
+			// search still starts at got and probes gg0, got and got-1.
+			qc.reset(&xr, lay)
+			if g := qc.firstAdmissibleGain(gg0, math.MaxInt, &q0, lay); g != gg0 {
+				t.Fatalf("%s budget %d: an unlimited budget answered %d, want gg0 %d", s.name, budget, g, gg0)
+			}
+			if n := warm("after a search answered at gg0"); n != 3 {
+				t.Errorf("%s budget %d: %d band-0 entries filled after a search answered at gg0, want 3: that search replaced the hint",
+					s.name, budget, n)
+			}
+
+			for d := 1; d <= maxD; d++ {
+				for _, c := range []struct {
+					side string
+					hint int
+					k    int
+				}{
+					{"below", got - d, bits.Len(uint(d)) - 1},
+					{"above", got + d, bits.Len(uint(d+1)) - 1},
+				} {
+					qc.hint = c.hint
+					if n, want := warm("hint "+c.side), 3+2*c.k; n != want {
+						t.Errorf("%s budget %d: hint %d gains %s the answer %d filled %d band-0 entries, a doubling gallop fills %d",
+							s.name, budget, d, c.side, got, n, want)
+					}
+				}
+			}
+
+			qc.hint = 255
+			if n := warm("hint at the sentinel"); n != cold {
+				t.Errorf("%s budget %d: a hint at the 255 sentinel filled %d band-0 entries, the cold search %d: the sentinel must not be galloped from",
+					s.name, budget, n, cold)
+			}
 		}
 	}
 	if checked == 0 {
 		t.Fatal("no sweep case needed a search past gg0")
+	}
+	if galloped == 0 {
+		t.Fatalf("no sweep case left room for a gallop of %d gains on both sides of its answer", maxD)
 	}
 }

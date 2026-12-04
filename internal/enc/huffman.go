@@ -717,7 +717,7 @@ func writePair(w *bits.Writer, bt huffTable, x, y int32) {
 	ax, ay := abs32(x), abs32(y)
 	// ix/iy stay unclamped when bt.linbits == 0 (no escape): that is safe
 	// only because the caller never hands this function an out-of-range
-	// index for such a table. quantizeGranule clamps every magnitude to
+	// index for such a table. quantizeBand clamps every magnitude to
 	// maxQuant=8206, which is exactly the largest value any table can
 	// represent (15 + 2^13-1, the linbits-13 escape family's capacity),
 	// so chooseRegions' cost search (pairCost) always finds at least one

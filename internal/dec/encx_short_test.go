@@ -286,17 +286,17 @@ func TestLegalBlockTransition(t *testing.T) {
 // largest magnitude any Huffman table encodes (15 + 2^13 - 1, the
 // linbits-13 escape family's capacity). Reproduced here (a documented
 // ISO/IEC 11172-3 Table B.7 constant, not proprietary decoder logic)
-// because checkSpectralRoundTrip needs to replicate quantizeGranule's
+// because checkSpectralRoundTrip needs to replicate quantizeBand's
 // exact clamp to independently predict what index the encoder must have
 // produced.
 const maxQuantPin = 8206
 
-// quantizeIxPin reproduces quantizeGranule's per-line forward mapping
+// quantizeIxPin reproduces quantizeBandGo's per-line forward mapping
 // (internal/enc/quantize.go): ix = trunc(sqrt(t*sqrt(t)) + 0.4054),
 // clamped to maxQuantPin, where t = |xr|*is and is is the SAME per-line
 // multiplier the encoder used for this line. This is the documented ISO
 // annex C.1.5.4 power-law quantizer (round-half-up on x^0.75 - 0.0946,
-// per quantizeGranule's own doc comment); reproducing it here is
+// per quantizeBandGo's doc comment); reproducing it here is
 // independent verification, not a copy of encoder internals into a
 // production path (this is _test.go code in a different package).
 func quantizeIxPin(absXr, is float64) int32 {
@@ -322,7 +322,7 @@ func quantizeIxPin(absXr, is float64) int32 {
 // scalefactor state (bandExtraQuarters == 0 for every band), the decoded
 // scf[] is UNIFORM across every band of a granule-channel (same
 // l3LdexpQ2(gain, 0) call every time), so is = 1/scf[0] is the single
-// per-line multiplier quantizeGranule used for the WHOLE granule, read
+// per-line multiplier the encoder quantized the WHOLE granule with, read
 // back from the decoder's own output rather than re-derived from
 // globalGain and the quantGainBase/l3LdexpQ2 fixed-point convention
 // (avoiding a second, independent and bug-prone reimplementation of that

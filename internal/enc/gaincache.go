@@ -31,9 +31,10 @@ const (
 // Keys are (band, q), never the global_gain or the scalefactor state: two gains
 // and two scalefactor states that yield the same exponent for a band yield the
 // same lines for it. A band's lines depend only on its own xr lines and q, not
-// on neighbouring bands: quantizeBandGo is the per-band body of
-// quantizeGranuleGo, and QuantizePow34Bands keeps no state across bands, so
-// quantizeBand reproduces quantizeGranule's lines exactly.
+// on neighbouring bands: quantizeBandGo reads only its own band, and
+// QuantizePow34Bands keeps no state across bands, so a granule assembled from
+// quantizeBand calls has exactly the lines of the whole-granule quantizer the
+// parity tests compare against.
 //
 // Lifetime: valid for one outerLoop call. xr is read-only inside it, but the
 // Encoder reuses the same xr array with new contents every frame, which a

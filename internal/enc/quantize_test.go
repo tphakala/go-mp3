@@ -12,7 +12,7 @@ import (
 // 0.5), each row computed independently with math.Pow (not sqrt(x*sqrt(x)),
 // the runtime implementation's substitution; that agreement is
 // TestQuantizePowRef's job) and math.Floor (not the v+0.4054 truncation
-// trick; that equivalence is argued in quantizeGranule's doc comment).
+// trick; that equivalence is argued in quantizeBandGo's doc comment).
 func TestQuantizeKnownAnswers(t *testing.T) {
 	cases := []struct {
 		name string
@@ -578,7 +578,23 @@ func BenchmarkQuantizeGranule(b *testing.B) {
 	}
 }
 
-// quantRefNoSkip is quantizeGranuleGo's exact per-line body WITHOUT the zero fast
+// quantizeGranuleGo is the pure-Go whole-granule quantizer the tests compare
+// against: it quantizes xr at global gain gg (0..255) under the scalefactor
+// state sf into ix, one quantizeBandGo call per band at the band's step. The
+// encoder never quantizes a whole granule (it fills the quantCache one band at
+// a time through quantizeBand); the noasm build's quantizeGranule is this, and
+// TestQuantizeGranuleParity gates the default build's against it.
+func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, ix *[576]int32) {
+	i := 0
+	for sfb := range lay.nBands {
+		is := stepQ((quantGainBase - gg) + sf.bandExtraQuarters(sfb, lay))
+		end := i + lay.width[sfb]
+		quantizeBandGo(ix[i:end], xr[i:end], is)
+		i = end
+	}
+}
+
+// quantRefNoSkip is quantizeBandGo's exact per-line body WITHOUT the zero fast
 // path, the reference TestQuantizeZeroSkipExact checks the skip against.
 func quantRefNoSkip(x, is float64) int32 {
 	tt := math.Abs(x) * is

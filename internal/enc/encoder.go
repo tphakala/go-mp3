@@ -35,7 +35,7 @@ func ValidBitrateKbps(kbps int) bool {
 
 // XminScale converts the psymodel's energy domain (PsyOut.Xmin/En, the
 // Hann-windowed FFT analysis over raw [-1,1] PCM) into the coding path's
-// xr domain (PCMScale-scaled MDCT lines quantizeGranule/noiseGranule work
+// xr domain (PCMScale-scaled MDCT lines quantizeBand/noiseGranule work
 // in): xminXr[sfb] = PsyOut.Xmin[sfb] * XminScale. MEASURED then frozen by
 // internal/dec's TestPsyXrCalibration (Step 3 of Task 5): the two domains
 // differ by the fixed gain between the analysis FFT and the
@@ -70,7 +70,7 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // TestPsyXrCalibration uses for XminScale (sum(xr[i]^2 over a coding
 // band)/PsyOut.EnS[band], density-floored, median-of-medians across a
 // 3-sample-rate x 2-program grid of STATIONARY content, entirely bypassing
-// Encoder/quantizeGranule/outerLoop so the freeze is not tautological) and
+// Encoder/quantizeBand/outerLoop so the freeze is not tautological) and
 // found a systematic, tightly-clustered factor of about 15.76x XminScale
 // (the six per-case medians spanned only 1.31e-05 to 1.53e-05, a much
 // TIGHTER spread than XminScale's own long-block calibration grid), not
@@ -631,7 +631,7 @@ func (e *Encoder) layFor(i int) *bandLayout {
 }
 
 // clamp restricts x to [-1, 1], the documented input domain: it bounds
-// |xr| so minGlobalGain plus quantizeGranule's maxQuant clamp guarantee
+// |xr| so minGlobalGain plus quantizeBand's maxQuant clamp guarantee
 // every |ix| <= 8206, which the two linbits-13 escape tables (23 and 31)
 // can always represent (maxDirect 15 + 2^13 - 1 = 8206), regardless of how
 // loud the finite input was.

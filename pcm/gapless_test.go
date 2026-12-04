@@ -367,6 +367,21 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 	// A padding under the 529-sample decoder delay leaves no tail trim, so
 	// the first clip's window ends exactly where its counted frames do.
 	aNoTail := setLAMEWindow(t, a, mp3.EncoderDelay, 0)
+	// 320 kbps frames are about 1044 bytes, and a padding of 3500 puts the
+	// tail trim 2971 samples before the count end, so the check for a clip
+	// after the counted frames steps over two of them and then needs the
+	// next clip's whole first frame: 2 * 1044 + 1044 bytes, past the 2880-byte
+	// steady decode window.
+	wideClip := func(samples, freq int) []byte {
+		var buf bytes.Buffer
+		cfg := Config{SampleRate: 44100, Channels: 1, Bitrate: 320000}
+		if err := EncodeInterleaved(&buf, cfg, genSineS16(samples, 1, freq, 44100)); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	wideA := setLAMEWindow(t, wideClip(44100, 440), mp3.EncoderDelay, 3500)
+	wideB := wideClip(30870, 880)
 
 	tests := []struct {
 		name        string
@@ -379,6 +394,7 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 		{"tagless clip follows", a, bAudio, true},
 		{"tagged clip follows a window without a tail trim", aNoTail, b, true},
 		{"clip at another sample rate follows", a, c, false},
+		{"320 kbps frames, tail trim spanning two of them", wideA, wideB, true},
 	}
 	for _, tc := range tests {
 		stream := slices.Concat(tc.first, tc.rest)

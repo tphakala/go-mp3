@@ -406,6 +406,7 @@ func TestDecodeFrameShortStreamBeforeTrailer(t *testing.T) {
 		{name: "ten frames before APEv2 and ID3v1", frames: data[:offs[10]], trailer: append(tagtest.APEv2(5, true), tagtest.ID3v1()...), decodes: true},
 		{name: "two frames before zero padding", frames: data[:offs[2]], trailer: make([]byte, paddingN), decodes: true},
 		{name: "two frames after junk before ID3v1", frames: data[:offs[2]], prefix: tagtest.Filler(500), trailer: tagtest.ID3v1(), decodes: true},
+		{name: "Lyrics3v1 then one frame before ID3v1", frames: data[:offs[1]], prefix: tagtest.Lyrics3v1(), trailer: tagtest.ID3v1(), decodes: true},
 		{name: "ID3v2 then one frame", frames: data[:offs[1]], prefix: tagtest.ID3v2(100, false), decodes: true},
 		{name: "ID3v2 then one frame before ID3v1", frames: data[:offs[1]], prefix: tagtest.ID3v2(100, false), trailer: tagtest.ID3v1(), decodes: true},
 		{name: "ID3v2 then two frames before zero padding", frames: data[:offs[2]], prefix: tagtest.ID3v2(100, false), trailer: make([]byte, paddingN), decodes: true},
@@ -617,7 +618,8 @@ func TestDecodeFrameManyShortRunsLinear(t *testing.T) {
 // scan for a run after junk is taken once until minimp3 finds a frame by its
 // own search, or Reset; a run at the start of data is decoded whatever the
 // scan's state, but after a call that found no frame only when data begins
-// with a tag, since data may then start anywhere. A run minimp3 confirms by
+// with a tag, since data may then start anywhere, unless that call's data
+// began with a frame cut short (TestDecodeFrameAppendAndRetry). A run minimp3 confirms by
 // itself at the start of data is left to it, so its search allows the scan
 // again.
 func TestDecodeFrameColdStartReopens(t *testing.T) {
@@ -641,6 +643,8 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 		{slices.Concat(junkShort, short), false, 4}, // the scan, then the run at the start of data
 		{junkShort, false, 0},                       // the run at the start of data did not allow the scan again
 		{short, false, 0},                           // after a miss, a run at the start of data needs a tag
+		{padded, false, 0},                          // a complete frame that ends in junk is still a miss after which data may start anywhere
+		{short, false, 0},                           // so a run at the start of data still needs a tag
 		{tagShort, false, 2},                        // which this one has
 		{long, false, len(offs) - 1},                // minimp3's own search allows the scan again
 		{junkShort, false, 2},
@@ -671,6 +675,61 @@ func TestDecodeFrameColdStartReopens(t *testing.T) {
 		if got := len(decodedFrames(walkFramesWith(t, d, c.in))); got != c.want {
 			t.Fatalf("buffer %d: decoded %d frames, want %d", i, got, c.want)
 		}
+	}
+}
+
+// TestDecodeFrameAppendAndRetry checks a streaming caller that appends to a
+// buffer after a call that found no frame and retries at the same position.
+// The first call's data begins with a frame cut short, so the miss does not
+// say that data may start anywhere: the walk over the full buffer of each row below must decode
+// the same frames, sample for sample, as a new Decoder's walk over it. The rows
+// are a lone frame before junk and before two stray bytes (too few for a
+// header), and, with the search step already used, two frames before junk and
+// one before a tag, which only the lead step can still supply; no row has the search step as the retry's only route.
+func TestDecodeFrameAppendAndRetry(t *testing.T) {
+	const cut = 100 // of the 144 bytes of a frame of sine44s_32
+	data, offs := fixtureFrames(t, sine44s32Fixture)
+	one, two := data[:offs[1]], data[:offs[2]]
+	scanUsed := slices.Concat(tagtest.Filler(500), two, tagtest.ID3v1())
+
+	tests := []struct {
+		name     string
+		scanUsed bool // walk scanUsed on the Decoder first
+		full     []byte
+	}{
+		{"one frame before junk", false, slices.Concat(one, tagtest.Filler(50))},
+		{"one frame before two stray bytes", false, slices.Concat(one, []byte{0xFF, 0xFB})},
+		{"two frames before junk, search step used", true, slices.Concat(two, tagtest.Filler(50))},
+		{"one frame before ID3v1, search step used", true, slices.Concat(one, tagtest.ID3v1())},
+	}
+	pcm := make([]float32, 1152*2)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := decodedFrames(walkFrames(t, tt.full))
+			if len(want) == 0 {
+				t.Fatal("precondition: a new Decoder decodes no frame of the full buffer")
+			}
+			d := mp3.NewDecoder()
+			if tt.scanUsed {
+				if got := len(decodedFrames(walkFramesWith(t, d, scanUsed))); got != 2 {
+					t.Fatalf("precondition: the walk that uses the search step decoded %d frames, want 2", got)
+				}
+			}
+			n, fi, err := d.DecodeFrame(tt.full[:cut], pcm)
+			if err != nil || n != 0 || fi.Layer != 0 || fi.FrameBytes != cut {
+				t.Fatalf("precondition: the cut frame gives n=%d %+v, %v; want n=0, Layer 0, FrameBytes %d", n, fi, err, cut)
+			}
+
+			got := decodedFrames(walkFramesWith(t, d, tt.full))
+			if len(got) != len(want) {
+				t.Fatalf("the retry decoded %d frames, want %d (a new Decoder's walk)", len(got), len(want))
+			}
+			for i := range want {
+				if !slices.Equal(got[i], want[i]) {
+					t.Fatalf("frame %d of the retry differs from a new Decoder's", i)
+				}
+			}
+		})
 	}
 }
 

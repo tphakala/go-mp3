@@ -64,9 +64,11 @@ type Decoder struct {
 	coldStarted bool
 	// missed is set when the last call with non-empty data found no frame, so
 	// the caller may hand the next call any position (pcm discards all but the
-	// tail of a garbage window). It is cleared when a call returns a frame and
-	// by Reset. While it is set the lead step needs a recognized tag at the
-	// start of data.
+	// tail of a garbage window). It is not set when that data began with a
+	// Layer III frame header whose frame ran past its end (dec.ColdStartCut):
+	// a caller appends to such data and retries at the same position. It is
+	// cleared when a call returns a frame and by Reset. While it is set the
+	// lead step needs a recognized tag at the start of data.
 	missed bool
 }
 
@@ -119,9 +121,11 @@ func NewDecoder() *Decoder {
 // the decoder, which carries its state across the join; a caller that knows
 // of such a boundary calls Reset there. After a call that found no frame,
 // data may start anywhere, so this step is taken then only when data begins
-// with a recognized tag. Second, only when
-// minimp3 finds no frame in data: a run of 2 to 10 frames at the start of
-// data or right after its leading tags, whatever follows it; a run anywhere
+// with a recognized tag, or when that call's data began with the header of a
+// Layer III frame (not free format) that ran past its end, so that a retry
+// with more data appended gets this step as a fresh Decoder does. Second, only
+// when minimp3 finds no frame in data: a run of 2 to 10 frames at the start
+// of data or right after its leading tags, whatever follows it; a run anywhere
 // in data that ends where a recognized tag begins; or a single frame that
 // ends at the end of data. A run of one frame is accepted only when its side
 // information is valid, its main_data_begin is 0 (it needs no earlier
@@ -136,11 +140,13 @@ func NewDecoder() *Decoder {
 // after junk when minimp3 confirms a later stream in data (through pcm, also
 // a stream its read window cuts); a single frame after junk before an APEv2
 // tag without a header; a run after junk once the second step was used;
-// after a call that found no frame, including a retry of the same position
-// with more data appended, a run at the start of data without a leading tag
-// only by the second step: not after that step was used, and never a single
-// frame that ends in junk; runs after a Lyrics3 tag longer than 16 KiB,
-// except by the second step; free-format and Layer I/II short streams.
+// after a call that found no frame, unless its data began with a frame cut
+// short by its end, a run at the start of data without a leading tag only by
+// the second step: not after that step was used, and never a single frame
+// that ends in junk; runs after a Lyrics3 tag longer than 16 KiB, except by
+// the second step (a crafted Lyrics3v2 tag longer than 16 KiB with LYRICSEND
+// in its first 5,120 bytes reads as Lyrics3v1, so a frame run inside it can
+// decode); free-format and Layer I/II short streams.
 //
 // The return values combine as follows:
 //
@@ -156,8 +162,10 @@ func NewDecoder() *Decoder {
 //     garbage, an ID3 tag, or trailing padding). This is normal,
 //     not an error; err is nil, and the caller advances by info.FrameBytes
 //     as usual (a streaming caller would instead append more data and retry,
-//     since nothing conclusive was found; for a stream without a leading tag
-//     that retry decodes less, as listed above).
+//     since nothing conclusive was found; that retry gets the first step, as
+//     a fresh Decoder does, when this call's data began with a frame cut
+//     short; a stream without a leading tag may still decode less, as listed
+//     above).
 //   - n == 0, info.FrameBytes > 0, info.Layer == 3: a Layer III frame was
 //     found and consumed but produced no samples. This is normal during
 //     MP3 resync (e.g. right after a stream cut) and is not an error; err
@@ -210,7 +218,11 @@ func (d *Decoder) DecodeFrame(data []byte, pcm []float32) (n int, info FrameInfo
 		}
 	}
 	if di.FrameBytes > 0 {
-		d.missed = di.Layer == 0
+		// After a miss the next call's data may start anywhere, except after a
+		// miss on a frame cut short at the start of data, which a streaming
+		// caller completes by appending to data and retrying at the same
+		// position.
+		d.missed = di.Layer == 0 && !dec.ColdStartCut(data)
 	}
 
 	info = FrameInfo{

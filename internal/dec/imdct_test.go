@@ -153,8 +153,8 @@ func TestImdctGrMatchesOracle(t *testing.T) {
 				if ok {
 					for gr := range nGranules {
 						ciBase := ci
-						grbuf := decodeHuffmanGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &mainBS, huffRecs, ciBase)
-						stereoReorderAntialiasGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &grbuf, preRecs, ciBase)
+						grbuf, scf := decodeHuffmanGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &mainBS, huffRecs, ciBase)
+						stereoReorderAntialiasGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &grbuf, &scf, preRecs, ciBase)
 						imdctGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &overlap, &grbuf, postRecs, overlapRecs, ciBase)
 
 						ci = ciBase + nch

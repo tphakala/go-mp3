@@ -42,7 +42,9 @@ const maxLeadLyrics3Bytes = 16 << 10
 //
 // When missed is true (the caller's previous call found no frame, so mp3 may
 // start at a position chosen arbitrarily, such as pcm's tail of a discarded
-// window), a run is looked for only when mp3 begins with a recognized tag.
+// window), a run is looked for only when mp3 begins with a recognized tag; the
+// public Decoder passes false after a miss whose data began with a frame cut
+// short, see ColdStartCut.
 //
 // The caller clears the decoder state and hands DecodeFrame exactly
 // mp3[off:end], so the run decodes as a fresh decoder decodes the same bytes.
@@ -110,6 +112,30 @@ func ColdStartSpan(mp3 []byte) (off, end int) {
 	return 0, 0
 }
 
+// ColdStartCut is go-mp3's own addition, not a port of minimp3. It reports
+// whether mp3 begins with a valid Layer III frame header, not free format,
+// whose frame runs past the end of mp3: a frame cut short, which a streaming
+// caller completes by appending to mp3 and retrying at the same position.
+// The public Decoder calls it after a call that found no frame: such a miss
+// does not set ColdStartLead's missed, so the retry gets the lead step as a
+// fresh decoder does. It reads no decoder state and never scans. It is
+// exported only because package mp3's public Decoder, the one caller, is in
+// another package.
+func ColdStartCut(mp3 []byte) bool {
+	if len(mp3) < hdrSize {
+		return false
+	}
+	h := mp3[:hdrSize]
+	return sizedLayer3Header(h) && hdrFrameBytes(h, 0)+hdrPadding(h) > len(mp3)
+}
+
+// sizedLayer3Header reports whether h, at least hdrSize bytes, is a valid
+// Layer III header that is not free format, so its frame size follows from
+// the header alone.
+func sizedLayer3Header(h []byte) bool {
+	return hdrValid(h) && hdrGetLayer(h) == 1 && !hdrIsFreeFormat(h)
+}
+
 // leadingTagsEnd returns the offset just past the tags that begin mp3, and
 // false when a tag reaches the end of mp3, its end is not within mp3, or more
 // than maxLeadingTags tags follow one another. tag.At sees at most
@@ -142,7 +168,7 @@ func leadingTagsEnd(mp3 []byte, lyrics3Limit int) (int, bool) {
 // step (ColdStartSpan) accepts it, or 0.
 func coldStartChain(mp3 []byte, j, lead int, leadStep bool) int {
 	h := mp3[j:]
-	if !hdrValid(h) || hdrGetLayer(h) != 1 || hdrIsFreeFormat(h) {
+	if !sizedLayer3Header(h) {
 		return 0
 	}
 	pos := j

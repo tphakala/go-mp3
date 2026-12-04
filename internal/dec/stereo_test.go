@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/bits"
@@ -52,16 +53,15 @@ func TestStereoTablesMatchOracle(t *testing.T) {
 // per-channel loop, tools/oracle/minimp3.h:1242-1247), comparing each
 // channel's decoded 576 floats against huffRecs[ciBase+ch], and returns
 // the granule's channel-0/channel-1 buffers for the caller to run this
-// task's stage against.
-func decodeHuffmanGranule(t *testing.T, fx string, pos, gr, nch int, hdr []byte, grBuf []grInfo, istPos *[2][39]uint8, mainBS *bits.Reader, huffRecs []dumpRecord, ciBase int) [2][576]float32 {
+// task's stage against, and the scalefactors the last channel left, as
+// upstream's scratch holds them for the reorder.
+func decodeHuffmanGranule(t *testing.T, fx string, pos, gr, nch int, hdr []byte, grBuf []grInfo, istPos *[2][39]uint8, mainBS *bits.Reader, huffRecs []dumpRecord, ciBase int) (grbuf [2][576]float32, scf [40]float32) {
 	t.Helper()
-	var grbuf [2][576]float32
 
 	for ch := range nch {
 		gi := &grBuf[gr*nch+ch]
 		layer3grLimit := mainBS.Pos() + int(gi.part23Length)
 
-		var scf [40]float32
 		l3ReadScalefactors(hdr, scf[:], istPos[ch][:], gi, mainBS, ch)
 
 		idx := ciBase + ch
@@ -73,16 +73,18 @@ func decodeHuffmanGranule(t *testing.T, fx string, pos, gr, nch int, hdr []byte,
 		compareFloatsBitExact(t, fx, pos, gr, ch, "grbuf_huff", grbuf[ch][:], huffRecs[idx].F32, 576)
 	}
 
-	return grbuf
+	return grbuf, scf
 }
 
 // stereoReorderAntialiasGranule applies this task's stage to one
 // already-Huffman-decoded granule: l3StereoProcess once across both
 // channels, then per channel l3Reorder (when gr.nShortSfb != 0) and
 // l3Antialias, mirroring upstream L3_decode's stereo dispatch and second
-// per-channel loop (tools/oracle/minimp3.h:1249-1271). Each channel's
+// per-channel loop (tools/oracle/minimp3.h:1249-1271); the reorder goes
+// through reorderGranuleChannel, which lays the MPEG-2.5 8 kHz mixed table
+// out as upstream's scratch does (l3ReorderSpill). Each channel's
 // result is compared against preRecs[ciBase+ch] ("grbuf_pre_imdct").
-func stereoReorderAntialiasGranule(t *testing.T, fx string, pos, gr, nch int, hdr []byte, grBuf []grInfo, istPos *[2][39]uint8, grbuf *[2][576]float32, preRecs []dumpRecord, ciBase int) {
+func stereoReorderAntialiasGranule(t *testing.T, fx string, pos, gr, nch int, hdr []byte, grBuf []grInfo, istPos *[2][39]uint8, grbuf *[2][576]float32, scf *[40]float32, preRecs []dumpRecord, ciBase int) {
 	t.Helper()
 
 	// grPair's second entry is only read by l3IntensityStereo when the
@@ -108,8 +110,7 @@ func stereoReorderAntialiasGranule(t *testing.T, fx string, pos, gr, nch int, hd
 		aaBands := 31
 		if gi.nShortSfb != 0 {
 			aaBands = nLongBands - 1
-			var scratch [576]float32
-			l3Reorder(grbuf[ch][nLongBands*18:], scratch[:], gi)
+			reorderGranuleChannel(grbuf, scf, ch, nLongBands, gi)
 		}
 		l3Antialias(grbuf[ch][:], aaBands)
 
@@ -168,8 +169,8 @@ func TestStereoReorderAntialiasMatchesOracle(t *testing.T) {
 				if ok {
 					for gr := range nGranules {
 						ciBase := ci
-						grbuf := decodeHuffmanGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &mainBS, huffRecs, ciBase)
-						stereoReorderAntialiasGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &grbuf, preRecs, ciBase)
+						grbuf, scf := decodeHuffmanGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &mainBS, huffRecs, ciBase)
+						stereoReorderAntialiasGranule(t, fx, pos, gr, nch, hdr, grBuf[:], &istPos, &grbuf, &scf, preRecs, ciBase)
 						ci = ciBase + nch
 					}
 				}
@@ -181,5 +182,59 @@ func TestStereoReorderAntialiasMatchesOracle(t *testing.T) {
 		if ci != len(preRecs) {
 			t.Fatalf("%s: consumed %d of %d grbuf_pre_imdct records", fx, ci, len(preRecs))
 		}
+	}
+}
+
+// reorderGranuleChannel runs channel ch's short-block reorder as l3Decode
+// does (decode.go): the MPEG-2.5 8 kHz mixed table, whose walk runs 24
+// floats past the channel, goes through l3ReorderSpill on a scratch laid
+// out like upstream's, so channel 0's walk reads and writes the first
+// floats of channel 1 and channel 1's reads and writes scf.
+func reorderGranuleChannel(grbuf *[2][576]float32, scf *[40]float32, ch, nLongBands int, gi *grInfo) {
+	if nLongBands != 4 {
+		var scratch [576]float32
+		l3Reorder(grbuf[ch][nLongBands*18:], scratch[:], gi)
+		return
+	}
+	s := new(mp3Scratch)
+	copy(s.grbuf[:576], grbuf[0][:])
+	copy(s.grbuf[576:], grbuf[1][:])
+	s.scf = *scf
+	l3ReorderSpill(s, 576*ch+nLongBands*18, gi)
+	copy(grbuf[0][:], s.grbuf[:576])
+	copy(grbuf[1][:], s.grbuf[576:])
+	*scf = s.scf
+}
+
+// TestReorderGranuleChannelMixed8k checks that reorderGranuleChannel reads past
+// the channel as l3ReorderSpill does (reorder.go) on the MPEG-2.5 8 kHz mixed
+// table, the one whose walk passes the channel's 576 floats: channel 0's walk
+// reads channel 1's first floats and channel 1's reads scf. The stage
+// differentials that call the helper have no fixture with that table, so
+// without this test it could use a per-channel l3Reorder on it, which panics.
+func TestReorderGranuleChannelMixed8k(t *testing.T) {
+	const nLongBands = 4
+	gi := &grInfo{sfbTab: scfMixedTable[1][:], nLongSfb: 6, nShortSfb: 30}
+	var grbuf [2][576]float32
+	var scf [40]float32
+	for c := range grbuf {
+		for i := range grbuf[c] {
+			grbuf[c][i] = float32(c*576 + i)
+		}
+	}
+	for i := range scf {
+		scf[i] = float32(2000 + i)
+	}
+	reorderGranuleChannel(&grbuf, &scf, 0, nLongBands, gi)
+	reorderGranuleChannel(&grbuf, &scf, 1, nLongBands, gi)
+
+	has := func(buf []float32, lo, hi float32) bool {
+		return slices.ContainsFunc(buf, func(v float32) bool { return v >= lo && v < hi })
+	}
+	if !has(grbuf[0][:], 576, 600) {
+		t.Error("channel 0 holds no value from channel 1's first 24 floats: its walk did not reach them")
+	}
+	if !has(grbuf[1][:], 2000, 2024) {
+		t.Error("channel 1 holds no value from scf's first 24 entries: its walk did not reach them")
 	}
 }

@@ -135,8 +135,8 @@ func TestSynthGranuleGolden(t *testing.T) {
 }
 
 // TestDecodeFixturesPCMHash pins the port's float output over every committed
-// fixture without oracle dumps, so the default CI test job gates the decoder
-// bit-exact on both arches and in both builds.
+// fixture without oracle dumps, so the default CI test job (amd64 and arm64)
+// gates the port against frozen output.
 func TestDecodeFixturesPCMHash(t *testing.T) {
 	paths, err := filepath.Glob("../../testdata/fixtures/*.mp3")
 	if err != nil || len(paths) == 0 {
@@ -156,6 +156,6 @@ func TestDecodeFixturesPCMHash(t *testing.T) {
 		hashFloats(h, pcm)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != "3c2d806bb858b9e1d428f5822bf3d6ae912a127ea24215fefb92b44d5da2c8c6" {
-		t.Errorf("fixture PCM hash = %s; it changes when a file in testdata/fixtures is added or replaced, and only then may it be re-frozen", got)
+		t.Errorf("fixture PCM hash = %s; it changes when a file in testdata/fixtures is added, replaced or renamed, or when the port's output on one changes; re-freeze it only after the oracle and conformance tests, run with MP3_REQUIRE_DUMPS=1 so they cannot skip, agree with the new output", got)
 	}
 }

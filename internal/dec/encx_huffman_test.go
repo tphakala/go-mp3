@@ -245,12 +245,11 @@ func runBigTableRoundTrip(t *testing.T, tnum int) {
 	// itself (see its doc comment), so any entry past the last pair this
 	// test actually encoded must still hold its zero-initialized value.
 	// l3Huffman's count1 loop always attempts one further codeword read
-	// before its `bs.Pos() > layer3gr` check catches the overshoot
-	// (internal/dec/huffman.go:251-258), but that check fires before any
-	// dst write for that iteration (every codeword is at least 1 bit, so
-	// starting exactly at bitsWritten always pushes position past
-	// layer3gr immediately), so this is not a false-positive risk from
-	// that mechanism - only a real over-write bug would trip it. Checked
+	// before its `h.pos > layer3gr` check catches the overshoot, but that
+	// check fires before any dst write for that iteration (every codeword
+	// is at least 1 bit, so starting exactly at bitsWritten always pushes
+	// position past layer3gr immediately), so this is not a false-positive
+	// risk from that mechanism - only a real over-write bug would trip it. Checked
 	// with sabotage: see task-5-report.md's fix-wave section.
 	for i := 2 * len(pairs); i < 576; i++ {
 		if dst[i] != 0 {

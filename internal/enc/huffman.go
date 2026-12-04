@@ -107,8 +107,8 @@ type regionInfo struct {
 // Escape tables can never represent a magnitude of exactly dim-1 (15)
 // directly: index 15 is reserved as the escape marker (ISO 2.4.2.7), so
 // even a magnitude of 15 costs an extra t.linbits bits (with an escape
-// value of 0), mirroring l3Huffman's `if lsb == 15` branch
-// (internal/dec/huffman.go:171) rather than checking ax > 15.
+// value of 0), mirroring the `if lsb == 15` branch of l3Huffman
+// (internal/dec/huffman.go) rather than checking ax > 15.
 //
 // pairCost is the general entry point, a two-way dispatch over the halves
 // below; the halves themselves exist because Go charges a flat 57 for any
@@ -197,8 +197,9 @@ func pairCostEsc(t huffTable, ax, ay int32) int {
 // big-values pairs mid-band never claims pairs beyond what actually exists.
 // This mirrors l3Huffman's walk exactly: bigValCnt there stops the decode the
 // moment it hits 0, regardless of how many nominal sfb's a region's side-info
-// count implies (internal/dec/huffman.go:151, :199-204). chooseRegions and writeSpectrum
-// both call this so their region-boundary arithmetic can never diverge. The
+// count implies (the big-values loops of l3Huffman in internal/dec/huffman.go).
+// chooseRegions and writeSpectrum both call this so their region-boundary
+// arithmetic can never diverge. The
 // prefix-cost kernels rely on its output being non-decreasing within 288
 // for bigValues in 0..288 (TestPairBoundariesProducerContract).
 func pairBoundaries(lay *bandLayout, bigValues int) [40]int {
@@ -501,7 +502,7 @@ func quadIndex(v, w, x, y int32) int {
 
 // quadSignBits counts how many of a count1 quad's four elements are
 // nonzero, i.e. how many sign bits l3Huffman's count1 walk reads for it
-// (internal/dec/huffman.go:270-312). That is the number of set bits in the
+// (internal/dec/huffman.go). That is the number of set bits in the
 // presence index quadIndex builds.
 func quadSignBits(v, w, x, y int32) int {
 	return mbits.OnesCount8(uint8(quadIndex(v, w, x, y)))
@@ -662,7 +663,7 @@ func chooseRegionsWS(ix *[576]int32, part spectrumPartition, lay *bandLayout, bl
 // pairs belong to which region needs the same band-width table
 // chooseRegions used; this mirrors how l3Huffman derives the walk from
 // gr.sfbTab at decode time rather than from a precomputed boundary
-// (internal/dec/huffman.go:144-243). Deviates from the task-5 brief's
+// (internal/dec/huffman.go). Deviates from the task-5 brief's
 // sketched 4-parameter signature for exactly this reason.
 func writeSpectrum(w *bits.Writer, ix *[576]int32, part spectrumPartition, ri regionInfo, lay *bandLayout) int {
 	before := w.BitsWritten()
@@ -711,8 +712,7 @@ func writeSpectrum(w *bits.Writer, ix *[576]int32, part spectrumPartition, ri re
 // writePair emits one big-values pair's codeword followed by its two
 // values' escape/sign fields, in l3Huffman's exact read order: codeword,
 // then x's [linbits][sign], then y's [linbits][sign]
-// (internal/dec/huffman.go:166-197 and :213-234, the `for range 2`
-// nibble loop).
+// (the `for range 2` nibble loops of l3Huffman in internal/dec/huffman.go).
 func writePair(w *bits.Writer, bt huffTable, x, y int32) {
 	ax, ay := abs32(x), abs32(y)
 	// ix/iy stay unclamped when bt.linbits == 0 (no escape): that is safe
@@ -750,8 +750,7 @@ func writePair(w *bits.Writer, bt huffTable, x, y int32) {
 
 // appendValue appends one big-values nibble's escape field (if the index
 // saturated at dim-1) and sign bit (if nonzero) to the nf-bit field f,
-// mirroring l3Huffman's per-nibble decode (see writePair's doc comment for
-// the exact lines).
+// mirroring l3Huffman's per-nibble decode (see writePair's doc comment).
 func appendValue(f uint64, nf uint, bt huffTable, v int32) (field uint64, nbits uint) {
 	mag := abs32(v)
 	if bt.linbits > 0 {

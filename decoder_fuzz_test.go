@@ -5,8 +5,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/fnv"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
@@ -49,7 +54,8 @@ func fuzzWalk(t *testing.T, d *mp3.Decoder, data []byte, step int) []fuzzCall {
 		in := data[pos : pos+w]
 		n, fi, err := d.DecodeFrame(in, pcm)
 		// FrameBytes is 0 only for empty data, and the cold-start rule adjusts
-		// FrameBytes and FrameOffset together.
+		// FrameBytes and FrameOffset together, so FrameOffset must address the
+		// sync word of every frame the call reports (Layer is 0 when none).
 		if fi.FrameBytes < 1 || fi.FrameBytes > len(in) || fi.FrameOffset < 0 || fi.FrameOffset > fi.FrameBytes {
 			t.Fatalf("pos %d window %d: FrameBytes %d FrameOffset %d, want 0 <= FrameOffset <= FrameBytes with 1 <= FrameBytes <= %d",
 				pos, w, fi.FrameBytes, fi.FrameOffset, len(in))
@@ -57,8 +63,14 @@ func fuzzWalk(t *testing.T, d *mp3.Decoder, data []byte, step int) []fuzzCall {
 		if n > 0 && (fi.Layer != 3 || n > 1152 || (fi.Channels != 1 && fi.Channels != 2) || fi.SampleRate <= 0) {
 			t.Fatalf("pos %d window %d: decoded n=%d with %+v", pos, w, n, fi)
 		}
-		if err != nil && (!errors.Is(err, mp3.ErrUnsupported) || n != 0 || (fi.Layer != 1 && fi.Layer != 2)) {
-			t.Fatalf("pos %d window %d: n=%d %+v err %v, want an ErrUnsupported only for Layer 1 or 2 with n 0",
+		if fi.Layer != 0 && (fi.FrameOffset+1 >= len(in) || in[fi.FrameOffset] != 0xFF || in[fi.FrameOffset+1]&0xE0 != 0xE0) {
+			t.Fatalf("pos %d window %d: Layer %d with FrameOffset %d, which is not a sync word in the %d bytes handed over",
+				pos, w, fi.Layer, fi.FrameOffset, len(in))
+		}
+		// ErrUnsupported is exactly a Layer 1 or 2 call, which decodes nothing.
+		unsupported := fi.Layer == 1 || fi.Layer == 2
+		if unsupported != (err != nil) || (err != nil && (!errors.Is(err, mp3.ErrUnsupported) || n != 0)) {
+			t.Fatalf("pos %d window %d: n=%d %+v err %v, want ErrUnsupported with n 0 for Layer 1 or 2 and no error otherwise",
 				pos, w, n, fi, err)
 		}
 		h := fnv.New64a()
@@ -102,6 +114,15 @@ func FuzzDecoderAPI(f *testing.F) {
 	// bytes). Its LYRICS200 lies past the first 16 KiB.
 	earlyEnd := bytes.Clone(tagtest.Lyrics3v2(17000))
 	copy(earlyEnd[29:], slices.Concat([]byte("LYRICSEND"), one))
+	// Twelve MPEG-1 Layer II frames (160 kbps, 44.1 kHz, no padding, no CRC:
+	// 522 bytes each) with a zero body, so the walk reaches ErrUnsupported.
+	layer2 := make([]byte, 522*12)
+	for i := range 12 {
+		copy(layer2[522*i:], []byte{0xFF, 0xFD, 0x90, 0x00})
+	}
+	if n, fi, err := mp3.NewDecoder().DecodeFrame(layer2, make([]float32, 1152*2)); n != 0 || fi.Layer != 2 || !errors.Is(err, mp3.ErrUnsupported) {
+		f.Fatalf("Layer II seed gives n=%d %+v err %v, want n 0, Layer 2, ErrUnsupported", n, fi, err)
+	}
 	for _, s := range []struct {
 		data []byte
 		step uint16
@@ -110,6 +131,7 @@ func FuzzDecoderAPI(f *testing.F) {
 		{[]byte{0xFF}, 0},
 		{s32, 0},
 		{s128, 0},
+		{layer2, 0},
 		{slices.Concat(s128, tagtest.Filler(300)), 0},
 		{slices.Concat(free, tagtest.ID3v1()), 0},
 		{slices.Concat(one, tagtest.ID3v1()), 0},
@@ -124,7 +146,7 @@ func FuzzDecoderAPI(f *testing.F) {
 		// A frame cut short, completed by an append at the same position.
 		{slices.Concat(one, tagtest.Filler(50)), 100},
 		{slices.Concat(tagtest.Filler(500), two, tagtest.ID3v1(), one, tagtest.Filler(50)), 100},
-		// pcm's smallest window (maxFrameBytes, pcm/decoder.go:27).
+		// pcm's smallest window (maxFrameBytes, pcm/decoder.go:28).
 		{slices.Concat(s128, tagtest.APEv2(64, true), tagtest.ID3v1()), 2880},
 	} {
 		f.Add(s.data, s.step)
@@ -137,4 +159,64 @@ func FuzzDecoderAPI(f *testing.F) {
 			t.Fatalf("walk after Reset differs from a new Decoder's walk (step %d, %d bytes)", step, len(data))
 		}
 	})
+}
+
+// TestFuzzWorkflowCoversEveryTarget requires the (package, target) pairs of
+// the fuzz.yml matrix to equal the Fuzz functions of the repository, so a new
+// target is not left to its seeds and a renamed one does not leave a matrix
+// entry that fuzzes nothing: go test -fuzz exits 0 with only a warning when no
+// target matches (testing/fuzz.go:594-596 in Go 1.27.4).
+func TestFuzzWorkflowCoversEveryTarget(t *testing.T) {
+	fn := regexp.MustCompile(`(?m)^func (Fuzz\w+)\(`)
+	have := map[string]bool{}
+	err := filepath.WalkDir(".", func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name := e.Name(); e.IsDir() && path != "." && (name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+			return filepath.SkipDir
+		}
+		if e.IsDir() || !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		pkg := "."
+		if dir := filepath.ToSlash(filepath.Dir(path)); dir != "." {
+			pkg = "./" + dir
+		}
+		for _, m := range fn.FindAllSubmatch(src, -1) {
+			have[pkg+" "+string(m[1])] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yml, err := os.ReadFile(".github/workflows/fuzz.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := regexp.MustCompile(`(?m)^\s*- \{id: [^,]+, runner: [^,]+, pkg: ([^,]+), targets: ('[^']*'|[^,]+), `)
+	matrix := map[string]bool{}
+	for _, m := range row.FindAllStringSubmatch(string(yml), -1) {
+		for target := range strings.FieldsSeq(strings.Trim(m[2], "'")) {
+			matrix[m[1]+" "+target] = true
+		}
+	}
+	if len(matrix) == 0 {
+		t.Fatal("no matrix rows found in .github/workflows/fuzz.yml")
+	}
+	for k := range have {
+		if !matrix[k] {
+			t.Errorf("Fuzz function %q (package, name) has no matrix entry in .github/workflows/fuzz.yml", k)
+		}
+	}
+	for k := range matrix {
+		if !have[k] {
+			t.Errorf("matrix entry %q (package, name) matches no Fuzz function", k)
+		}
+	}
 }

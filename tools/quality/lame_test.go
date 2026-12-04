@@ -107,6 +107,28 @@ func TestQualityHarnessStereoShortTail(t *testing.T) {
 	}
 }
 
+// TestQualityHarnessLameKeepsRate runs a stereo case below 128 kbps, where the
+// lame binary lowers the sample rate on its own unless passed --resample
+// (LAME 4.0 writes 44.1 kHz stereo at 64 kbps as 24 kHz). The reference must
+// come back at the case's rate, gapless-trimmed to lag 0: without the flag the
+// case fails in measure, and without measure's rate check it would score a
+// misaligned stream with a negative SNR.
+func TestQualityHarnessLameKeepsRate(t *testing.T) {
+	lame := requireLame(t)
+	prog, ok := quality.ProgramByName("stereo-wide")
+	if !ok {
+		t.Fatal("stereo-wide program missing")
+	}
+	spec := caseSpec{Program: prog, SampleRate: 44100, Kbps: 64, Seconds: 1}
+	res, err := runCase(t.Context(), lameTools(lame), t.TempDir(), spec, caseRef(spec), false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snr := res.LAME.Metrics.SNR; res.LAME.Lag != 0 || math.IsNaN(snr) || snr < 5 {
+		t.Fatalf("lame lag %d, SNR %v, want lag 0 and an SNR of at least 5 dB", res.LAME.Lag, snr)
+	}
+}
+
 // TestDetectToolsMissing: bogus explicit paths are reported as absent
 // rather than crashing later.
 func TestDetectToolsMissing(t *testing.T) {

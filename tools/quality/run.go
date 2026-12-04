@@ -16,6 +16,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 	if err := os.WriteFile(filepath.Join(dir, "gomp3.mp3"), goStream, 0o644); err != nil {
 		return caseResult{}, err
 	}
-	refStream, err := tl.ref.encode(ctx, dir, "ref.wav", "lame.mp3", spec.Kbps)
+	refStream, err := tl.ref.encode(ctx, dir, "ref.wav", "lame.mp3", spec.SampleRate, spec.Kbps)
 	if err != nil {
 		return caseResult{}, fmt.Errorf("reference encode: %w", err)
 	}
@@ -117,16 +118,22 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 	return res, nil
 }
 
-// measure decodes, aligns, and scores one encoder's stream against ref. The
-// external perceptual tools run only when configured; their failures are
-// reported through errw and leave the value NaN rather than failing the case.
+// measure decodes, aligns, and scores one encoder's stream against ref, which
+// is at sampleRate, the case's rate. It fails the case when the decoded stream
+// has a different channel count or sample rate than ref: scoring it would
+// align and compare signals on different time bases. The external perceptual
+// tools run only when configured; their failures are reported through errw and
+// leave the value NaN rather than failing the case.
 func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]float64, stream []byte, sampleRate int, crosscheck bool, errw io.Writer) (encoderResult, error) {
-	deg, err := decodeStream(stream)
+	deg, rate, err := decodeStream(stream)
 	if err != nil {
 		return encoderResult{}, fmt.Errorf("%s decode: %w", name, err)
 	}
 	if len(deg) != len(ref) {
 		return encoderResult{}, fmt.Errorf("%s: decoded %d channels, want %d", name, len(deg), len(ref))
+	}
+	if rate != sampleRate {
+		return encoderResult{}, fmt.Errorf("%s: decoded stream is at %d Hz, want the case's %d Hz", name, rate, sampleRate)
 	}
 	// The cross-check compares this pcm decode against ffmpeg's decode of the
 	// same stream, so it uses the raw deg, before the ref alignment and trim
@@ -209,21 +216,27 @@ func encodeGoMP3(ref [][]float64, sampleRate, kbps int) ([]byte, error) {
 	return e.EncodeFrame(out, nil)
 }
 
-// encode runs the resolved reference producer on wavName inside dir, writing
-// mp3Name, and returns the stream bytes. Both producers emit CBR at kbps and
-// otherwise take the producer's own defaults (joint stereo for stereo input,
-// its lowpass and tuning): the "fully tuned encoder" baseline being measured
-// against. The two paths are not byte-identical (the lame binary and ffmpeg's
-// libmp3lame ship different CLI defaults), which is why the report names which
-// producer generated the reference.
-func (r refEncoder) encode(ctx context.Context, dir, wavName, mp3Name string, kbps int) ([]byte, error) {
+// encode runs the resolved reference producer on wavName (at sampleRate)
+// inside dir, writing mp3Name, and returns the stream bytes. Both producers
+// emit CBR at kbps at sampleRate and otherwise take the producer's own
+// defaults (joint stereo for stereo input, its lowpass and tuning): the "fully
+// tuned encoder" baseline being measured against. The lame binary is given the
+// rate explicitly because it otherwise lowers it on its own for stereo input
+// below 128 kbps (LAME 4.0 writes 44.1 kHz stereo at 96 kbps as 32 kHz);
+// ffmpeg's libmp3lame keeps the input rate. measure fails a case whose stream
+// decodes at another rate. The two paths are not byte-identical (the lame
+// binary and ffmpeg's libmp3lame ship different CLI defaults), which is why the
+// report names which producer generated the reference.
+func (r refEncoder) encode(ctx context.Context, dir, wavName, mp3Name string, sampleRate, kbps int) ([]byte, error) {
 	// runTool runs inside dir with the shared timeout and combined-output
 	// capture; the quiet flags keep stdout empty, so the captured output on
 	// failure is the tool's own diagnostics. The stream is read back from the
 	// file the tool wrote.
 	switch r.kind {
 	case refLameBinary:
-		if out, err := runTool(ctx, dir, r.bin, "--quiet", "--cbr", "-b", fmt.Sprint(kbps), wavName, mp3Name); err != nil {
+		// --resample takes kHz: 44100 is "44.1", 32000 is "32".
+		khz := strconv.FormatFloat(float64(sampleRate)/1000, 'f', -1, 64)
+		if out, err := runTool(ctx, dir, r.bin, "--quiet", "--cbr", "-b", fmt.Sprint(kbps), "--resample", khz, wavName, mp3Name); err != nil {
 			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 		}
 	case refFFmpegLAME:
@@ -242,25 +255,27 @@ func (r refEncoder) encode(ctx context.Context, dir, wavName, mp3Name string, kb
 }
 
 // decodeStream decodes an MP3 stream through this project's pcm decoder
-// (native float32 output) to planar float64 channels. A LAME-tagged stream
-// comes back gapless-trimmed; this project's tagless streams keep their
-// mp3.TotalDelay leading samples, which alignTrim measures and removes.
-func decodeStream(stream []byte) ([][]float64, error) {
+// (native float32 output) to planar float64 channels, and returns the
+// stream's sample rate with them. A LAME-tagged stream comes back
+// gapless-trimmed; this project's tagless streams keep their mp3.TotalDelay
+// leading samples, which alignTrim measures and removes.
+func decodeStream(stream []byte) (planar [][]float64, sampleRate int, err error) {
 	d, err := pcm.NewDecoder(bytes.NewReader(stream), pcm.WithF32())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	raw, err := io.ReadAll(d)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	nch := d.Info().Channels
+	info := d.Info()
 	// A zero channel count is a pcm decoder bug, not bad input, and silent
 	// without the guard: it would divide by zero in the unpack below.
-	if nch <= 0 {
-		return nil, fmt.Errorf("decoded stream reports %d channels", nch)
+	if info.Channels <= 0 {
+		return nil, 0, fmt.Errorf("decoded stream reports %d channels", info.Channels)
 	}
-	return deinterleaveF32LE(raw, nch)
+	planar, err = deinterleaveF32LE(raw, info.Channels)
+	return planar, info.SampleRate, err
 }
 
 // deinterleaveF32LE unpacks interleaved little-endian float32 samples into

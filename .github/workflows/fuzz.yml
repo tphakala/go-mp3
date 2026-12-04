@@ -106,9 +106,10 @@ jobs:
           key: ${{ steps.fuzz-cache.outputs.cache-primary-key }}
       # A failing input is written under the package's testdata/fuzz/. That
       # path is gitignored, so turn the input into an f.Add seed or a
-      # regression test.
+      # regression test. It also uploads when the job is cancelled (a manual
+      # budget past the job limit), so an input found before that is kept.
       - name: Upload failing inputs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: fuzz-failures-${{ matrix.id }}

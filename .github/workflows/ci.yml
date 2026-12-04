@@ -164,8 +164,11 @@ jobs:
       # that is the job installing the black-box binaries. 10m rather than the
       # shared 20m: the cases measure about 15s locally, and each lame call is
       # separately bounded at 5m inside the harness. The full grid is a local
-      # tool (`task quality`), not a CI gate.
-      - run: go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck' -v -timeout 10m
+      # tool (`task quality`), not a CI gate. TestQualityGateStepRunsWholeSuite
+      # rides here as well: it reads this file to check that the test job's gate
+      # step still tests ./..., and it has to run outside that step to catch an
+      # edit that drops ./tools/quality from it.
+      - run: go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck|TestQualityGateStepRunsWholeSuite' -v -timeout 10m
         env:
           MP3_REQUIRE_LAME: '1'
           MP3_REQUIRE_FFMPEG: '1'

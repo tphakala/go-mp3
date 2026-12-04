@@ -52,7 +52,7 @@ tasks:
     cmds: ["go run ./tools/speed {{.CLI_ARGS}}"]
   quality:smoke:
     desc: End-to-end smoke test of the quality harness against lame plus the ffmpeg cross-check, as the CI compat step runs it (fails if lame or ffmpeg is missing)
-    cmds: ["MP3_REQUIRE_LAME=1 MP3_REQUIRE_FFMPEG=1 go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck' -v -timeout 10m"]
+    cmds: ["MP3_REQUIRE_LAME=1 MP3_REQUIRE_FFMPEG=1 go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck|TestQualityGateStepRunsWholeSuite' -v -timeout 10m"]
   quality:gate:
     desc: Run the go-mp3 quality regression gate against the committed baseline (no lame needed; this is what CI runs)
     cmds: ["MP3_QUALITY_BASELINE=1 go test ./tools/quality -run TestQualityBaseline -v -timeout 10m"]

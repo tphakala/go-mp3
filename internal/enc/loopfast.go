@@ -19,13 +19,13 @@ package enc
 // lowers it; the Encoder passes it as outerLoopFast's patience.
 const fastLoopPatience = 16
 
-// fastStallCheck and fastStallPatience are the stall rule: at iteration
-// fastStallCheck, a call whose best pass so far (the one the loop keeps) still
-// has at least as many bands over their threshold as its first pass has its
-// patience lowered to fastStallPatience. Such a call has usually
-// stopped converging, and the rule trades the excess it might still remove for
-// the codings it would spend. It also stops calls whose later iterations would
-// have removed every band over threshold.
+// fastStallCheck and fastStallPatience are the stall rule. At iteration
+// fastStallCheck, if the best pass so far (the one the loop keeps) still has
+// at least as many bands over their threshold as the first pass had, the
+// call's patience drops to fastStallPatience if it was larger. Such a call has
+// usually stopped converging, and the rule trades the excess it might still
+// remove for the codings it would spend. It also stops calls whose later
+// iterations would have removed every band over threshold.
 const (
 	fastStallCheck    = 10
 	fastStallPatience = 4
@@ -184,9 +184,10 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 //
 // Stall: at iteration fastStallCheck, when the best pass so far (the one the
 // loop keeps) has at least as many bands over their threshold as the first
-// pass (it has made no progress on that count), patience drops to fastStallPatience if it was
-// larger. The rule reads only this call's own passes and compares integers, so
-// the loop stays a pure function of its inputs.
+// pass (it has made no progress on that count), patience drops to
+// fastStallPatience if it was larger. The rule reads only this call's own
+// passes and compares integers, so the loop stays a pure function of its
+// inputs.
 func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo, patience int) (iters int) {
 	qc.reset(xr, lay)
 	memo.begin(xr, lay)

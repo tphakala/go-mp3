@@ -236,9 +236,9 @@ const fastSpeedupSeconds = 10
 // time to CoderFast's it accepts: the rate loop is most of their cost. The
 // ratios are a tripwire for the fast coder losing its advantage on dense input,
 // set well under the 2.5x to 10.9x the arm64 development host measured across
-// these programs on 10 s encodes (two runs on a busy host, the lowest ratio on
-// the transient program), with room for a shared runner and for amd64,
-// which is NOT MEASURED; they are not the speed claim the README makes.
+// these programs on 10 s encodes (on a busy host, the lowest ratio on the
+// transient program), with room for a shared runner and for amd64, which is
+// NOT MEASURED; they are not the speed claim the README makes.
 var fastSpeedupPrograms = []struct {
 	name       string
 	minSpeedup float64

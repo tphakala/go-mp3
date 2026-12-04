@@ -31,6 +31,11 @@ var ErrDecodeLimit = errors.New("go-mp3/pcm: decoded size limit exceeded")
 // pcm.DecodeInterleaved). Output is S16 by default, or interleaved
 // little-endian float32 when WithF32 is passed.
 //
+// A stream that changes its sample rate returns no PCM and the error Read
+// returns there, which wraps mp3.ErrUnsupported, unless the change follows the
+// counted frames of a frame count, where the stream ends cleanly (see
+// Decoder.Read).
+//
 // It stops at DefaultMaxDecodedBytes and returns a wrapped ErrDecodeLimit if the
 // output would exceed it. For a different ceiling use DecodeInterleavedLimit; for
 // a stream of unknown or unbounded length use NewDecoder, which streams the audio

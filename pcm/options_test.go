@@ -14,15 +14,36 @@ import (
 // skipping the leading Xing/Info tag frame exactly as pcm.Decoder does, and
 // returns every real audio sample in order, trimmed to
 // [headTrim, total-tailTrim) per channel (pass 0, 0 for no trim; a LAME
-// tag's window comes from gaplessTrims). It never calls pcm.Decoder or
+// tag's window comes from gapless trims). It never calls pcm.Decoder or
 // packOutput, so it is an independent ground truth for TestDecoderF32Output:
-// a bug in packOutput's float32 branch cannot also be present here.
+// a bug in packOutput's float32 branch cannot also be present here. A frame
+// with another channel count than the first audio frame is converted to it and
+// the decode ends at the first frame of another sample rate, as pcm.Decoder
+// does (see decodeFramesViaFrameAPI).
 func decodeAllFloat32ViaFrameAPI(t *testing.T, raw []byte, headTrim, tailTrim int) []float32 {
+	t.Helper()
+	all, channels, _ := decodeFramesViaFrameAPI(t, raw)
+	lo := headTrim * channels
+	hi := len(all) - tailTrim*channels
+	if lo > hi {
+		t.Fatalf("gapless trim window invalid: lo=%d hi=%d (len=%d)", lo, hi, len(all))
+	}
+	return all[lo:hi]
+}
+
+// decodeFramesViaFrameAPI decodes raw frame by frame, skipping the Xing/Info
+// tag frame, and returns the samples in the layout of the first frame that
+// yields samples. A frame with the other channel count is converted to it, as
+// documented for pcm.Decoder: a mono frame goes to both channels, and a stereo
+// frame becomes (L+R)*0.5. channels is that first frame's channel count (0 when
+// there is none). The decode ends at the first frame with samples that has
+// another sample rate, and rateChanged reports that. The conversion is written
+// out here rather than taken from the decoder.
+func decodeFramesViaFrameAPI(t *testing.T, raw []byte) (all []float32, channels int, rateChanged bool) {
 	t.Helper()
 	d := mp3.NewDecoder()
 	scratch := make([]float32, 1152*2)
-	var all []float32
-	channels := 0
+	rate := 0
 	for pos := 0; pos < len(raw); {
 		n, fi, err := d.DecodeFrame(raw[pos:], scratch)
 		if err != nil {
@@ -33,21 +54,29 @@ func decodeAllFloat32ViaFrameAPI(t *testing.T, raw []byte, headTrim, tailTrim in
 		}
 		if n > 0 {
 			if channels == 0 {
-				channels = fi.Channels
+				channels, rate = fi.Channels, fi.SampleRate
+			}
+			if fi.SampleRate != rate {
+				return all, channels, true
 			}
 			if _, ok := parseXing(raw[pos:pos+fi.FrameBytes], fi.SampleRate, fi.Channels); !ok {
-				all = append(all, scratch[:n*fi.Channels]...)
+				for i := range n {
+					switch {
+					case fi.Channels == channels && channels == 1:
+						all = append(all, scratch[i])
+					case fi.Channels == channels:
+						all = append(all, scratch[2*i], scratch[2*i+1])
+					case channels == 2: // a mono frame in a stereo stream
+						all = append(all, scratch[i], scratch[i])
+					default: // a stereo frame in a mono stream
+						all = append(all, (scratch[2*i]+scratch[2*i+1])*0.5)
+					}
+				}
 			}
 		}
 		pos += fi.FrameBytes
 	}
-
-	lo := headTrim * channels
-	hi := len(all) - tailTrim*channels
-	if lo > hi {
-		t.Fatalf("gapless trim window invalid: lo=%d hi=%d (len=%d)", lo, hi, len(all))
-	}
-	return all[lo:hi]
+	return all, channels, false
 }
 
 // float32BytesFromLE reinterprets interleaved little-endian float32 bytes

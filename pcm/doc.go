@@ -31,14 +31,26 @@
 // tag, padding) ends the stream after the last frame's audio unless one of the
 // exceptions mp3.Decoder.DecodeFrame lists applies (a short stream its
 // cold-start rule cannot confirm, for example frames after junk that end in
-// padding). Short streams back to back decode one after another, as the frame
-// API decodes them; the Xing/Info and LAME tags are read from the first stream
-// only. When a frame of the same sample rate and channel count begins right
+// padding). Short streams of one sample rate back to back decode one after
+// another, as the frame API decodes them; the Xing/Info and LAME tags are read
+// from the first stream only. When a frame of the same sample rate begins right
 // where the first stream's counted frames end, the later streams play too, with
 // the first stream's head trim and no tail trim, and a later stream's tag frame
 // is decoded as audio, as ffmpeg and mpg123 play them; a stream of another
-// format there, or a tag or junk between the streams, ends the output at the
-// first stream's gapless end. A short stream that follows junk, or a tag larger
+// sample rate there, or a tag or junk between the streams, ends the output at the
+// first stream's gapless end. Every frame is played in the layout of the first
+// audio frame (Info). A frame with another channel count is converted to it: a
+// mono frame in a stereo stream goes to both channels, and a stereo frame in a
+// mono stream becomes (L+R)*0.5, computed in float32 before any S16 conversion.
+// A frame of another sample rate cannot be converted: without a frame count, or
+// inside the counted frames, Read returns every earlier sample and then an error
+// wrapping mp3.ErrUnsupported that names both rates, and returns it again on
+// every later call. After the counted frames it is a clean end. SeekToSample
+// treats such a frame as the end of the stream: a seek to or past it lands
+// there, with a clean end after it, and a seek before it reads on to where Read
+// ends. A run of frames of another sample rate none of which decodes to
+// samples (a lone frame that relies on the bit reservoir, for one) is dropped
+// by Read, which plays on, while the seek walk still ends there. A short stream that follows junk, or a tag larger
 // than the 16 KiB window that does not begin where the next frame was
 // expected, is found only by the cold-start rule's search step, which runs
 // only when no stream the decoder confirms by itself follows in the window, and
@@ -72,7 +84,7 @@
 // already read ahead and, on a seekable source, the length probe looked at;
 // the check for a following frame reads the headers of the counted frames
 // still ahead and of the frame after them, and the rest of that frame only
-// when it has the stream's format.
+// when it has the stream's sample rate.
 //
 // Frames at the start of a stream that decode to no samples, as in a stream cut
 // from a longer one where the first frames rely on the bit reservoir, emit
@@ -96,7 +108,9 @@
 // playable count. Taken from a Xing or VBRI frame count it equals the number of
 // samples per channel Read emits, unless the stream runs on past the counted
 // frames (clips joined back to back), when it stays the first clip's count, or
-// holds fewer frames than it counts, when it is an upper bound;
+// holds fewer frames than it counts, when it is an upper bound, or has junk
+// inside it, when it exceeds what Read emits by the frames the junk destroyed
+// and the frames right after it that lost their bit reservoir;
 // without one it is estimated from the audio byte length on a seekable source,
 // and it is 0 when the length cannot be measured. The estimate counts frames by dividing the bytes from the first
 // frame to the tags recognized at the end of the stream (leading junk excluded)

@@ -47,8 +47,11 @@ last frame's samples. The `DecodeFrame` doc comment lists the exceptions.
 
 `ErrUnsupported` marks a recognized Layer I or II frame, which this decoder
 does not produce samples for; the caller can still advance past it using
-`FrameBytes`. See the `DecodeFrame` doc comment for the full breakdown of
-its return values.
+`FrameBytes`. `pcm.Decoder` also wraps it when a stream changes its sample rate
+after the first audio frame, unless the change follows the frames a Xing or
+VBRI frame count counts, where the stream ends cleanly. See the `DecodeFrame`
+doc comment for the full
+breakdown of its return values.
 
 ## Encoding
 
@@ -323,6 +326,15 @@ Pass `mp3pcm.WithF32()` to `NewDecoder` for native interleaved little-endian
 float32 output instead of the default 16-bit PCM. When the source is an
 `io.Seeker`, `d.SeekToSample(n)` positions the decoder so the next `Read`
 starts at per-channel sample `n` in the gapless-trimmed timeline.
+
+`Info` holds the first audio frame's sample rate and channel count, and every
+later frame is played in that layout. A frame with the other channel count is
+converted: a mono frame in a stereo stream goes to both channels, and a stereo
+frame in a mono stream becomes (L+R)*0.5. A frame of another sample rate ends
+`Read` with an error that wraps `mp3.ErrUnsupported`, once every sample before
+it is out (a stream with a frame count ends cleanly instead when the frame
+follows the counted frames), and `SeekToSample` treats it as the end of the
+stream.
 
 The decoder is usable today. The encoder is a usable CBR encoder with a
 psychoacoustic model, bit reservoir, M/S joint stereo, and short blocks,

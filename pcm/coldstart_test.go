@@ -185,7 +185,7 @@ func decodeBytes(t *testing.T, b []byte) []byte {
 func TestColdStartConcatenated(t *testing.T) {
 	sine := plainCBRFrames(t, sine44s128)
 	sineOffs := frameOffsets(t, sine)
-	chirp := plainCBRFrames(t, fixturesDir+"/chirp44m_128.mp3")
+	longer := plainCBRFrames(t, fixturesDir+"/sine44s_320.mp3")
 	clip := slices.Concat(sine[:sineOffs[3]], tagtest.ID3v1())
 	s32 := readFixture(t, sine44s32)
 	s32Frame := s32[:frameOffsets(t, s32)[1]]
@@ -207,8 +207,8 @@ func TestColdStartConcatenated(t *testing.T) {
 	for _, size := range []int{5000, 30000, 100000} {
 		t.Run(fmt.Sprintf("short stream after a tag of %d bytes", size), func(t *testing.T) {
 			tagged := slices.Concat(tagtest.ID3v2(size, false), clip)
-			want := slices.Concat(decodeBytes(t, sine), decodeBytes(t, tagged), decodeBytes(t, chirp))
-			stream := slices.Concat(sine, tagged, chirp)
+			want := slices.Concat(decodeBytes(t, sine), decodeBytes(t, tagged), decodeBytes(t, longer))
+			stream := slices.Concat(sine, tagged, longer)
 			if got := decodeBytes(t, stream); !bytes.Equal(got, want) {
 				t.Fatalf("decoded %d bytes, want the %d bytes of the parts decoded alone", len(got), len(want))
 			}
@@ -222,11 +222,11 @@ func TestColdStartConcatenated(t *testing.T) {
 	}
 	t.Run("tag that overstates its size keeps the audio inside it", func(t *testing.T) {
 		// The tag declares 30000 bytes but only 10+29500 are there, and the
-		// chirp starts where the tag ends. The search finds the chirp before the
+		// longer stream starts where the tag ends. The search finds it before the
 		// declared end, so the decode must not restart at that end and drop the
 		// audio inside the tag's declared span.
-		want := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(29500, false), chirp))
-		got := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(30000, false)[:10], tagtest.Filler(29500), chirp))
+		want := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(29500, false), longer))
+		got := decodeBytes(t, slices.Concat(sine, tagtest.ID3v2(30000, false)[:10], tagtest.Filler(29500), longer))
 		if !bytes.Equal(got, want) {
 			t.Fatalf("decoded %d bytes, want %d: the audio inside the overstated tag was dropped", len(got), len(want))
 		}

@@ -5,12 +5,16 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
 // TestGaplessTrim is the Task 3 conformance gate. It decodes a real
@@ -354,7 +358,7 @@ func assertSeekMatchesRead(t *testing.T, d *Decoder, target int64, want []byte) 
 
 // TestConcatenatedTaggedClips joins clips that each carry an Info/LAME tag. The
 // first clip's frame count and gapless window describe the first clip only, so
-// when a frame of the same format begins right where its counted frames end
+// when a frame of the same sample rate begins right where its counted frames end
 // the later clips play too, with the first clip's head trim and no tail trim:
 // the count 0 decode of the same bytes, which has the head trim and no stop.
 // A clip of another sample rate there leaves the stream ending at the first
@@ -381,6 +385,12 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 		return buf.Bytes()
 	}
 	wideA := setLAMEWindow(t, wideClip(44100, 440), mp3.EncoderDelay, 3500)
+	var stereoBuf bytes.Buffer
+	stereoCfg := Config{SampleRate: 44100, Channels: 2, Bitrate: 128000}
+	if err := EncodeInterleaved(&stereoBuf, stereoCfg, genSineS16(30870, 2, 880, 44100)); err != nil {
+		t.Fatal(err)
+	}
+	stereoB := stereoBuf.Bytes() // played downmixed into the first clip's mono
 	wideB := wideClip(30870, 880)
 
 	tests := []struct {
@@ -394,6 +404,7 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 		{"tagless clip follows", a, bAudio, true},
 		{"tagged clip follows a window without a tail trim", aNoTail, b, true},
 		{"clip at another sample rate follows", a, c, false},
+		{"clip with another channel count follows", a, stereoB, true},
 		{"320 kbps frames, tail trim spanning two of them", wideA, wideB, true},
 	}
 	for _, tc := range tests {
@@ -450,6 +461,227 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// lameRenamed returns tagged with the LAME extension's magic overwritten, so the
+// frame count stays and no gapless window is armed.
+func lameRenamed(tagged []byte) []byte {
+	out := bytes.Clone(tagged)
+	info := bytes.Index(out, []byte("Info"))
+	copy(out[info+bytes.Index(out[info:], []byte("LAME")):], "XXXX")
+	return out
+}
+
+// TestFormatChangeEndsRead joins a stream and frames of another sample rate.
+// Without a frame count, or inside the counted frames, Read emits everything
+// the first part holds and then returns an error wrapping mp3.ErrUnsupported,
+// again on every later call. After the counted frames the other rate is a clean
+// end, whether the counted frames end the stream or a clip of the same sample
+// rate ran on. SeekToSample treats the change as the end of the stream: a seek
+// past it lands where Read stops, and a seek before it reads on to that stop.
+func TestFormatChangeEndsRead(t *testing.T) {
+	sine := plainCBRFrames(t, sine44s128)
+	untagged := sine[:frameOffsets(t, sine)[20]]
+	other := plainCBRFrames(t, sine48mono128) // 48 kHz mono
+	tagged := readFixture(t, sine44s128)
+	runOn := slices.Concat(setInfoFrameCount(t, tagged, 0), tagged) // the two clips played through
+
+	starts := frameStarts(tagged)
+	cut := lameRenamed(tagged)[:starts[40]] // the frame count says more frames than the stream holds
+	tests := []struct {
+		name    string
+		stream  []byte
+		want    []byte // what Read emits before it stops
+		wantErr bool
+	}{
+		{"no frame count", slices.Concat(untagged, other), decodeBytes(t, untagged), true},
+		{"inside the counted frames", slices.Concat(cut, other), decodeBytes(t, cut), true},
+		{"after a frame count without a window", slices.Concat(lameRenamed(tagged), other), decodeBytes(t, lameRenamed(tagged)), false},
+		{"after clips that ran on", slices.Concat(tagged, tagged, other), decodeBytes(t, runOn), false},
+	}
+	for _, tc := range tests {
+		for _, kind := range readerKinds {
+			t.Run(tc.name+"/"+kind.name, func(t *testing.T) {
+				d, err := NewDecoder(kind.wrap(tc.stream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				info := d.Info()
+				got, err := readAllFromDecoder(d)
+				if !bytes.Equal(got, tc.want) {
+					t.Fatalf("Read emitted %d bytes, want the %d bytes before the change", len(got), len(tc.want))
+				}
+				if tc.wantErr {
+					if !errors.Is(err, mp3.ErrUnsupported) ||
+						!strings.Contains(err.Error(), "44100") || !strings.Contains(err.Error(), "48000") {
+						t.Fatalf("Read ended with %v, want an error wrapping mp3.ErrUnsupported that names both rates", err)
+					}
+					if _, again := d.Read(make([]byte, 16)); !errors.Is(again, mp3.ErrUnsupported) {
+						t.Fatalf("Read after the error = %v, want the same error", again)
+					}
+				} else if err != nil {
+					t.Fatalf("Read ended with %v, want a clean end", err)
+				}
+				if d.Info() != info {
+					t.Fatalf("Info changed from %+v to %+v", info, d.Info())
+				}
+				if kind.seekable {
+					assertSeekAtFormatChange(t, func() io.Reader { return kind.wrap(tc.stream) }, tc.want, info.Channels, tc.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// assertSeekAtFormatChange checks SeekToSample on a stream that Read ends at a
+// change of sample rate after the samples in want (S16, channels interleaved):
+// a seek to or past the change lands there with a clean end after it, and a seek
+// shortly before it reads on to the end of want and then into the error when
+// wantErr is set.
+func assertSeekAtFormatChange(t *testing.T, newSource func() io.Reader, want []byte, channels int, wantErr bool) {
+	t.Helper()
+	perChannel := int64(len(want) / bytesPerS16Sample / channels)
+	for _, target := range []int64{perChannel + 1000, math.MaxInt64} {
+		sd, err := NewDecoder(newSource())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if landed, err := sd.SeekToSample(target); err != nil || landed != perChannel {
+			t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil), where Read stops", target, landed, err, perChannel)
+		}
+		if rest, err := readAllFromDecoder(sd); err != nil || len(rest) != 0 {
+			t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+		}
+	}
+	sd, err := NewDecoder(newSource())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := perChannel - 100
+	if landed, err := sd.SeekToSample(before); err != nil || landed != before {
+		t.Fatalf("SeekToSample(%d) = (%d, %v)", before, landed, err)
+	}
+	rest, err := readAllFromDecoder(sd)
+	if !bytes.Equal(rest, want[before*int64(channels)*bytesPerS16Sample:]) {
+		t.Fatalf("Read after the seek emitted %d bytes, want the last 100 samples (%d bytes)", len(rest), len(want)-int(before)*channels*bytesPerS16Sample)
+	}
+	if wantErr != (err != nil) || (err != nil && !errors.Is(err, mp3.ErrUnsupported)) {
+		t.Fatalf("Read after the seek ended with %v, want the format change error: %v", err, wantErr)
+	}
+}
+
+// encodeDistinctStereo encodes a tagless 44.1 kHz stereo stream whose channels
+// carry different tones at different levels, so a downmix that takes one channel
+// or weights them differently from (L+R)*0.5 gives other samples.
+func encodeDistinctStereo(t *testing.T, samples int) []byte {
+	t.Helper()
+	pcm := make([]byte, samples*2*bytesPerS16Sample)
+	for i := range samples {
+		l := 0.5 * math.Sin(2*math.Pi*440*float64(i)/44100)
+		r := 0.25 * math.Sin(2*math.Pi*1000*float64(i)/44100)
+		binary.LittleEndian.PutUint16(pcm[i*4:], uint16(int16(math.Round(l*32768))))
+		binary.LittleEndian.PutUint16(pcm[i*4+2:], uint16(int16(math.Round(r*32768))))
+	}
+	var b bytes.Buffer
+	cfg := Config{SampleRate: 44100, Channels: 2, Bitrate: 128000, OmitGaplessTag: true}
+	if err := EncodeInterleaved(&b, cfg, pcm); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// requireDistinctChannels fails the test unless the stereo stream differs
+// between its channels, since an average cannot be told from one channel when
+// they are equal.
+func requireDistinctChannels(t *testing.T, stereo []byte) {
+	t.Helper()
+	samples, _, _ := readAllFloat32(t, bytes.NewReader(stereo))
+	for i := 0; i+1 < len(samples); i += 2 {
+		if samples[i] != samples[i+1] {
+			return
+		}
+	}
+	t.Fatal("precondition: the stereo frames have identical channels")
+}
+
+// TestChannelChangeConverts joins mono and stereo frames of one sample rate.
+// Info reports the first audio frame's channel count and every later frame is
+// converted to it: a mono frame in a stereo stream goes to both channels, and
+// a stereo frame in a mono stream becomes (L+R)*0.5. The ground truth is the
+// frame API decoding the same bytes in sequence (the frame decoder does not
+// reset at a change of mode, since internal/dec/header.go:51 hdrCompare leaves
+// the mode bits out, so the first frames after the change differ from a decode
+// of the second part alone), with the conversion applied to its output. A seek into the converted frames must
+// land on what Read emits there.
+func TestChannelChangeConverts(t *testing.T) {
+	stereoAll := encodeDistinctStereo(t, 25*1152)
+	stereo := stereoAll[:frameOffsets(t, stereoAll)[20]]
+	monoAll := plainCBRFrames(t, fixturesDir+"/chirp44m_128.mp3")
+	mono := monoAll[:frameOffsets(t, monoAll)[60]]
+	tests := []struct {
+		name        string
+		first, rest []byte
+		channels    int
+	}{
+		{"mono frames in a stereo stream", stereo, mono, 2},
+		{"stereo frames in a mono stream", mono, stereo, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := slices.Concat(tc.first, tc.rest)
+			want, channels, rateChanged := decodeFramesViaFrameAPI(t, stream)
+			if channels != tc.channels || rateChanged {
+				t.Fatalf("precondition: the frame API reads %d channels, rate change %v; want %d, none", channels, rateChanged, tc.channels)
+			}
+			head, _, _ := readAllFloat32(t, bytes.NewReader(tc.first))
+			if tc.channels == 1 {
+				requireDistinctChannels(t, tc.rest)
+			}
+			if tc.channels == 2 {
+				// A mono frame goes to both channels, exactly.
+				for i := len(head); i+1 < len(want); i += 2 {
+					if want[i] != want[i+1] {
+						t.Fatalf("precondition: converted mono sample %d has L %v, R %v", i/2, want[i], want[i+1])
+					}
+				}
+			}
+			d, err := NewDecoder(bytes.NewReader(stream), WithF32())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := d.Info().Channels; got != tc.channels {
+				t.Fatalf("Info().Channels = %d, want %d", got, tc.channels)
+			}
+			out, err := io.ReadAll(d)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			assertF32Equal(t, float32BytesFromLE(t, out), want, "converted stream")
+			if got := d.Info().Channels; got != tc.channels {
+				t.Fatalf("Info().Channels after Read = %d, want %d", got, tc.channels)
+			}
+
+			// Seeks before, at and well inside the converted frames, and past the
+			// end, land on what Read emits from there.
+			total := int64(len(want) / tc.channels)
+			changeAt := int64(len(head) / tc.channels)
+			for _, target := range []int64{changeAt - 1000, changeAt, changeAt + 1, changeAt + 7000, total - 1, total + 100} {
+				sd, err := NewDecoder(bytes.NewReader(stream), WithF32())
+				if err != nil {
+					t.Fatal(err)
+				}
+				landed, err := sd.SeekToSample(target)
+				if err != nil || landed != min(target, total) {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, min(target, total))
+				}
+				rest, err := io.ReadAll(sd)
+				if err != nil {
+					t.Fatalf("Read after SeekToSample(%d): %v", target, err)
+				}
+				assertF32Equal(t, float32BytesFromLE(t, rest), want[landed*int64(tc.channels):], fmt.Sprintf("seek to %d", target))
+			}
+		})
 	}
 }
 
@@ -580,4 +812,95 @@ func (f *failOnceSeeker) Read(p []byte) (int, error) {
 		p = p[:min(int64(len(p)), f.failAt-pos)]
 	}
 	return f.Reader.Read(p)
+}
+
+// TestSeekLoneFrameOfAnotherRate: a single frame of another sample rate inside
+// a counted stream that relies on the bit reservoir decodes to no samples, so
+// Read drops it and plays on, here into a clip of the stream's rate that
+// follows the counted frames. A seek past the count ends at that frame but must
+// not record that no clip follows, so a later Read from the start emits what a
+// fresh Read of the same bytes does.
+func TestSeekLoneFrameOfAnotherRate(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	b := encodeClip(t, 30870, 880, 44100)
+	c := encodeClip(t, 24000, 660, 48000)
+	ao, co := frameOffsets(t, a), frameOffsets(t, c)
+	lone := c[co[5]:co[6]]
+	stream := slices.Concat(a[:ao[20]], lone, a[ao[20]:], b)
+	fresh := decodeBytes(t, stream)
+	d, err := NewDecoder(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SeekToSample(math.MaxInt64); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SeekToSample(0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAllFromDecoder(d)
+	if err != nil {
+		t.Fatalf("Read after the seeks: %v", err)
+	}
+	if !bytes.Equal(got, fresh) {
+		t.Fatalf("Read after a seek past the count emitted %d bytes, a fresh Read %d", len(got), len(fresh))
+	}
+}
+
+// TestSeekRateRunEndsWhereReadEnds: a run of frames of another sample rate
+// inside the counted frames ends Read when a frame of it decodes to samples
+// (with the rate change error), or when it reaches the end of the source or
+// the trailing tags (cleanly, when Read skips it as trailing junk), however
+// short the run. A seek past the count lands where Read ends, short of the
+// count.
+func TestSeekRateRunEndsWhereReadEnds(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	c := encodeClip(t, 24000, 660, 48000)
+	ao, co := frameOffsets(t, a), frameOffsets(t, c)
+	atEnd := slices.Concat(a[:ao[len(ao)-3]], c[co[5]:co[8]])
+	inside := func(run []byte) []byte { return slices.Concat(a[:ao[20]], run, a[ao[20]:]) }
+	for _, tc := range []struct {
+		name   string
+		stream []byte
+	}{
+		{"run reaches the end of the source", atEnd},
+		{"run reaches the trailing tag", slices.Concat(atEnd, tagtest.ID3v1())},
+		{"three frames inside", inside(c[co[5]:co[8]])},
+		{"nine frames inside, past the steady decode window", inside(c[co[5]:co[14]])},
+		{"lone frame inside that needs no bit reservoir", inside(c[co[1]:co[2]])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewDecoder(bytes.NewReader(tc.stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := int64(d.Info().TotalSamples)
+			var emitted int64
+			buf := make([]byte, 4096)
+			for {
+				n, err := d.Read(buf)
+				emitted += int64(n / bytesPerS16Sample)
+				if err != nil {
+					if !errors.Is(err, io.EOF) && !errors.Is(err, mp3.ErrUnsupported) {
+						t.Fatalf("Read: %v", err)
+					}
+					break
+				}
+			}
+			if emitted >= total {
+				t.Fatalf("precondition: Read emitted %d samples, want fewer than the count %d", emitted, total)
+			}
+			seeker, err := NewDecoder(bytes.NewReader(tc.stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := seeker.SeekToSample(math.MaxInt64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != emitted {
+				t.Fatalf("SeekToSample(MaxInt64) = %d, want %d, where Read ends", got, emitted)
+			}
+		})
+	}
 }

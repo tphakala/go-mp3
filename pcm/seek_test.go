@@ -1389,12 +1389,10 @@ func mustOpen(t *testing.T, path string) *os.File {
 // read is io.EOF. With a LAME padding of 2500 the window's end lies two frames
 // before the count end, so a cut in the last frame still holds every sample
 // the window keeps: the stream ends at the window, as Read does, not where its
-// frames end.
+// frames end. A cut stream that ends in an ID3v1 tag lands where Read ends too.
 func TestSeekPastCountOfShortStream(t *testing.T) {
 	tagged := readFixture(t, sine44s128) // Info and LAME tag
-	xingOnly := bytes.Clone(tagged)
-	info := bytes.Index(xingOnly, []byte("Info"))
-	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	xingOnly := lameRenamed(tagged)
 	delay, err := NewDecoder(bytes.NewReader(tagged))
 	if err != nil {
 		t.Fatal(err)
@@ -1408,18 +1406,21 @@ func TestSeekPastCountOfShortStream(t *testing.T) {
 		at   int
 		// inWindow marks a cut that leaves every sample the LAME window keeps.
 		inWindow bool
+		// trailer follows the cut stream, when set.
+		trailer []byte
 	}
 	rows := []row{
-		{"info and lame/at a frame boundary", tagged, starts[40], false},
-		{"info and lame/inside a frame", tagged, starts[40] + 100, false},
-		{"info only/at a frame boundary", xingOnly, starts[40], false},
-		{"info only/inside a frame", xingOnly, starts[40] + 100, false},
-		{"wide padding/last frame cut off", widePadding, last, true},
-		{"wide padding/inside the last frame", widePadding, last + 100, true},
+		{"info and lame/at a frame boundary", tagged, starts[40], false, nil},
+		{"info and lame/inside a frame", tagged, starts[40] + 100, false, nil},
+		{"info and lame/at a frame boundary, then an ID3v1 tag", tagged, starts[40], false, tagtest.ID3v1()},
+		{"info only/at a frame boundary", xingOnly, starts[40], false, nil},
+		{"info only/inside a frame", xingOnly, starts[40] + 100, false, nil},
+		{"wide padding/last frame cut off", widePadding, last, true, nil},
+		{"wide padding/inside the last frame", widePadding, last + 100, true, nil},
 	}
 	for _, cut := range rows {
 		t.Run(cut.name, func(t *testing.T) {
-			stream := bytes.Clone(cut.data[:cut.at])
+			stream := slices.Concat(cut.data[:cut.at], cut.trailer)
 			d, err := NewDecoder(bytes.NewReader(stream), WithF32())
 			if err != nil {
 				t.Fatal(err)
@@ -1451,44 +1452,75 @@ func TestSeekPastCountOfShortStream(t *testing.T) {
 	}
 }
 
-// TestSeekPastCountWithJunkInsideClamps puts a run of junk between two frames
-// inside the counted frames of a stream with a frame count, with and without a
-// LAME window. Read resyncs through it. The walk that settles the seek stops at
-// the junk, which is not the end of the source, so it says nothing about how
-// many frames the stream holds: a seek to or past the count lands at the count,
-// as it does for a stream with nothing wrong, and the next read is io.EOF.
-func TestSeekPastCountWithJunkInsideClamps(t *testing.T) {
+// TestSeekPastCountWithJunkInside puts a run of junk between two frames inside
+// the counted frames of a stream with a frame count, with and without a LAME
+// window, alone and with a copy of the stream following. Read resyncs through
+// the junk. The walk that settles the seek stops at the junk, which is not the
+// end of the source, so it says nothing about how many frames the stream holds:
+// a seek to or past the count lands at the count, as it does for a stream with
+// nothing wrong, and the next read is io.EOF, also where Read would play the
+// copy. That seek decides nothing for a later Read: after it, a seek to 0 reads
+// what a decoder that never seeked reads. The frames the junk left in the
+// stream keep their place in Read's timeline, so the tail trim ends the stream
+// at the same samples as for the stream without junk.
+func TestSeekPastCountWithJunkInside(t *testing.T) {
 	tagged := readFixture(t, sine44s128) // Info and LAME tag
-	xingOnly := bytes.Clone(tagged)
-	info := bytes.Index(xingOnly, []byte("Info"))
-	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	xingOnly := lameRenamed(tagged)
 	starts := frameStarts(tagged)
+	clean := decodeBytes(t, tagged)
+	const tailFrames = 40
+	tailBytes := tailFrames * 1152 * 2 * bytesPerS16Sample // stereo S16
 	for _, src := range []struct {
-		name string
-		data []byte
-	}{{"info and lame", tagged}, {"info only", xingOnly}} {
-		t.Run(src.name, func(t *testing.T) {
-			stream := slices.Concat(src.data[:starts[20]], tagtest.Filler(1000), src.data[starts[20]:])
-			d, err := NewDecoder(bytes.NewReader(stream))
-			if err != nil {
-				t.Fatal(err)
-			}
-			total := int64(d.Info().TotalSamples)
-			if _, err := readAllFromDecoder(d); err != nil {
-				t.Fatalf("precondition: Read through the junk ended with %v, want a clean end", err)
-			}
-			for _, target := range []int64{total, total + 500, math.MaxInt64} {
-				sd, err := NewDecoder(bytes.NewReader(stream))
+		name    string
+		data    []byte
+		trimmed bool // the LAME window trims the tail
+	}{{"info and lame", tagged, true}, {"info only", xingOnly, false}} {
+		for _, follower := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/follower %v", src.name, follower), func(t *testing.T) {
+				stream := slices.Concat(src.data[:starts[20]], tagtest.Filler(1000), src.data[starts[20]:])
+				if follower {
+					stream = slices.Concat(stream, src.data)
+				}
+				d, err := NewDecoder(bytes.NewReader(stream))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if landed, err := sd.SeekToSample(target); err != nil || landed != total {
-					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil), the count", target, landed, err, total)
+				total := int64(d.Info().TotalSamples)
+				whole, err := readAllFromDecoder(d)
+				if err != nil {
+					t.Fatalf("precondition: Read through the junk ended with %v, want a clean end", err)
 				}
-				if rest, err := readAllFromDecoder(sd); err != nil || len(rest) != 0 {
-					t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+				if src.trimmed && !follower && !bytes.Equal(whole[len(whole)-tailBytes:], clean[len(clean)-tailBytes:]) {
+					t.Fatalf("the last %d frames Read emits differ from the stream without junk: the tail trim did not end the stream at the same sample", tailFrames)
 				}
-			}
-		})
+				for _, target := range []int64{total, total + 500, math.MaxInt64} {
+					assertSeekPastCountClamps(t, stream, target, total, whole)
+				}
+			})
+		}
+	}
+}
+
+// assertSeekPastCountClamps seeks a new decoder over stream to target, at or past
+// the count, and requires it to land at total with a clean end after it. A seek
+// back to 0 on that decoder must then read whole, the bytes a decoder that never
+// seeked reads: the walk that stopped at junk decided nothing for it.
+func assertSeekPastCountClamps(t *testing.T, stream []byte, target, total int64, whole []byte) {
+	t.Helper()
+	sd, err := NewDecoder(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if landed, err := sd.SeekToSample(target); err != nil || landed != total {
+		t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil), the count", target, landed, err, total)
+	}
+	if rest, err := readAllFromDecoder(sd); err != nil || len(rest) != 0 {
+		t.Fatalf("Read after SeekToSample(%d) = %d bytes, err %v; want a clean end", target, len(rest), err)
+	}
+	if landed, err := sd.SeekToSample(0); err != nil || landed != 0 {
+		t.Fatalf("SeekToSample(0) = (%d, %v)", landed, err)
+	}
+	if again, err := readAllFromDecoder(sd); err != nil || !bytes.Equal(again, whole) {
+		t.Fatalf("Read after the seek to the end and back = %d bytes, err %v; want the %d bytes a decoder that never seeked reads", len(again), err, len(whole))
 	}
 }

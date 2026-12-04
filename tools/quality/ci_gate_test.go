@@ -41,8 +41,9 @@ func gateSkippedInCI(ran bool) error {
 }
 
 // TestMain runs for the package test binary whatever -run selects, so it can
-// fail the CI gate step when the gate was filtered out. Residual gap: a step
-// that drops ./tools/quality from its package list never starts this binary.
+// fail the CI gate step when the gate was filtered out. A step that drops
+// ./tools/quality from its package list never starts this binary;
+// TestQualityGateStepRunsWholeSuite reads the step to catch that.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := gateSkippedInCI(baselineGateRan.Load()); err != nil && code == 0 {
@@ -150,7 +151,8 @@ func TestQualityGateActivatedInCI(t *testing.T) {
 	// the full-suite step; the compat job's -run filter does not select it.
 	//
 	// A -run or -skip filter on the gate step would exclude this test too; the
-	// package TestMain covers that.
+	// package TestMain covers that, and TestQualityGateStepRunsWholeSuite covers
+	// a package list that leaves this package out.
 	if inGitHubActions() && !gateEnabled() {
 		t.Fatal("running under GitHub Actions but MP3_QUALITY_BASELINE is unset: the quality " +
 			"regression gate (TestQualityBaseline) is skipping in the very job that runs the " +

@@ -150,9 +150,9 @@ go test -tags noasm ./internal/enc ./internal/dec -timeout 20m      # pure-Go fa
 SIMD_DISABLE=all go test ./internal/enc -run 'Golden|Quantize|Parity'   # simd's portable paths, as CI runs it
 go test ./internal/dec -run '^$' -fuzz '^FuzzDecodeFrame$' -fuzztime 60s   # one target and one package per run
 task diff                # vectors + oracle build + dumps + oracle/conformance tests
-task compat              # ffmpeg/mpg123 compat grid (fails if either is missing)
+task compat              # ffmpeg/mpg123 compat grid and pcm gapless cross-check, as CI runs it (fails if either is missing)
 task quality -- <flags>  # full LAME comparison (lame or ffmpeg libmp3lame), report in tools/quality/out/
-task quality:smoke       # harness end to end against lame
+task quality:smoke       # harness end to end against lame plus the ffmpeg cross-check, as CI runs it
 task quality:gate        # the lame-free regression gate CI runs
 task quality:gate:update # refresh the committed baseline (deliberate, on amd64)
 task throughput:gate     # encoder realtime-factor floors, as CI runs it

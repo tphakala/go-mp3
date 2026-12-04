@@ -126,10 +126,14 @@ func ColdStartCut(mp3 []byte) bool {
 		return false
 	}
 	h := mp3[:hdrSize]
-	if !hdrValid(h) || hdrGetLayer(h) != 1 || hdrIsFreeFormat(h) {
-		return false
-	}
-	return hdrFrameBytes(h, 0)+hdrPadding(h) > len(mp3)
+	return sizedLayer3Header(h) && hdrFrameBytes(h, 0)+hdrPadding(h) > len(mp3)
+}
+
+// sizedLayer3Header reports whether h, at least hdrSize bytes, is a valid
+// Layer III header that is not free format, so its frame size follows from
+// the header alone.
+func sizedLayer3Header(h []byte) bool {
+	return hdrValid(h) && hdrGetLayer(h) == 1 && !hdrIsFreeFormat(h)
 }
 
 // leadingTagsEnd returns the offset just past the tags that begin mp3, and
@@ -164,7 +168,7 @@ func leadingTagsEnd(mp3 []byte, lyrics3Limit int) (int, bool) {
 // step (ColdStartSpan) accepts it, or 0.
 func coldStartChain(mp3 []byte, j, lead int, leadStep bool) int {
 	h := mp3[j:]
-	if !hdrValid(h) || hdrGetLayer(h) != 1 || hdrIsFreeFormat(h) {
+	if !sizedLayer3Header(h) {
 		return 0
 	}
 	pos := j

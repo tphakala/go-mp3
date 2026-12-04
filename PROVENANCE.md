@@ -14,6 +14,12 @@ oracle build). Dump hooks live only in tools/oracle/hooks.patch and are
 applied into a build-time copy; the decoder port derives from the
 pristine pin.
 
+The synthesis window loop and the DCT-II also have SSE2 (amd64) and NEON
+(arm64) forms in internal/dec (synth_kernel_*, dct_kernel_*), derived from
+the same pinned file's scalar paths (tools/oracle/minimp3.h:1595-1626 and
+1367-1426) and not from its SIMD branches, whose DCT-II store stage rounds
+differently, and gated bit-identical to the pure-Go port.
+
 internal/dec/insync.go is this project's own addition, not derived from
 minimp3 or any other decoder: it lets the public Decoder keep a frame that
 continues the stream when non-frame bytes follow it. The port's functions are

@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: 'Budget per target, replacing the matrix value (a go test -fuzztime duration, at most 5m: the parity jobs run six targets in a row)'
+        description: 'Budget per target, replacing the matrix value (a go test -fuzztime duration, at most 5m: the longest parity job runs six targets in a row)'
         required: false
         default: ''
   pull_request:
@@ -43,10 +43,12 @@ jobs:
       fail-fast: false
       matrix:
         # One job per decoder or encoder API target, so they run in parallel.
-        # The six internal/enc parity targets share one job per architecture
-        # and run one after the other: they cover the SIMD kernels, which
-        # have a separate implementation per architecture, where the decoder
-        # targets are pure Go and need only one.
+        # The parity targets of a package (six in internal/enc, the kernel ones
+        # in internal/dec) share one job per architecture and run one after
+        # the other: they cover SIMD kernels, which have a separate
+        # implementation per architecture, where the decoder API targets run
+        # on the one architecture of their job and so reach only that
+        # architecture's kernels.
         include:
           - {id: decoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzDecoderAPI, fuzztime: 4m}
           - {id: dec-frame, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzDecodeFrame, fuzztime: 3m}
@@ -55,6 +57,8 @@ jobs:
           - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m}
           - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
           - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
+          - {id: dec-parity-amd64, runner: ubuntu-latest, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
+          - {id: dec-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
     steps:
       - uses: actions/checkout@v7
         with:

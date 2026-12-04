@@ -43,3 +43,9 @@ jobs:
           # exists to guarantee. dumps_test.go and decode_test.go both
           # document this contract already; this is where it is enforced.
           MP3_REQUIRE_DUMPS: '1'
+      # The noasm build links the pure-Go synthesis window loop and DCT-II
+      # instead of the SSE2/NEON kernels, so the oracle must agree with that
+      # build too, on both arches.
+      - run: go test -tags noasm ./internal/dec -run 'Oracle|Conformance' -v
+        env:
+          MP3_REQUIRE_DUMPS: '1'

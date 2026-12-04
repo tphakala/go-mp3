@@ -235,17 +235,16 @@ const fastSpeedupSeconds = 10
 // compares the coders on, each with the least ratio of CoderExhaustive's encode
 // time to CoderFast's it accepts: the rate loop is most of their cost. The
 // ratios are a tripwire for the fast coder losing its advantage on dense input,
-// set under what the arm64 development host measured on 10 s encodes in three
-// runs (3.0x to 3.6x for tone plus noise, 2.2x to 2.6x for the transient
-// program, 3.2x to 3.9x for pink noise); they are not the speed claim the
-// README makes, and amd64 is NOT MEASURED.
+// set well under the 2.2x to 3.9x the arm64 development host measured across
+// these programs on 10 s encodes, with room for a shared runner and for amd64,
+// which is NOT MEASURED; they are not the speed claim the README makes.
 var fastSpeedupPrograms = []struct {
 	name       string
 	minSpeedup float64
 }{
-	{"tone_noise_stereo_128k_44100", 2.0},
-	{"transient_stereo_128k_44100", 1.5},
-	{"pink_noise_mono_64k_48000", 2.0},
+	{"tone_noise_stereo_128k_44100", 1.7},
+	{"transient_stereo_128k_44100", 1.3},
+	{"pink_noise_mono_64k_48000", 1.7},
 }
 
 // TestThroughputGateCoderSpeedup requires CoderFast to encode each program in

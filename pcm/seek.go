@@ -449,10 +449,7 @@ func (d *Decoder) seekRunsOn() (bool, error) {
 		}
 		_, runsOn = streamFrame(hdr[:], d.info.SampleRate, d.info.Channels)
 	}
-	d.countSettled, d.runsOn = true, runsOn
-	if runsOn {
-		d.gaplessEnd = math.MaxUint64
-	}
+	d.settle(runsOn)
 	return runsOn, nil
 }
 

@@ -696,12 +696,18 @@ func (d *Decoder) settleCount() bool {
 	}
 	runsOn, decided := d.framesAfterCount()
 	if decided {
-		d.countSettled, d.runsOn = true, runsOn
-		if runsOn {
-			d.gaplessEnd = math.MaxUint64
-		}
+		d.settle(runsOn)
 	}
 	return runsOn
+}
+
+// settle records the decision whether a frame of the stream follows the
+// counted frames, and when one does opens the tail trim.
+func (d *Decoder) settle(runsOn bool) {
+	d.countSettled, d.runsOn = true, runsOn
+	if runsOn {
+		d.gaplessEnd = math.MaxUint64
+	}
 }
 
 // framesAfterCount reports whether a frame of the stream's sample rate and

@@ -69,6 +69,7 @@ func TestEncoderConfigValidate(t *testing.T) {
 			{SampleRate: 22050, Channels: 2, BitrateKbps: 128},
 			{SampleRate: 44100, Channels: 3, BitrateKbps: 128},
 			{SampleRate: 44100, Channels: 2, BitrateKbps: 129},
+			{SampleRate: 44100, Channels: 2, BitrateKbps: 128, Coder: 7},
 		}
 		for _, c := range cases {
 			if _, err := New(c); err == nil {
@@ -712,7 +713,7 @@ func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
 	const burstFrame = 4
 
-	e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64})
+	e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64, Coder: CoderExhaustive})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -757,7 +758,7 @@ func TestEncodeGolden(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps}
+			cfg := Config{SampleRate: c.sampleRate, Channels: c.ch, BitrateKbps: c.kbps, Coder: CoderExhaustive}
 			e, err := New(cfg)
 			if err != nil {
 				t.Fatalf("New: %v", err)

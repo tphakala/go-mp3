@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
@@ -78,6 +79,7 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128, 320},
+		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		programs: []quality.Program{
 			{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
 			{Name: "b", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
@@ -86,7 +88,7 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 	}
 	jobs := buildJobs(t.Context(), o, io.Discard)
 	if len(jobs) != 4 {
-		t.Fatalf("built %d jobs, want 4 (2 programs x 2 bitrates)", len(jobs))
+		t.Fatalf("built %d jobs, want 4 (2 programs x 2 bitrates x 1 coder)", len(jobs))
 	}
 	// Dense 1-based indices in program-major, then bitrate, order.
 	want := []struct {
@@ -98,6 +100,9 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 	}
 	for i, w := range want {
 		j := jobs[i]
+		if j.spec.Coder != mp3.CoderExhaustive {
+			t.Errorf("job %d has coder %s, want exhaustive", i, coderName(j.spec.Coder))
+		}
 		if j.idx != w.idx || j.spec.Program.Name != w.name || j.spec.Kbps != w.kbps {
 			t.Errorf("job %d = {idx %d %s %d}, want {idx %d %s %d}", i, j.idx, j.spec.Program.Name, j.spec.Kbps, w.idx, w.name, w.kbps)
 		}
@@ -112,6 +117,52 @@ func TestBuildJobsGridOrderAndSharedRef(t *testing.T) {
 	}
 }
 
+// TestBuildJobsCoderInnermost: the coder is the innermost loop, so the coders
+// of one (program, bitrate) are adjacent, and every coder case of a program
+// shares that program's reference. Two distinct coder values are needed to see
+// the order; coderName falls back to the number for the one the tool does not
+// know.
+func TestBuildJobsCoderInnermost(t *testing.T) {
+	other := mp3.Coder(100)
+	o := &options{
+		rates:    []int{44100},
+		bitrates: []int{128, 320},
+		coders:   []mp3.Coder{mp3.CoderExhaustive, other},
+		programs: []quality.Program{
+			{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
+			{Name: "b", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
+		},
+		seconds: 1,
+	}
+	jobs := buildJobs(t.Context(), o, io.Discard)
+	want := []struct {
+		name  string
+		kbps  int
+		coder mp3.Coder
+	}{
+		{"a", 128, mp3.CoderExhaustive}, {"a", 128, other}, {"a", 320, mp3.CoderExhaustive}, {"a", 320, other},
+		{"b", 128, mp3.CoderExhaustive}, {"b", 128, other}, {"b", 320, mp3.CoderExhaustive}, {"b", 320, other},
+	}
+	if len(jobs) != len(want) {
+		t.Fatalf("built %d jobs, want %d", len(jobs), len(want))
+	}
+	for i, w := range want {
+		j := jobs[i]
+		if j.idx != i+1 || j.spec.Program.Name != w.name || j.spec.Kbps != w.kbps || j.spec.Coder != w.coder {
+			t.Errorf("job %d = {idx %d %s %d coder %d}, want {idx %d %s %d coder %d}",
+				i, j.idx, j.spec.Program.Name, j.spec.Kbps, j.spec.Coder, i+1, w.name, w.kbps, w.coder)
+		}
+	}
+	for i := 1; i < 4; i++ {
+		if &jobs[0].ref[0][0] != &jobs[i].ref[0][0] {
+			t.Errorf("job %d does not share program a's reference", i)
+		}
+	}
+	if &jobs[0].ref[0][0] == &jobs[4].ref[0][0] {
+		t.Error("programs a and b unexpectedly share a reference")
+	}
+}
+
 func TestBuildJobsCancelled(t *testing.T) {
 	// An already-cancelled context stops buildJobs before it generates any
 	// reference, so a Ctrl-C during a long -seconds generation phase is prompt.
@@ -120,6 +171,7 @@ func TestBuildJobsCancelled(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128},
+		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		seconds:  1,
 		programs: []quality.Program{{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
 	}
@@ -132,6 +184,7 @@ func TestBuildJobsSkipsRateMismatchAndEmpty(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128},
+		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		programs: []quality.Program{
 			// Pinned to a different rate: skipped, no case.
 			{Name: "pinned", Channels: 1, SampleRate: 48000, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }},
@@ -202,6 +255,42 @@ func TestParseFlagsReference(t *testing.T) {
 		}
 		if o.reference != c.want {
 			t.Fatalf("%q: reference %q, want %q", c.args, o.reference, c.want)
+		}
+	}
+}
+
+// TestBuildJobsNeedsACoder: an options value with no coder builds no job, so a
+// forgotten literal cannot pass for an empty run.
+func TestBuildJobsNeedsACoder(t *testing.T) {
+	o := &options{
+		rates:    []int{44100},
+		bitrates: []int{128},
+		seconds:  1,
+		programs: []quality.Program{{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
+	}
+	if jobs := buildJobs(t.Context(), o, io.Discard); len(jobs) != 0 {
+		t.Fatalf("buildJobs without coders built %d jobs, want 0", len(jobs))
+	}
+}
+
+// TestParseFlagsCoders: the default is the name of mp3.DefaultCoder, a name
+// outside coderNames or an empty list is a setup error, and a repeat is
+// dropped like a repeated -rates or -bitrates value.
+func TestParseFlagsCoders(t *testing.T) {
+	o, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.coders, []mp3.Coder{mp3.DefaultCoder}) {
+		t.Errorf("default coders %v, want [mp3.DefaultCoder]", o.coders)
+	}
+	o, err = parseFlags([]string{"-coders", "exhaustive, exhaustive"})
+	if err != nil || !slices.Equal(o.coders, []mp3.Coder{mp3.CoderExhaustive}) {
+		t.Errorf("-coders exhaustive,exhaustive = %v, %v; want [exhaustive]", o, err)
+	}
+	for _, bad := range []string{"", "turbo", "Exhaustive", "1"} {
+		if o, err := parseFlags([]string{"-coders", bad}); err == nil {
+			t.Errorf("-coders %q accepted: %v", bad, o.coders)
 		}
 	}
 }

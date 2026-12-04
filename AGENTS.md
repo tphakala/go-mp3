@@ -14,7 +14,7 @@ Orientation for coding agents and automated reviewers working on this repository
 |---|---|---|
 | Frame decoder | `mp3` (`NewDecoder`, `DecodeFrame` returning `(n, FrameInfo, error)`, `Reset`; sentinels `ErrCorruptStream`, `ErrUnsupported`) | complete: MPEG-1/2/2.5 Layer III to float PCM, the port bit-exact against the oracle on amd64 and arm64 across the fixtures and the ISO conformance corpus, plus the in-sync rule that keeps the last frame before a trailer, and the cold-start rule that decodes short streams before a tag, back to back and in front of a longer stream, fuzzed, resync-tested, zero-alloc in steady state |
 | Streaming container | `pcm` (`NewDecoder`, `Read`, `WriteTo`, `SeekToSample`, `Reset`, `Info`, `WithF32`; `DecodeInterleaved`, `DecodeInterleavedLimit`) | complete: ID3v2 skip, trailing tags and junk decoded through with the exceptions the `DecodeFrame` godoc lists; a seekable stream ending cleanly at the tags recognized at its end, whatever their size; on any source a trailing tag that starts where the next frame was expected, and each tag after it, raising the resync budget by its declared size; other trailing bytes over the resync budget (about 128 KiB) ending in `ErrCorruptStream` unless a LAME gapless tag already ended the stream; a CBR duration estimate (nominal frame size, trailing tags excluded, trailing junk counted) that `SeekToSample` never treats as the end, S16 by default or float32 via `WithF32`, Xing/Info/VBRI/LAME tag parsing (CRC-protected tag frames included), gapless trim (clips joined back to back after a frame count playing through with the first clip's head trim), bounded resync, clean-end and truncation detection, bit-exact `SeekToSample` |
-| Frame encoder | `mp3` (`NewEncoder`, `EncodeFrame`, `Reset`, `Drained`, `Delay`, `TotalDelay`, `Stats`, `EncoderConfig`) | complete: CBR MPEG-1 Layer III at 32/44.1/48 kHz, mono or L/R stereo, the 14 legal CBR bitrates; quality tuning is the open work |
+| Frame encoder | `mp3` (`NewEncoder`, `EncodeFrame`, `Reset`, `Drained`, `Delay`, `TotalDelay`, `Stats`, `EncoderConfig`, `Coder`, `CoderExhaustive`, `DefaultCoder`) | complete: CBR MPEG-1 Layer III at 32/44.1/48 kHz, mono or L/R stereo, the 14 legal CBR bitrates; quality tuning is the open work |
 | Streaming encoder | `pcm` (`NewEncoder`, `EncodeInterleaved`, `EncodeInterleavedContext`, `Config`) | complete: writes a Xing/Info + LAME gapless tag by default, cancellable one-shot |
 | Quality harness | `tools/quality`, metrics in `internal/quality` | complete: black-box comparison against LAME (`lame` binary or ffmpeg's libmp3lame, `-reference auto\|lame\|ffmpeg`), plus a lame-free regression gate in CI |
 
@@ -153,7 +153,7 @@ task quality:smoke       # harness end to end against lame
 task quality:gate        # the lame-free regression gate CI runs
 task quality:gate:update # refresh the committed baseline (deliberate, on amd64)
 task throughput:gate     # encoder realtime-factor floors, as CI runs it
-task speed -- <flags> <wav>...        # realtime factor and output sha256 per file and bitrate; -ref adds ffmpeg libmp3lame
+task speed -- <flags> <wav>...        # realtime factor and output sha256 per file, bitrate and coder; -ref adds ffmpeg libmp3lame; -coders picks the rate-control coders
 task speed -- -check -corpus <dir>    # verify the committed output hashes against a local WAV corpus
 ```
 

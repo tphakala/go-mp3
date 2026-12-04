@@ -64,7 +64,9 @@ type throughputProgram struct {
 }
 
 func throughputPrograms() []throughputProgram {
-	stereo128k := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
+	// Every program names its coder: the floors are measured on the exhaustive
+	// coder, whatever mp3.DefaultCoder is.
+	stereo128k := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.CoderExhaustive}
 	return []throughputProgram{
 		{
 			name:  "tonal_stereo_128k_44100",
@@ -86,7 +88,7 @@ func throughputPrograms() []throughputProgram {
 		},
 		{
 			name:  "noise_stereo_32k_48000",
-			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000},
+			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000, Coder: mp3.CoderExhaustive},
 			gen:   genNoise,
 			floor: floorDense,
 		},

@@ -35,14 +35,19 @@ type Config struct {
 	// sink is an io.WriteSeeker (the leading frame is back-patched at Close);
 	// with a plain io.Writer the stream is tagless regardless of this field.
 	OmitGaplessTag bool
+	// Coder selects the rate-control search. The zero value selects
+	// mp3.DefaultCoder, which can change between releases; name
+	// mp3.CoderExhaustive to select that search. See mp3.Coder.
+	Coder mp3.Coder
 }
 
 // validate reports the first config problem, or nil. SampleRate and Channels
-// carry go-mp3/pcm-prefixed messages here. The exact 14-rate CBR set is owned by
-// the root mp3 package and is not duplicated: a non-zero Bitrate is checked for
-// sign only here, and its membership in the CBR set is validated by
-// mp3.NewEncoder / mp3.Encoder.Reset (whose go-mp3-prefixed error is returned
-// unwrapped from Reset), so the two layers cannot drift.
+// carry go-mp3/pcm-prefixed messages here. The exact 14-rate CBR set and the
+// coder set are owned by the root mp3 package and are not duplicated: a
+// non-zero Bitrate is checked for sign only here, and its membership in the
+// CBR set, like Coder, is validated by mp3.NewEncoder / mp3.Encoder.Reset
+// (whose go-mp3-prefixed error is returned unwrapped from Reset), so the two
+// layers cannot drift.
 func (c Config) validate() error {
 	switch c.SampleRate {
 	case 32000, 44100, 48000:
@@ -71,8 +76,8 @@ func (c Config) resolvedKbps() int {
 }
 
 // toEncoderConfig validates c and maps it to the root mp3.EncoderConfig. A zero
-// Bitrate is passed through as zero, which the root encoder maps to
-// mp3.DefaultBitrate.
+// Bitrate or Coder is passed through as zero, which the root encoder maps to
+// mp3.DefaultBitrate or mp3.DefaultCoder.
 func (c Config) toEncoderConfig() (mp3.EncoderConfig, error) {
 	if err := c.validate(); err != nil {
 		return mp3.EncoderConfig{}, err
@@ -81,5 +86,6 @@ func (c Config) toEncoderConfig() (mp3.EncoderConfig, error) {
 		SampleRate: c.SampleRate,
 		Channels:   c.Channels,
 		Bitrate:    c.Bitrate,
+		Coder:      c.Coder,
 	}, nil
 }

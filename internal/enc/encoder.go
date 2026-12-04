@@ -85,17 +85,29 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // documented contingency for that outcome, not a silent absorption.
 const XminScaleShort float64 = 0x1.f72d3b5af9b7dp-17
 
+// CoderKind selects the rate-control search codeFrame runs. The root package
+// maps its public mp3.Coder onto it, so this ordering never reaches the public
+// API. The zero value is CoderExhaustive, so a Config literal that leaves
+// Coder out gets the exhaustive search.
+type CoderKind int
+
+const (
+	// CoderExhaustive runs outerLoop: one scalefactor band per iteration.
+	CoderExhaustive CoderKind = iota
+)
+
 // Config is the validated internal encoder configuration.
 type Config struct {
-	SampleRate  int // 32000, 44100, 48000
-	Channels    int // 1 or 2
-	BitrateKbps int // 32..320, the 14 MPEG-1 Layer III values
+	SampleRate  int       // 32000, 44100, 48000
+	Channels    int       // 1 or 2
+	BitrateKbps int       // 32..320, the 14 MPEG-1 Layer III values
+	Coder       CoderKind // CoderExhaustive
 }
 
 // validate reports whether cfg names a legal MPEG-1 Layer III CBR
-// configuration: one of the three MPEG-1 sample rates, 1 or 2 channels, and
-// one of the 14 CBR bitrates. Scope IN per doc.go: no Layer I/II, no MPEG-2/
-// 2.5, no free format.
+// configuration: one of the three MPEG-1 sample rates, 1 or 2 channels, one of
+// the 14 CBR bitrates, and a known coder. Scope IN per doc.go: no Layer I/II,
+// no MPEG-2/2.5, no free format.
 func (c Config) validate() error {
 	if _, ok := srIndexForRate[c.SampleRate]; !ok {
 		return fmt.Errorf("go-mp3/enc: invalid sample rate %d, want 32000, 44100, or 48000", c.SampleRate)
@@ -105,6 +117,9 @@ func (c Config) validate() error {
 	}
 	if !ValidBitrateKbps(c.BitrateKbps) {
 		return fmt.Errorf("go-mp3/enc: invalid bitrate %d kbps, want one of the 14 MPEG-1 Layer III CBR rates", c.BitrateKbps)
+	}
+	if c.Coder != CoderExhaustive {
+		return fmt.Errorf("go-mp3/enc: unknown coder %d", c.Coder)
 	}
 	return nil
 }

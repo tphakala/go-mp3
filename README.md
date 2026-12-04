@@ -64,7 +64,8 @@ drive it in a loop and drain at the end:
 e, err := mp3.NewEncoder(mp3.EncoderConfig{
 	SampleRate: 44100,
 	Channels:   2,
-	Bitrate:    128000, // or leave 0 for the 128 kb/s default
+	Bitrate:    128000,              // or leave 0 for the 128 kb/s default
+	Coder:      mp3.CoderExhaustive, // or leave 0 for mp3.DefaultCoder
 })
 if err != nil {
 	log.Fatal(err)
@@ -84,6 +85,11 @@ if err != nil {
 	log.Fatal(err)
 }
 ```
+
+`EncoderConfig.Coder` (and `pcm.Config.Coder`) selects the rate-control search.
+`mp3.CoderExhaustive` is the only coder so far and is the search every release
+up to v0.4.0 used. A zero `Coder` selects `mp3.DefaultCoder`, which is allowed
+to change between releases, so name a coder to keep a particular search.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,
@@ -208,7 +214,7 @@ and a case fails when either stream decodes at another rate.
 Flags reach the tool after `--` when going through task (`task quality --
 -bitrates 128`), or directly with `go run`. `-corpus DIR` adds your own WAV
 files, each measured only at its own sample rate, so include that rate in
-`-rates` or the file is skipped. `-bitrates`, `-rates` and `-programs` shape
+`-rates` or the file is skipped. `-bitrates`, `-rates`, `-programs` and `-coders` shape
 the grid, `-seconds` sets the program length, `-keep` retains the
 intermediate MP3 and WAV files under the work directory, `-reference` picks the
 reference encoder, `-lame`, `-visqol` and `-peaq` take explicit binary paths,

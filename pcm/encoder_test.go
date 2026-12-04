@@ -20,6 +20,7 @@ func TestNewEncoderRejectsBadConfig(t *testing.T) {
 		{"zero channels", Config{SampleRate: 44100, Bitrate: 128000}},
 		{"negative bitrate", Config{SampleRate: 44100, Channels: 2, Bitrate: -1}},
 		{"non-rate bitrate", Config{SampleRate: 44100, Channels: 2, Bitrate: 123000}},
+		{"unknown coder", Config{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: 99}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

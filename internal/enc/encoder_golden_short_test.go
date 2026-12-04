@@ -151,19 +151,19 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		// row must also code a short granule, whatever need.shortGC says.
 		need shortPathShape
 	}{
-		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}, shortShapesProgram(),
+		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128, Coder: CoderExhaustive}, shortShapesProgram(),
 			"8287c510e2eab3fae2a5e83d29b6c857e0eaf4090b71d5e3f175843dd6a53d85", shortPathShape{mixed: 1, msShort: 1}},
-		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, shortShapesProgram(),
+		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32, Coder: CoderExhaustive}, shortShapesProgram(),
 			"76d5d2ee88389c014db9a860d89038cf9a90edb05c2d218b5edf234db2b19db8", shortPathShape{mixed: 1, msShort: 1}},
-		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64}, shortShapesProgram(),
+		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64, Coder: CoderExhaustive}, shortShapesProgram(),
 			"ae6c010ca7a855a8dd60a6a7880514a7e04abf77b64363de0162b491c83cf80d", shortPathShape{mixed: 1, msShort: 1}},
-		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320}, clickTrainProgram(2, 8),
+		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320, Coder: CoderExhaustive}, clickTrainProgram(2, 8),
 			"95cdfdd3497fe66cb4fc3690b8929d8e17fb7fcf47827bc32f7eae9bdd770081", shortPathShape{msShort: 1, keptSsg: 1}},
-		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320}, clickTrainProgram(1, 8),
+		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320, Coder: CoderExhaustive}, clickTrainProgram(1, 8),
 			"dffd54e89eeec1a198dfde07ed18f12d3c31e8799605c5a499f1bb043f87fe71", shortPathShape{keptSsg: 1}},
-		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, transientProgram(2, 8),
+		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32, Coder: CoderExhaustive}, transientProgram(2, 8),
 			"49f24966ba42b53875ebee4e7782c379cff0464fc173fdf10ef57b2bc8da918c", shortPathShape{msShort: 1}},
-		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64}, transientProgram(1, 8),
+		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64, Coder: CoderExhaustive}, transientProgram(1, 8),
 			"62fc7077b1812329df4b2160cd0a2e56e6ebddb43efe9ed9090c0bb6e9fa4304", shortPathShape{}},
 	}
 

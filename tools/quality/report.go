@@ -57,7 +57,7 @@ var metrics = []metric{
 // reportSchemaVersion is the JSON report's layout version. Bump it on any
 // breaking change to the field set so a consumer can tell one layout from the
 // next; it is emitted as the first field of every report.
-const reportSchemaVersion = 1
+const reportSchemaVersion = 2
 
 // report is the whole run: provenance header plus every case.
 type report struct {
@@ -76,15 +76,17 @@ type report struct {
 	Cases       []caseResult `json:"cases"`
 }
 
-// summaryKey groups the summary by BOTH sample rate and bitrate. Keying on
+// summaryKey groups the summary by sample rate, bitrate and coder. Keying on
 // bitrate alone silently merged a multi-rate run into one row per bitrate,
-// while the detail tables above it stayed split by rate.
+// while the detail tables above it stayed split by rate; leaving the coder out
+// would average two coders into one row.
 type summaryKey struct {
 	SampleRate int
 	Kbps       int
+	Coder      string
 }
 
-// summaryRow aggregates one (rate, bitrate) across programs.
+// summaryRow aggregates one (rate, bitrate, coder) across programs.
 type summaryRow struct {
 	summaryKey
 	Programs int
@@ -98,12 +100,12 @@ type summaryRow struct {
 	Wins     map[string]int
 }
 
-// summarize aggregates go-mp3 minus LAME deltas per (rate, bitrate).
+// summarize aggregates go-mp3 minus LAME deltas per (rate, bitrate, coder).
 func summarize(cases []caseResult) []summaryRow {
 	rows := map[summaryKey]*summaryRow{}
 	for i := range cases {
 		c := &cases[i]
-		key := summaryKey{c.SampleRate, c.Kbps}
+		key := summaryKey{c.SampleRate, c.Kbps, c.Coder}
 		row := rows[key]
 		if row == nil {
 			row = &summaryRow{summaryKey: key, MeanDelta: map[string]float64{},
@@ -138,7 +140,10 @@ func summarize(cases []caseResult) []summaryRow {
 		if a.SampleRate != b.SampleRate {
 			return a.SampleRate - b.SampleRate
 		}
-		return a.Kbps - b.Kbps
+		if a.Kbps != b.Kbps {
+			return a.Kbps - b.Kbps
+		}
+		return strings.Compare(a.Coder, b.Coder)
 	})
 	return out
 }
@@ -168,7 +173,7 @@ func cell(s string) string {
 }
 
 // writeMarkdown renders the full report: header, one table per sample rate,
-// then the per-bitrate summary.
+// then the summary per sample rate, bitrate and coder.
 func writeMarkdown(w io.Writer, r *report) error {
 	var b strings.Builder
 	b.WriteString("# go-mp3 versus LAME quality report\n\n")
@@ -185,14 +190,14 @@ func writeMarkdown(w io.Writer, r *report) error {
 	slices.Sort(sortedRates)
 	for _, sr := range sortedRates {
 		fmt.Fprintf(&b, "## %d Hz\n\n", sr)
-		writeHeader(&b, "| Program | kbps | ch | go lag | LAME lag |", "|---|---|---|---|---|",
+		writeHeader(&b, "| Program | kbps | coder | ch | go lag | LAME lag |", "|---|---|---|---|---|---|",
 			[]string{"go", "LAME", "delta"})
 		for i := range r.Cases {
 			c := &r.Cases[i]
 			if c.SampleRate != sr {
 				continue
 			}
-			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |", cell(c.Program), c.Kbps, c.Channels, c.GoMP3.Lag, c.LAME.Lag)
+			fmt.Fprintf(&b, "| %s | %d | %s | %d | %d | %d |", cell(c.Program), c.Kbps, cell(c.Coder), c.Channels, c.GoMP3.Lag, c.LAME.Lag)
 			for _, m := range metrics {
 				g, l := m.get(&c.GoMP3), m.get(&c.LAME)
 				fmt.Fprintf(&b, " %s | %s | %s |", fmtMetric(g), fmtMetric(l), fmtMetric(g-l))
@@ -202,10 +207,10 @@ func writeMarkdown(w io.Writer, r *report) error {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## Summary\n\nMean delta (go-mp3 minus LAME) per sample rate and bitrate across programs, and how many of the programs that could be compared go-mp3 won.\n\n")
-	writeHeader(&b, "| Hz | kbps | programs |", "|---|---|---|", []string{"mean delta", "wins"})
+	b.WriteString("## Summary\n\nMean delta (go-mp3 minus LAME) per sample rate, bitrate and coder across programs, and how many of the programs that could be compared go-mp3 won.\n\n")
+	writeHeader(&b, "| Hz | kbps | coder | programs |", "|---|---|---|---|", []string{"mean delta", "wins"})
 	for _, row := range summarize(r.Cases) {
-		fmt.Fprintf(&b, "| %d | %d | %d |", row.SampleRate, row.Kbps, row.Programs)
+		fmt.Fprintf(&b, "| %d | %d | %s | %d |", row.SampleRate, row.Kbps, cell(row.Coder), row.Programs)
 		for _, m := range metrics {
 			wins := notMeasured
 			if n := row.Compared[m.name]; n > 0 && m.scored {
@@ -295,10 +300,11 @@ func (c *caseResult) MarshalJSON() ([]byte, error) {
 		Channels   int               `json:"channels"`
 		SampleRate int               `json:"sample_rate"`
 		Kbps       int               `json:"kbps"`
+		Coder      string            `json:"coder"`
 		GoMP3      jsonEncoderResult `json:"gomp3"`
 		LAME       jsonEncoderResult `json:"lame"`
 	}
-	return json.Marshal(jc{c.Program, c.Channels, c.SampleRate, c.Kbps, toJSONResult(&c.GoMP3), toJSONResult(&c.LAME)})
+	return json.Marshal(jc{c.Program, c.Channels, c.SampleRate, c.Kbps, c.Coder, toJSONResult(&c.GoMP3), toJSONResult(&c.LAME)})
 }
 
 // writeJSON writes the report as indented JSON.

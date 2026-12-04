@@ -174,6 +174,9 @@ const maskingFullGridEnv = "MP3_MASKING_FULLGRID"
 // caught here). Capacity-bound passes are expected only at the lowest
 // rates (measured: the 48kHz/32kbps stereo class); per-config counts are
 // logged so drift is visible.
+//
+// The encoder under test names CoderExhaustive, and the re-coding above calls
+// outerLoop, the exhaustive coder's search: the contract is that coder's.
 func TestEncoderMaskingContract(t *testing.T) {
 	fullGrid := os.Getenv(maskingFullGridEnv) == "1"
 	for _, c := range maskingGridCases() {
@@ -198,7 +201,7 @@ func TestEncoderMaskingContract(t *testing.T) {
 func testMaskingContractCase(t *testing.T, sr, kbps, nch int, prog string) {
 	t.Helper()
 
-	cfg := Config{SampleRate: sr, Channels: nch, BitrateKbps: kbps}
+	cfg := Config{SampleRate: sr, Channels: nch, BitrateKbps: kbps, Coder: CoderExhaustive}
 	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)

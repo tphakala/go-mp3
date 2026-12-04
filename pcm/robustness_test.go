@@ -511,6 +511,11 @@ func TestStreamingGaplessEndReportsReadError(t *testing.T) {
 			t.Errorf("%s: NewDecoder on a clean source = %v, want mp3.ErrCorruptStream naming the gapless window", c.name, err)
 		}
 	}
+	// Bytes with no frame in them are not blamed on a gapless window.
+	_, err = NewDecoder(bytes.NewReader(tagtest.Filler(3000)))
+	if !errors.Is(err, mp3.ErrCorruptStream) || !strings.Contains(err.Error(), "no MP3 frame found") {
+		t.Errorf("NewDecoder on bytes with no frame = %v, want mp3.ErrCorruptStream saying no frame was found", err)
+	}
 }
 
 // TestStreamingBytesAfterFrameMatchesFrameAPI inserts non-frame bytes at a frame

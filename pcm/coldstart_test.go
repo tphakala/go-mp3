@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/iotest"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/tag/tagtest"
@@ -201,13 +202,21 @@ func TestColdStartConcatenated(t *testing.T) {
 	// After the long stream pcm reads in windows narrower than the tag, so the
 	// call at the tag misses and is retried with a wider window that starts at
 	// the tag (5000), or, past the 16 KiB window, with windows that begin inside
-	// the tag body and reach its declared end (30000).
-	for _, size := range []int{5000, 30000} {
+	// the tag body and reach its declared end (30000, and 100000 after several
+	// discards).
+	for _, size := range []int{5000, 30000, 100000} {
 		t.Run(fmt.Sprintf("short stream after a tag of %d bytes", size), func(t *testing.T) {
 			tagged := slices.Concat(tagtest.ID3v2(size, false), clip)
 			want := slices.Concat(decodeBytes(t, sine), decodeBytes(t, tagged), decodeBytes(t, chirp))
-			if got := decodeBytes(t, slices.Concat(sine, tagged, chirp)); !bytes.Equal(got, want) {
+			stream := slices.Concat(sine, tagged, chirp)
+			if got := decodeBytes(t, stream); !bytes.Equal(got, want) {
 				t.Fatalf("decoded %d bytes, want the %d bytes of the parts decoded alone", len(got), len(want))
+			}
+			// The windows fill to the same bytes whatever size the source
+			// hands them out in.
+			trickled, _, err := DecodeInterleaved(iotest.OneByteReader(bytes.NewReader(stream)))
+			if err != nil || !bytes.Equal(trickled, want) {
+				t.Fatalf("one-byte source decoded %d bytes, err %v; want the %d bytes of the parts decoded alone", len(trickled), err, len(want))
 			}
 		})
 	}

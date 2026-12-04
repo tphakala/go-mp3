@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"testing"
+	"testing/iotest"
 
 	mp3 "github.com/tphakala/go-mp3"
 )
@@ -405,6 +406,15 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Fatalf("Read emitted %d bytes, want the %d bytes of the same stream without a frame count", len(got), len(want))
 				}
+				// Whatever size the source hands out its bytes in, the same
+				// bytes decode the same way.
+				trickle, err := NewDecoder(iotest.OneByteReader(bytes.NewReader(stream)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := readAllFromDecoder(trickle); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("Read from a one-byte source: %d bytes, err %v; want the %d bytes a whole source gives", len(got), err, len(want))
+				}
 				if !kind.seekable {
 					return
 				}
@@ -424,4 +434,53 @@ func TestConcatenatedTaggedClips(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestResetClearsRunOnDecision reuses one Decoder across a stream that runs on
+// past its counted frames and one that does not, in both orders. Whether a
+// frame follows the count is decided once per Reset, so a decision left over
+// from the previous stream would end the clips short or skip the clamp.
+func TestResetClearsRunOnDecision(t *testing.T) {
+	a := encodeClip(t, 44100, 440, 44100)
+	b := encodeClip(t, 30870, 880, 44100)
+	joined := slices.Concat(a, b)
+	alone := decodeBytes(t, a)
+	total := int64(len(alone) / bytesPerS16Sample)
+	wantJoined := decodeBytes(t, slices.Concat(setInfoFrameCount(t, a, 0), b))
+
+	t.Run("stream that runs on, then one that does not", func(t *testing.T) {
+		d, err := NewDecoder(bytes.NewReader(joined))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, wantJoined) {
+			t.Fatalf("first stream: %d bytes, err %v; want the %d bytes of the joined clips", len(got), err, len(wantJoined))
+		}
+		if err := d.Reset(bytes.NewReader(a)); err != nil {
+			t.Fatal(err)
+		}
+		// Nothing follows the counted frames of a, so a seek past them clamps
+		// at its count, before any Read could decide.
+		if landed, err := d.SeekToSample(total + 500); err != nil || landed != total {
+			t.Fatalf("SeekToSample(%d) after Reset = (%d, %v), want (%d, nil)", total+500, landed, err, total)
+		}
+		if rest, err := readAllFromDecoder(d); err != nil || len(rest) != 0 {
+			t.Fatalf("Read after the clamped seek = %d bytes, err %v; want a clean end", len(rest), err)
+		}
+	})
+	t.Run("stream that does not run on, then one that does", func(t *testing.T) {
+		d, err := NewDecoder(bytes.NewReader(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, alone) {
+			t.Fatalf("first stream: %d bytes, err %v; want the %d bytes of the clip", len(got), err, len(alone))
+		}
+		if err := d.Reset(bytes.NewReader(joined)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readAllFromDecoder(d); err != nil || !bytes.Equal(got, wantJoined) {
+			t.Fatalf("second stream: %d bytes, err %v; want the %d bytes of the joined clips", len(got), err, len(wantJoined))
+		}
+	})
 }

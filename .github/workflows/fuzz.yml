@@ -68,12 +68,18 @@ jobs:
           cache: false
       - name: Locate the fuzz cache
         run: echo "FUZZ_CACHE=$(go env GOCACHE)/fuzz" >> "$GITHUB_ENV"
-      # Each run saves under its own run id and restores the newest earlier
-      # entry of the same job, so the corpus carries over from run to run.
-      - uses: actions/cache@v6
+      # Each run saves under its own key and restores the newest earlier entry
+      # of the same job, so the corpus carries over from run to run. Restore
+      # and save are separate steps because the combined actions/cache saves
+      # only when the job succeeds (post-if in its action.yml at v6), and a
+      # night that finds a failure should still keep the corpus it grew. The
+      # attempt number keeps a re-run of failed jobs from colliding with the
+      # key its first attempt saved.
+      - id: fuzz-cache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.FUZZ_CACHE }}
-          key: fuzz-${{ matrix.id }}-${{ github.run_id }}
+          key: fuzz-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-${{ matrix.id }}-
       # go test -fuzz takes one package and one target per run, so each target
       # is its own anchored invocation. -run '^$' skips the unit tests.
@@ -92,6 +98,12 @@ jobs:
             go test "$PKG" -run '^$' -fuzz "^${target}\$" -fuzztime "$FUZZTIME" -fuzzminimizetime 10s || status=1
           done
           exit "$status"
+      - name: Save the fuzz cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.FUZZ_CACHE }}
+          key: ${{ steps.fuzz-cache.outputs.cache-primary-key }}
       # A failing input is written under the package's testdata/fuzz/. That
       # path is gitignored, so turn the input into an f.Add seed or a
       # regression test.

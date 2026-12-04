@@ -94,8 +94,10 @@ type PsyModel struct {
 	ecbS    [psyMaxPartsS]float64
 
 	// Pads the size to a multiple of 64 so every element of Encoder.psy
-	// starts on a 64-byte boundary; TestPsyFFTBufferAlignment reports the
-	// size when a field change needs a new value here.
+	// starts on a 64-byte boundary, given 8-byte pointer and int fields (on
+	// a 32-bit target the size differs and the layout is not kept);
+	// TestPsyFFTBufferAlignment reports the size when a field change needs
+	// a new value here.
 	_ [40]byte
 }
 

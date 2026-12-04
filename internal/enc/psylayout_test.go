@@ -20,6 +20,9 @@ const psyFFTAlign = 64
 // its own; that is a property of the Go runtime, not of the language, so the
 // test also checks the real addresses in an Encoder from New.
 func TestPsyFFTBufferAlignment(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("the PsyModel padding assumes 8-byte pointer and int fields")
+	}
 	var e Encoder
 	var p PsyModel
 	for _, c := range []struct {

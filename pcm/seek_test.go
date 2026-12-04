@@ -1392,9 +1392,7 @@ func mustOpen(t *testing.T, path string) *os.File {
 // frames end. A cut stream that ends in an ID3v1 tag lands where Read ends too.
 func TestSeekPastCountOfShortStream(t *testing.T) {
 	tagged := readFixture(t, sine44s128) // Info and LAME tag
-	xingOnly := bytes.Clone(tagged)
-	info := bytes.Index(xingOnly, []byte("Info"))
-	copy(xingOnly[info+bytes.Index(xingOnly[info:], []byte("LAME")):], "XXXX")
+	xingOnly := lameRenamed(tagged)
 	delay, err := NewDecoder(bytes.NewReader(tagged))
 	if err != nil {
 		t.Fatal(err)

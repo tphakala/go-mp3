@@ -559,20 +559,6 @@ func assertSeekAtFormatChange(t *testing.T, newSource func() io.Reader, want []b
 	}
 }
 
-// decodeF32 decodes b to float32 samples.
-func decodeF32(t *testing.T, b []byte) []float32 {
-	t.Helper()
-	d, err := NewDecoder(bytes.NewReader(b), WithF32())
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := io.ReadAll(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return float32BytesFromLE(t, out)
-}
-
 // TestChannelChangeConverts joins mono and stereo frames of one sample rate.
 // Info reports the first audio frame's channel count and every later frame is
 // converted to it: a mono frame in a stereo stream goes to both channels, and
@@ -602,7 +588,7 @@ func TestChannelChangeConverts(t *testing.T) {
 			if channels != tc.channels || rateChanged {
 				t.Fatalf("precondition: the frame API reads %d channels, rate change %v; want %d, none", channels, rateChanged, tc.channels)
 			}
-			head := decodeF32(t, tc.first)
+			head, _, _ := readAllFloat32(t, bytes.NewReader(tc.first))
 			if tc.channels == 2 {
 				// A mono frame goes to both channels, exactly.
 				for i := len(head); i+1 < len(want); i += 2 {

@@ -100,6 +100,12 @@ func stepsWithEnv(steps []ciStep, key string) []ciStep {
 	return out
 }
 
+// The go test flags that select tests, as wholeSuite and selectsTest read them.
+const (
+	flagRun  = "run"
+	flagSkip = "skip"
+)
+
 // goTestValueFlags are the go test flags that take their value as the next
 // argument, so wholeSuite does not read that value as a package pattern. A
 // value flag missing here shows up as an unexpected package in its message.
@@ -129,7 +135,7 @@ func wholeSuite(cmd string) error {
 		}
 		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
 		name = strings.TrimPrefix(name, "test.")
-		if name == "run" || name == "skip" {
+		if name == flagRun || name == flagSkip {
 			return fmt.Errorf("filters tests with %s: the gate's checks must not be selectable away", a)
 		}
 		if !hasValue && goTestValueFlags[name] {
@@ -163,6 +169,88 @@ func TestWholeSuite(t *testing.T) {
 	for _, c := range cases {
 		if err := wholeSuite(c.cmd); (err == nil) != c.ok {
 			t.Errorf("wholeSuite(%q) = %v, want ok=%v", c.cmd, err, c.ok)
+		}
+	}
+}
+
+// selectsTest reports whether cmd is a go test command over pkg whose -run and
+// -skip patterns select the top-level test name. As go test reads them: with
+// no -run every test runs, the last -run and the last -skip win, only the
+// pattern element before the first slash applies to a top-level test, and a
+// -skip with no slash that matches removes the test (with a slash it skips
+// subtests only).
+func selectsTest(cmd, pkg, name string) bool {
+	f := unquoted(cmd)
+	if len(f) < 2 || f[0] != "go" || f[1] != "test" {
+		return false
+	}
+	var run, skip string
+	var pkgs []string
+	for i := 2; i < len(f); i++ {
+		if !strings.HasPrefix(f[i], "-") {
+			pkgs = append(pkgs, f[i])
+			continue
+		}
+		key, val, hasValue := strings.Cut(strings.TrimLeft(f[i], "-"), "=")
+		key = strings.TrimPrefix(key, "test.")
+		if !hasValue && (key == flagRun || key == flagSkip || goTestValueFlags[key]) {
+			if i+1 == len(f) {
+				return false
+			}
+			i++
+			val = f[i]
+		}
+		switch key {
+		case flagRun:
+			run = val
+		case flagSkip:
+			skip = val
+		}
+	}
+	if !slices.Contains(pkgs, pkg) {
+		return false
+	}
+	if top, _, _ := strings.Cut(run, "/"); top != "" {
+		if ok, err := regexp.MatchString(top, name); err != nil || !ok {
+			return false
+		}
+	}
+	if skip != "" && !strings.Contains(skip, "/") {
+		if ok, err := regexp.MatchString(skip, name); err != nil || ok {
+			return false
+		}
+	}
+	return true
+}
+
+func TestSelectsTest(t *testing.T) {
+	const pkg, name = "./tools/quality", "TestGuard"
+	cases := []struct {
+		cmd string
+		ok  bool
+	}{
+		{"go test ./tools/quality -run 'TestHarness|TestGuard' -v -timeout 10m", true},
+		{"go test ./tools/quality -run=TestGuard", true},
+		{"go test ./tools/quality --run TestGuard", true},
+		{"go test -test.run=TestGuard ./tools/quality", true},
+		{"go test ./tools/quality -timeout 10m", true},
+		{"go test ./tools/quality -run TestGuard/sub", true},
+		{"go test ./tools/quality -run TestOther -run TestGuard", true},
+		{"go test ./tools/quality -skip TestGuard/sub", true},
+		{"go test ./tools/quality -run TestHarness", false},
+		{"go test ./tools/quality -run TestGuard -run TestOther", false},
+		{"go test ./tools/quality -skip TestGuard", false},
+		{"go test ./tools/quality -run TestGuard -skip=Guard", false},
+		{"go test ./tools/quality -run TestOther/TestGuard", false},
+		{"go test ./pcm -run TestGuard", false},
+		{"go test -run ./tools/quality", false},
+		{"go vet ./tools/quality", false},
+		{"go test ./tools/quality -run", false},
+		{"|", false},
+	}
+	for _, c := range cases {
+		if got := selectsTest(c.cmd, pkg, name); got != c.ok {
+			t.Errorf("selectsTest(%q) = %v, want %v", c.cmd, got, c.ok)
 		}
 	}
 }
@@ -215,13 +303,19 @@ func TestParseSteps(t *testing.T) {
 // green, and narrowing the step can stop it from building this package, where
 // the run-time guards (TestQualityGateActivatedInCI and TestMain) live. It
 // reads the file rather than the environment so it fails in the commit that
-// breaks the step, and depends on no env itself.
+// breaks the step, and depends on no env itself. It also fails unless a step
+// that is not a gate step selects it (the compat step does), because a gate
+// step that stops building this package cannot run it; an edit that narrows
+// the gate step and drops this test from that other step at once is not caught.
 func TestQualityGateStepRunsWholeSuite(t *testing.T) {
 	const path = ".github/workflows/ci.yml"
 	var gated []ciStep
+	outside := false
 	for _, s := range parseSteps(readRepoFile(t, path)) {
 		if s.env["MP3_QUALITY_BASELINE"] != "" {
 			gated = append(gated, s)
+		} else if selectsTest(s.run, "./tools/quality", t.Name()) {
+			outside = true
 		}
 	}
 	if len(gated) == 0 {
@@ -232,6 +326,11 @@ func TestQualityGateStepRunsWholeSuite(t *testing.T) {
 		if err := wholeSuite(s.run); err != nil {
 			t.Errorf("%s:%d: the quality gate step %v", path, s.line, err)
 		}
+	}
+	if !outside {
+		t.Errorf("%s: no step other than the quality gate step runs %s on ./tools/quality, so an edit that "+
+			"narrows the gate step would stop this check from running anywhere; keep it in the compat step's -run filter",
+			path, t.Name())
 	}
 }
 

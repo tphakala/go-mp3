@@ -1,0 +1,104 @@
+# Mutation-fuzzes the Fuzz* targets listed in the matrix below. A plain `go test` run only replays the
+# f.Add seeds, so this workflow is what searches for new inputs.
+#
+# Cadence: nightly, with the Go fuzz cache saved between runs so each run
+# continues from the corpus the previous one grew instead of from the seeds.
+# A manual run (workflow_dispatch) can override the budget. A pull request
+# that changes this file runs every job with a 10 second budget, because a
+# scheduled workflow never runs on a pull request and this is the only way a
+# change to it gets exercised before it merges.
+name: Fuzz
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: 'Budget per target, replacing the matrix value (a go test -fuzztime duration, at most 5m: the parity jobs run six targets in a row)'
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - '.github/workflows/fuzz.yml'
+
+env:
+  GO_VERSION: '1.27'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    # The go tool does not apply -timeout to a fuzzing run, so -fuzztime is
+    # the only bound on it and the job limit is the backstop. The longest job runs six targets of up
+    # to 5m each when dispatched with the largest override.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job per decoder or encoder API target, so they run in parallel.
+        # The six internal/enc parity targets share one job per architecture
+        # and run one after the other: they cover the SIMD kernels, which
+        # have a separate implementation per architecture, where the decoder
+        # targets are pure Go and need only one.
+        include:
+          - {id: decoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzDecoderAPI, fuzztime: 4m}
+          - {id: dec-frame, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzDecodeFrame, fuzztime: 3m}
+          - {id: pcm-stream, runner: ubuntu-latest, pkg: ./pcm, targets: FuzzStreamDecode, fuzztime: 3m}
+          - {id: encoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzEncoderAPI, fuzztime: 1m}
+          - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m}
+          - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
+          - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # No Go build cache: fuzz-instrumented objects gain little from it and
+      # would otherwise land in the cache the other workflows share.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      - name: Locate the fuzz cache
+        run: echo "FUZZ_CACHE=$(go env GOCACHE)/fuzz" >> "$GITHUB_ENV"
+      # Each run saves under its own run id and restores the newest earlier
+      # entry of the same job, so the corpus carries over from run to run.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.FUZZ_CACHE }}
+          key: fuzz-${{ matrix.id }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.id }}-
+      # go test -fuzz takes one package and one target per run, so each target
+      # is its own anchored invocation. -run '^$' skips the unit tests.
+      # -fuzzminimizetime 10s caps the time spent shrinking one input: the
+      # default 60s is longer than a short budget, and whole-fixture seeds
+      # make minimizing slow. The values reach the script through env, never
+      # by interpolation into it.
+      - name: Fuzz
+        env:
+          PKG: ${{ matrix.pkg }}
+          TARGETS: ${{ matrix.targets }}
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '10s' || inputs.fuzztime || matrix.fuzztime }}
+        run: |
+          status=0
+          for target in $TARGETS; do
+            go test "$PKG" -run '^$' -fuzz "^${target}\$" -fuzztime "$FUZZTIME" -fuzzminimizetime 10s || status=1
+          done
+          exit "$status"
+      # A failing input is written under the package's testdata/fuzz/. That
+      # path is gitignored, so turn the input into an f.Add seed or a
+      # regression test.
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures-${{ matrix.id }}
+          path: ${{ matrix.pkg }}/testdata/fuzz/
+          if-no-files-found: ignore

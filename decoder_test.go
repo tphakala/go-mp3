@@ -227,21 +227,21 @@ type walkStep struct {
 
 // walkFrames drives a fresh Decoder over data with decodeAll's loop and
 // returns every call it made.
-func walkFrames(t *testing.T, data []byte) []walkStep {
-	t.Helper()
-	return walkFramesWith(t, mp3.NewDecoder(), data)
+func walkFrames(tb testing.TB, data []byte) []walkStep {
+	tb.Helper()
+	return walkFramesWith(tb, mp3.NewDecoder(), data)
 }
 
 // walkFramesWith is walkFrames with the caller's Decoder, whose state carries
 // over from earlier buffers as it does for a streaming caller.
-func walkFramesWith(t *testing.T, d *mp3.Decoder, data []byte) []walkStep {
-	t.Helper()
+func walkFramesWith(tb testing.TB, d *mp3.Decoder, data []byte) []walkStep {
+	tb.Helper()
 	pcm := make([]float32, 1152*2)
 	var steps []walkStep
 	for pos := 0; pos < len(data); {
 		n, fi, err := d.DecodeFrame(data[pos:], pcm)
 		if err != nil {
-			t.Fatalf("DecodeFrame at pos %d: %v", pos, err)
+			tb.Fatalf("DecodeFrame at pos %d: %v", pos, err)
 		}
 		steps = append(steps, walkStep{pos: pos, n: n, info: fi, samples: slices.Clone(pcm[:n*fi.Channels])})
 		if fi.FrameBytes == 0 {
@@ -322,13 +322,13 @@ func TestDecodeFrameTrailingBytes(t *testing.T) {
 // fixtureFrames reads a fixture and returns its bytes and the offset of every
 // frame a walk over it finds, followed by len(data), so frames i to j-1 are
 // data[offs[i]:offs[j]].
-func fixtureFrames(t *testing.T, path string) (data []byte, offs []int) {
-	t.Helper()
+func fixtureFrames(tb testing.TB, path string) (data []byte, offs []int) {
+	tb.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	for _, s := range walkFrames(t, data) {
+	for _, s := range walkFrames(tb, data) {
 		if s.info.Layer != 0 {
 			offs = append(offs, s.pos+s.info.FrameOffset)
 		}

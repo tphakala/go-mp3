@@ -52,8 +52,10 @@ jobs:
       # cross-arch only at the ~1e-13 level, far under the dB tolerances, so the
       # amd64-frozen baseline gates arm64 too. A quality-tuning PR refreshes the
       # baseline deliberately.
-      # Do not add -run or -skip to this step: the tools/quality TestMain fails
-      # it if TestQualityBaseline is filtered out.
+      # Do not add -run or -skip to this step or narrow its package list: the
+      # tools/quality TestMain fails it if TestQualityBaseline is filtered out,
+      # and TestQualityGateStepRunsWholeSuite fails on any command but
+      # go test ./... without a filter.
       - run: go test ./... -timeout 20m
         env:
           MP3_QUALITY_BASELINE: '1'
@@ -162,8 +164,11 @@ jobs:
       # that is the job installing the black-box binaries. 10m rather than the
       # shared 20m: the cases measure about 15s locally, and each lame call is
       # separately bounded at 5m inside the harness. The full grid is a local
-      # tool (`task quality`), not a CI gate.
-      - run: go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck' -v -timeout 10m
+      # tool (`task quality`), not a CI gate. TestQualityGateStepRunsWholeSuite
+      # rides here as well: it reads this file to check that the test job's gate
+      # step still tests ./..., and it has to run outside that step to catch an
+      # edit that drops ./tools/quality from it.
+      - run: go test ./tools/quality -run 'TestQualityHarness|TestCrossCheck|TestQualityGateStepRunsWholeSuite' -v -timeout 10m
         env:
           MP3_REQUIRE_LAME: '1'
           MP3_REQUIRE_FFMPEG: '1'

@@ -48,7 +48,7 @@ func TestCrossCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, mp3Name), stream, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deg, err := decodeStream(stream)
+	deg, _, err := decodeStream(stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestCrossCheckWorstChannel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, mp3Name), stream, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deg, err := decodeStream(stream)
+	deg, _, err := decodeStream(stream)
 	if err != nil {
 		t.Fatal(err)
 	}

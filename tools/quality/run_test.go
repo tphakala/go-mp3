@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/quality"
@@ -140,5 +141,30 @@ func TestRunGridOrderAndReclaim(t *testing.T) {
 	}
 	if len(kept) != len(want) {
 		t.Fatalf("explicit -work must keep %d case dirs, found %d", len(want), len(kept))
+	}
+}
+
+// TestMeasureRejectsRateMismatch needs no external tools: a stream at 32 kHz
+// measured against a 44.1 kHz case must fail the case, not be aligned and
+// scored as if it were at the case's rate. A reference producer that lowers the
+// rate on its own (the lame binary can at low bitrates unless passed
+// --resample) yields exactly such a stream.
+func TestMeasureRejectsRateMismatch(t *testing.T) {
+	prog, ok := quality.ProgramByName("stereo-wide")
+	if !ok {
+		t.Fatal("stereo-wide program missing")
+	}
+	const seconds, kbps = 1, 64
+	stream, err := encodeGoMP3(genRef(prog, 32000, seconds), 32000, kbps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := genRef(prog, 44100, seconds)
+	_, err = measure(t.Context(), tools{}, t.TempDir(), "lame", "lame", ref, stream, 44100, false, io.Discard)
+	if err == nil {
+		t.Fatal("a 32 kHz stream measured against a 44.1 kHz case was scored, want the case to fail")
+	}
+	if !strings.Contains(err.Error(), "32000 Hz") || !strings.Contains(err.Error(), "44100 Hz") {
+		t.Fatalf("error does not name both rates: %v", err)
 	}
 }

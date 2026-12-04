@@ -201,7 +201,9 @@ two columns stay `n/a`. A reference encoder is required: `-reference auto`
 `-reference lame` or `-reference ffmpeg` forces one producer and fails if it
 is missing. The report's "Reference encoder" line names which one produced the
 run. The two producers use different CLI defaults, so their columns are not
-interchangeable.
+interchangeable. Both encode at the case's sample rate (the `lame` binary is
+passed `--resample`, since on its own it can lower the rate at low bitrates),
+and a case fails when either stream decodes at another rate.
 
 Flags reach the tool after `--` when going through task (`task quality --
 -bitrates 128`), or directly with `go run`. `-corpus DIR` adds your own WAV

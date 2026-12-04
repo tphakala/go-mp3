@@ -47,8 +47,9 @@ const (
 	CoderFast
 )
 
-// DefaultCoder is the coder a zero EncoderConfig.Coder selects.
-const DefaultCoder = CoderExhaustive
+// DefaultCoder is the coder a zero EncoderConfig.Coder selects. A caller that
+// needs the bytes this package produced up to v0.4.0 names CoderExhaustive.
+const DefaultCoder = CoderFast
 
 // kind maps a public Coder to the internal one, resolving the zero value to
 // DefaultCoder. The two enums stay separate so the internal ordering never

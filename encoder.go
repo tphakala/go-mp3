@@ -100,12 +100,10 @@ var (
 	// drain call, also returns ErrInvalidAudio until Reset.
 	ErrInvalidAudio = errors.New("go-mp3: invalid audio sample (NaN or Inf)")
 
-	// ErrEncoderNotInitialized is returned by EncodeFrame on an Encoder that has
-	// not been successfully initialized by NewEncoder or Reset. This
-	// includes a zero-value Encoder and one whose only Reset call so far
-	// returned an error; it does not include an already-initialized
-	// Encoder whose later Reset call errors, since that leaves the prior
-	// successful state untouched.
+	// ErrEncoderNotInitialized is returned by EncodeFrame on an Encoder that is
+	// not initialized: a zero-value Encoder, or one whose last Reset call
+	// returned an error, which leaves it a zero value whatever stream it held
+	// before. A Reset that succeeds initializes it again.
 	ErrEncoderNotInitialized = errors.New("go-mp3: encoder not initialized")
 
 	// ErrEncoderFinalized is returned by EncodeFrame when non-nil audio is
@@ -218,10 +216,13 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 // and this wrapper's own short-final-frame latch, as at the start of a
 // fresh stream. Reset is legal on a zero-value Encoder: NewEncoder is
 // exactly &Encoder{} followed by Reset. It is also the only way to clear a
-// poisoned or finalized Encoder.
+// poisoned or finalized Encoder. A Reset that returns an error leaves the
+// Encoder a zero value, so it never goes on with the stream it held:
+// EncodeFrame returns ErrEncoderNotInitialized until a Reset succeeds.
 func (e *Encoder) Reset(cfg EncoderConfig) error {
 	encCfg, err := cfg.toEncConfig()
 	if err != nil {
+		*e = Encoder{}
 		return err
 	}
 
@@ -232,6 +233,7 @@ func (e *Encoder) Reset(cfg EncoderConfig) error {
 		}
 		e.enc = internalEnc
 	} else if err := e.enc.Reset(encCfg); err != nil {
+		*e = Encoder{}
 		return err
 	}
 
@@ -362,7 +364,7 @@ func translateInvalidAudio(err error) error {
 
 // Drained reports whether the encoder has already emitted its final flush
 // frame in response to a nil EncodeFrame call. It returns false on a
-// zero-value Encoder.
+// zero-value Encoder, which a failed Reset leaves.
 func (e *Encoder) Drained() bool {
 	if e.enc == nil {
 		return false
@@ -382,7 +384,8 @@ func (e *Encoder) Delay() int { return EncoderDelay }
 func (e *Encoder) TotalDelay() int { return TotalDelay }
 
 // Stats returns the encoder's cumulative counters since NewEncoder or the
-// last Reset. It returns a zero Stats on a zero-value Encoder.
+// last Reset. It returns a zero Stats on a zero-value Encoder, which a failed
+// Reset leaves.
 //
 // Field by field, not a bare struct conversion: internal/enc.Stats gained
 // a ScfsiBitsSaved field (Phase 4 increment 4) that is internal accounting

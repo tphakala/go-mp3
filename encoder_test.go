@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"testing"
@@ -369,6 +370,61 @@ func TestEncoderResetSwitchesCoder(t *testing.T) {
 	}
 	if got := encodeNoiseStream(t, e, 7); !bytes.Equal(got, wantExhaustive) {
 		t.Fatal("after Reset back to CoderExhaustive the stream differs from a new CoderExhaustive encoder's")
+	}
+}
+
+// TestEncoderFailedResetUninitializes requires a Reset that returns an error to
+// leave the Encoder as a zero value, for each kind of config error: EncodeFrame
+// returns ErrEncoderNotInitialized instead of going on with the stream the
+// Encoder held, Stats and Drained read as on a zero Encoder, and a later Reset
+// that succeeds starts a stream identical to a new Encoder's.
+func TestEncoderFailedResetUninitializes(t *testing.T) {
+	good := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.CoderExhaustive}
+	want := freshNoiseStream(t, good, 7)
+	for _, tc := range []struct {
+		name string
+		bad  mp3.EncoderConfig
+	}{
+		{"sample rate", mp3.EncoderConfig{SampleRate: 22050, Channels: 2, Bitrate: 128000}},
+		{"channels", mp3.EncoderConfig{SampleRate: 44100, Channels: 3, Bitrate: 128000}},
+		{"bitrate", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 123000}},
+		{"coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.Coder(99)}},
+	} {
+		for _, drained := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/drained=%v", tc.name, drained), func(t *testing.T) {
+				e, err := mp3.NewEncoder(good)
+				if err != nil {
+					t.Fatalf("NewEncoder: %v", err)
+				}
+				seed := uint64(99)
+				if drained {
+					encodeNoiseStream(t, e, seed)
+				} else if _, err := e.EncodeFrame(nil, planarNoise(&seed, 2, mp3.FrameSize, 1.0)); err != nil {
+					t.Fatalf("EncodeFrame: %v", err)
+				}
+				if err := e.Reset(tc.bad); err == nil {
+					t.Fatalf("Reset(%+v) = nil, want a config error", tc.bad)
+				}
+				if _, err := e.EncodeFrame(nil, planarNoise(&seed, 2, mp3.FrameSize, 1.0)); !errors.Is(err, mp3.ErrEncoderNotInitialized) {
+					t.Fatalf("EncodeFrame after a failed Reset = %v, want ErrEncoderNotInitialized", err)
+				}
+				if _, err := e.EncodeFrame(nil, nil); !errors.Is(err, mp3.ErrEncoderNotInitialized) {
+					t.Fatalf("drain after a failed Reset = %v, want ErrEncoderNotInitialized", err)
+				}
+				if s := e.Stats(); s != (mp3.Stats{}) {
+					t.Fatalf("Stats after a failed Reset = %+v, want zero", s)
+				}
+				if e.Drained() {
+					t.Fatal("Drained after a failed Reset = true, want false")
+				}
+				if err := e.Reset(good); err != nil {
+					t.Fatalf("Reset(good): %v", err)
+				}
+				if got := encodeNoiseStream(t, e, 7); !bytes.Equal(got, want) {
+					t.Fatal("after a failed Reset and a good one the stream differs from a new Encoder's")
+				}
+			})
+		}
 	}
 }
 

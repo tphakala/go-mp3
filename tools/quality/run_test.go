@@ -147,8 +147,8 @@ func TestRunGridOrderAndReclaim(t *testing.T) {
 // TestMeasureRejectsRateMismatch needs no external tools: a stream at 32 kHz
 // measured against a 44.1 kHz case must fail the case, not be aligned and
 // scored as if it were at the case's rate. A reference producer that lowers the
-// rate on its own (the lame binary does for stereo below 128 kbps unless
-// passed --resample) yields exactly such a stream.
+// rate on its own (the lame binary can at low bitrates unless passed
+// --resample) yields exactly such a stream.
 func TestMeasureRejectsRateMismatch(t *testing.T) {
 	prog, ok := quality.ProgramByName("stereo-wide")
 	if !ok {

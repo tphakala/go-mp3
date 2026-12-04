@@ -221,8 +221,8 @@ func encodeGoMP3(ref [][]float64, sampleRate, kbps int) ([]byte, error) {
 // emit CBR at kbps at sampleRate and otherwise take the producer's own
 // defaults (joint stereo for stereo input, its lowpass and tuning): the "fully
 // tuned encoder" baseline being measured against. The lame binary is given the
-// rate explicitly because it otherwise lowers it on its own for stereo input
-// below 128 kbps (LAME 4.0 writes 44.1 kHz stereo at 96 kbps as 32 kHz);
+// rate explicitly because it can otherwise lower it on its own at low
+// bitrates (LAME 4.0 writes 44.1 kHz stereo at 96 kbps as 32 kHz);
 // ffmpeg's libmp3lame keeps the input rate. measure fails a case whose stream
 // decodes at another rate. The two paths are not byte-identical (the lame
 // binary and ffmpeg's libmp3lame ship different CLI defaults), which is why the

@@ -107,8 +107,8 @@ func TestQualityHarnessStereoShortTail(t *testing.T) {
 	}
 }
 
-// TestQualityHarnessLameKeepsRate runs a stereo case below 128 kbps, where the
-// lame binary lowers the sample rate on its own unless passed --resample
+// TestQualityHarnessLameKeepsRate runs a stereo case at 64 kbps, where the lame
+// binary lowers the sample rate on its own unless passed --resample
 // (LAME 4.0 writes 44.1 kHz stereo at 64 kbps as 24 kHz). The reference must
 // come back at the case's rate, gapless-trimmed to lag 0: without the flag the
 // case fails in measure, and without measure's rate check it would score a

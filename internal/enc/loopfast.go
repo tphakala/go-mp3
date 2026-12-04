@@ -24,9 +24,8 @@ const fastLoopPatience = 16
 // their threshold as its first pass stops fastStallPatience iterations after
 // its last improvement instead of after patience. Such a call has usually
 // stopped converging, and the rule trades the excess it might still remove for
-// the codings it would spend. It also stops calls that would have reached no
-// band over threshold later, and the escalation then codes those again from
-// the start.
+// the codings it would spend. It also stops calls whose later iterations would
+// have removed every band over threshold.
 const (
 	fastStallCheck    = 10
 	fastStallPatience = 4
@@ -244,7 +243,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 		if iters == 1 {
 			firstOver = over
 		}
-		if iters == fastStallCheck && bestSet && bestOver >= firstOver {
+		if iters == fastStallCheck && bestOver >= firstOver {
 			patience = min(patience, fastStallPatience)
 		}
 		accept := !futile && (!bestSet || betterPass(excess, ratio, over, bestExcess, bestRatio, bestOver))

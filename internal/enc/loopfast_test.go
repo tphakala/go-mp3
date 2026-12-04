@@ -160,10 +160,7 @@ func TestOuterLoopFastOpensWithOneBand(t *testing.T) {
 // count against it. They were found by keeping futile passes and listing the
 // seeds whose result then changed; a change to the amplification rule or to
 // when the loop stops needs them found again the same way.
-var fastFutileSeeds = []struct {
-	seed                uint64
-	gain, part23, iters int
-}{
+var fastFutileSeeds = []fastSeedWant{
 	{7, 247, 3052, 27},
 	{16, 255, 1378, 15},
 	{21, 244, 3593, 11},
@@ -171,10 +168,18 @@ var fastFutileSeeds = []struct {
 	{74, 255, 717, 23},
 }
 
-// TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.
-func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
+// fastSeedWant is outerLoopFast's expected result on a memoDenseCase seed at
+// fastLoopPatience.
+type fastSeedWant struct {
+	seed                uint64
+	gain, part23, iters int
+}
+
+// checkFastSeeds runs outerLoopFast on each seed and compares its result.
+func checkFastSeeds(t *testing.T, want []fastSeedWant) {
+	t.Helper()
 	qc, memo := new(quantCache), new(codingMemo)
-	for _, f := range fastFutileSeeds {
+	for _, f := range want {
 		c := memoDenseCase(f.seed)
 		var gc, best granuleCoding
 		gc.blockType = c.blockType
@@ -183,6 +188,11 @@ func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
 			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
 		}
 	}
+}
+
+// TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.
+func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
+	checkFastSeeds(t, fastFutileSeeds)
 }
 
 // fastStallSeeds are memoDenseCase seeds that pin the stall rule, each with
@@ -201,10 +211,7 @@ func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
 //
 // A change to the amplification rule or to the other stopping rules needs them
 // found again the same way.
-var fastStallSeeds = []struct {
-	seed                uint64
-	gain, part23, iters int
-}{
+var fastStallSeeds = []fastSeedWant{
 	{1, 245, 3672, 11},
 	{3, 255, 589, 11},
 	{5, 240, 1360, 15},
@@ -219,16 +226,7 @@ var fastStallSeeds = []struct {
 // reduced the bands over threshold below the first pass's count, and only
 // then.
 func TestOuterLoopFastStallRule(t *testing.T) {
-	qc, memo := new(quantCache), new(codingMemo)
-	for _, f := range fastStallSeeds {
-		c := memoDenseCase(f.seed)
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		iters := outerLoopFast(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, fastLoopPatience)
-		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
-			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
-		}
-	}
+	checkFastSeeds(t, fastStallSeeds)
 }
 
 // TestOuterLoopFastBounds requires every coding outerLoopFast returns to be a

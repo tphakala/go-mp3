@@ -20,9 +20,9 @@ package enc
 const fastLoopPatience = 16
 
 // fastStallCheck and fastStallPatience are the stall rule: at iteration
-// fastStallCheck, a call whose best pass still has at least as many bands over
-// their threshold as its first pass stops fastStallPatience iterations after
-// its last improvement instead of after patience. Such a call has usually
+// fastStallCheck, a call whose best pass so far (the one the loop keeps) still
+// has at least as many bands over their threshold as its first pass has its
+// patience lowered to fastStallPatience. Such a call has usually
 // stopped converging, and the rule trades the excess it might still remove for
 // the codings it would spend. It also stops calls whose later iterations would
 // have removed every band over threshold.
@@ -149,7 +149,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 
 // outerLoopFast is CoderFast's distortion-control loop for one
 // granule-channel. Its inputs, outputs, caller-owned scratch and memo use are
-// outerLoop's (see its doc comment); it differs in four rules.
+// outerLoop's (see its doc comment); it differs in five rules.
 //
 // Batch: every iteration amplifies the batch worst fixable violators
 // (worstViolators) instead of one. The batch starts at 1, so the loop opens
@@ -182,9 +182,9 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // best pass, on top of outerLoop's exits. The Encoder passes
 // fastLoopPatience; tests pass other values.
 //
-// Stall: at iteration fastStallCheck, when the best pass so far has at least
-// as many bands over their threshold as the first pass (it has made no
-// progress on that count), patience drops to fastStallPatience if it was
+// Stall: at iteration fastStallCheck, when the best pass so far (the one the
+// loop keeps) has at least as many bands over their threshold as the first
+// pass (it has made no progress on that count), patience drops to fastStallPatience if it was
 // larger. The rule reads only this call's own passes and compares integers, so
 // the loop stays a pure function of its inputs.
 func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo, patience int) (iters int) {

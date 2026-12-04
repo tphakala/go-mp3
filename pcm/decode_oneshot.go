@@ -34,7 +34,10 @@ var ErrDecodeLimit = errors.New("go-mp3/pcm: decoded size limit exceeded")
 // It stops at DefaultMaxDecodedBytes and returns a wrapped ErrDecodeLimit if the
 // output would exceed it. For a different ceiling use DecodeInterleavedLimit; for
 // a stream of unknown or unbounded length use NewDecoder, which streams the audio
-// in memory proportional to a single buffer.
+// in memory proportional to a single buffer. A stream that changes its sample rate
+// after the first audio frame returns an error wrapping mp3.ErrUnsupported and
+// no PCM, as any decode error does, unless the frame follows the frames a frame
+// count counts, which ends the stream cleanly (see Decoder.Read).
 func DecodeInterleaved(r io.Reader, opts ...Option) ([]byte, Info, error) {
 	return DecodeInterleavedLimit(r, DefaultMaxDecodedBytes, opts...)
 }

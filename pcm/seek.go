@@ -46,7 +46,10 @@ const seekPrimeFrames = 16
 // Decoder.Read); the seek does not return it: it lands at the change, and the
 // next read is io.EOF, while a seek to a position before the change reads on
 // into the error. A frame with another channel count does not end it, and
-// Read converts it to Info.Channels.
+// Read converts it to Info.Channels. One that follows the counted frames of a
+// stream with a frame count is not a clip that runs on, though: the seek lands
+// at the count, and Read ends there when a LAME window ends the stream, while it
+// plays on, converting, when none does.
 //
 // Sample 0 is the first sample Read emits. Frames at the start of a stream
 // that decode to no samples (a stream cut where its first frames rely on the
@@ -54,8 +57,9 @@ const seekPrimeFrames = 16
 // the middle of a stream that decodes to no samples is dropped by Read but
 // counted by the walk, so a seek past it lands that many frames after Read's
 // position, and junk in the middle of a stream ends the walk like a trailer. So
-// does a lone frame of another sample rate that decodes to no samples, which
-// Read drops and goes on past.
+// does a lone frame of another sample rate that Read does not play (it decodes
+// to no samples, or the frame decoder does not confirm it and searches on, as
+// internal/dec/decode.go:104-117 shows): Read goes on past it.
 //
 // It returns ErrSeekUnsupported when the source is not an io.Seeker, or when the
 // stream cannot be positioned by the frame-header walk (a free-format stream,
@@ -178,8 +182,8 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // decoding. When the stream ends before frame target, reached is false and
 // avail is the number of frames present; definite tells whether the walk knows
 // the stream ends there: the source ran out (a missing frame, or one cut short),
-// a frame of another sample rate begins there (Read ends the stream there too,
-// see decodeNextFrame), or the tags recognized at the end of the stream begin
+// a frame of another sample rate begins there (Read ends the stream there too
+// when the frame plays, see decodeNextFrame), or the tags recognized at the end of the stream begin
 // there (trailerStart). Otherwise the walk stopped at a header that does not
 // size (junk, or a trailer it was not told of) and cannot tell how far the stream
 // goes. A frame counts as present only when its header sizes and its last
@@ -234,8 +238,8 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			return primeOff, avail, false, true, nil
 		}
 		length, lok := frameLength(hdr[:])
-		// A frame of another sample rate ends the stream, where Read ends it, and
-		// so does it when it is the target frame. No leading frame can differ: the
+		// A frame of another sample rate ends the stream, where Read ends it when
+		// the frame plays, and so does it when it is the target frame. No leading frame can differ: the
 		// anchor moves to the first frame of the run that has the rate of the first
 		// audio frame (see startsRun).
 		if lok && headerSampleRate(hdr[:]) != d.info.SampleRate {

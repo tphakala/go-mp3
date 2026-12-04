@@ -98,7 +98,8 @@ const (
 
 // Info describes the decoded stream. SampleRate and Channels come from the
 // first audio frame. A later frame of another sample rate ends Read with an
-// error, and a later frame with another channel count is converted to Channels
+// error (a clean end when it follows the counted frames of a stream with a frame
+// count), and a later frame with another channel count is converted to Channels
 // (see Decoder.Read).
 type Info struct {
 	SampleRate int // samples per second

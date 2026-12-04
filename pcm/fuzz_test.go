@@ -132,6 +132,18 @@ func FuzzStreamDecode(f *testing.F) {
 	// tag, so the fuzzer starts from input the cold-start rule supplies run
 	// after run.
 	f.Add(slices.Repeat(slices.Concat(liveStream[:short], tagtest.ID3v1()), 3), int64(0))
+	// The same 3 frames, then a stream at another sample rate (the Info frame of
+	// the fixture left out as in plainCBRFrames), so mutation reaches the
+	// format change's error path and the walk's stop at it.
+	otherRate, err := os.ReadFile(sine48mono128)
+	if err != nil {
+		f.Fatalf("reading %s: %v", sine48mono128, err)
+	}
+	tagLen, ok := frameLength(otherRate)
+	if !ok {
+		f.Fatalf("no frame header at the start of %s", sine48mono128)
+	}
+	f.Add(slices.Concat(liveStream[:short], otherRate[tagLen:]), int64(math.MaxInt64))
 
 	f.Fuzz(func(t *testing.T, data []byte, seekIdx int64) {
 		for _, f32 := range [...]bool{false, true} {

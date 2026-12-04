@@ -33,21 +33,29 @@ const seekPrimeFrames = 16
 // returns the sample actually positioned at, which equals sampleIndex on
 // success. When TotalSamples is non-zero and comes from a frame count, a seek to
 // or past it lands at the stream end and returns it (the next read is io.EOF),
-// or the samples the stream holds when its source ends before the counted
-// frames do (junk in the middle ends the walk without telling where the stream
-// ends, so the seek lands at the count then), unless a frame of the stream's
-// format begins where the counted frames end (clips joined back to back): Read
-// then plays on, so the seek walks the frame headers to find where the stream
-// really ends. Otherwise the frame-header walk finds where the stream ends, and
-// a seek to or past that lands there and returns the samples that exist; an
-// estimated TotalSamples is not used.
+// or the samples the stream holds when it ends before the counted frames do:
+// its source ends, the trailing tags found at construction begin, or a frame of
+// another sample rate begins (junk in the middle ends the walk without telling
+// where the stream ends, so the seek lands at the count then), unless a frame
+// of the stream's format begins where the counted frames end (clips joined back
+// to back): Read then plays on, so the seek walks the frame headers to find
+// where the stream really ends. Otherwise the frame-header walk finds where the
+// stream ends, and a seek to or past that lands there and returns the samples
+// that exist; an estimated TotalSamples is not used. A frame of another sample
+// rate ends the stream where it ends Read, which returns an error there (see
+// Decoder.Read); the seek does not return it: it lands at the change, and the
+// next read is io.EOF, while a seek to a position before the change reads on
+// into the error. A frame with another channel count does not end it, and
+// Read converts it to Info.Channels.
 //
 // Sample 0 is the first sample Read emits. Frames at the start of a stream
 // that decode to no samples (a stream cut where its first frames rely on the
 // bit reservoir) are decoded as lead-in, so both timelines agree. A frame in
 // the middle of a stream that decodes to no samples is dropped by Read but
 // counted by the walk, so a seek past it lands that many frames after Read's
-// position, and junk in the middle of a stream ends the walk like a trailer.
+// position, and junk in the middle of a stream ends the walk like a trailer. So
+// does a lone frame of another sample rate that decodes to no samples, which
+// Read drops and goes on past.
 //
 // It returns ErrSeekUnsupported when the source is not an io.Seeker, or when the
 // stream cannot be positioned by the frame-header walk (a free-format stream,
@@ -70,8 +78,9 @@ const seekPrimeFrames = 16
 // samples inside the landing frame to hit sampleIndex precisely. The first
 // seek to or past a frame count decides whether a frame follows the counted
 // frames, which costs a header walk to the count end (one Seek and a 4-byte
-// read per frame) unless a Read already decided it; the answer and the walked
-// offsets are kept until Reset.
+// read per frame) unless a Read already decided it; the walked offsets and the
+// answer are kept until Reset, except that a walk stopped by junk decides
+// nothing, so a later Read decides as it would have without the seek.
 func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	if d.seeker == nil {
 		return 0, ErrSeekUnsupported
@@ -167,14 +176,19 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // reads only each frame's four header bytes and derives the frame length from
 // the MPEG header fields, seeking over the body, so it is far cheaper than
 // decoding. When the stream ends before frame target, reached is false and
-// avail is the number of frames present; atEnd tells whether the source ran
-// out (a missing frame, or one cut short) or the walk stopped at a header that
-// does not size (a trailer or junk), where it cannot tell how far the stream
+// avail is the number of frames present; definite tells whether the walk knows
+// the stream ends there: the source ran out (a missing frame, or one cut short),
+// a frame of another sample rate begins there (Read ends the stream there too,
+// see decodeNextFrame), or the tags recognized at the end of the stream begin
+// there (trailerStart). Otherwise the walk stopped at a header that does not
+// size (junk, or a trailer it was not told of) and cannot tell how far the stream
 // goes. A frame counts as present only when its header sizes and its last
 // byte is in the source, the target frame included (frame 0 excepted, which the construction decode confirmed). Only
 // the target frame and the frame before the end are probed for that last byte:
 // any other frame has a later header read after it. The walk is exact for CBR
-// and VBR alike, which is what lets the landing be sample-accurate.
+// and VBR alike, which is what lets the landing be sample-accurate. A frame with
+// another channel count than the first audio frame has the same length of
+// samples, so the walk goes on through it.
 //
 // Offsets established along the way are cached in frameOff, so a later seek
 // resumes from the highest frame already walked instead of re-walking from
@@ -183,7 +197,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 // the cached range. The returns are byte-identical either way, because a
 // cached entry is the very pos the uncached walk would have computed at that
 // index and the cache never extends past the frame the walk stopped on.
-func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reached, atEnd bool, err error) {
+func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reached, definite bool, err error) {
 	// The caller guarantees d.seeker != nil (SeekToSample's pre-flight check).
 	//
 	// Seed the cache with frame 0's offset. audioStart is final by the time
@@ -220,6 +234,13 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			return primeOff, avail, false, true, nil
 		}
 		length, lok := frameLength(hdr[:])
+		// A frame of another sample rate ends the stream, where Read ends it, and
+		// so does it when it is the target frame. No leading frame can differ: the
+		// anchor moves to the first frame of the run that has the rate of the first
+		// audio frame (see startsRun).
+		if lok && headerSampleRate(hdr[:]) != d.info.SampleRate {
+			return primeOff, i, false, true, nil
+		}
 		// Frame target is present only when its header sizes, so a trailer at the
 		// target (an ID3v1 "TAG" right where the frame count ends) lands at the
 		// end below instead of being decoded as the landing frame. Frame 0 is the
@@ -250,8 +271,10 @@ func (d *Decoder) frameOffsets(prime, target int64) (primeOff, avail int64, reac
 			// non-frame header past the last audio frame (an ID3v1 "TAG" trailer or
 			// trailing junk), also when it sits at the target frame itself. Treat it
 			// like EOF and land at the stream end, mirroring the streaming path's
-			// tolerance of trailing junk as a clean end.
-			return primeOff, i, false, false, nil
+			// tolerance of trailing junk as a clean end. It is a definite end only
+			// where the trailing tags found at construction begin: junk inside the
+			// stream looks the same, and Read resyncs through it.
+			return primeOff, i, false, pos == d.trailerStart, nil
 		}
 		pos += int64(length)
 		// Frame i is sized, so pos is now frame i+1's confirmed start. Extend the
@@ -428,8 +451,9 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 		}
 	}
 	if rawTarget < hi {
-		skip := int(rawTarget-frameStart) * fi.Channels
-		count := int(hi-rawTarget) * fi.Channels
+		d.convertChannels(n, fi.Channels)
+		skip := int(rawTarget-frameStart) * d.info.Channels
+		count := int(hi-rawTarget) * d.info.Channels
 		d.packOutput(d.sampleBuf[skip : skip+count])
 	} else {
 		d.pending = nil
@@ -440,9 +464,12 @@ func (d *Decoder) primeAndLand(primeFrame, targetFrame, intra, spf int64) (int64
 
 // seekRunsOn reports whether a frame of the stream follows the frames its frame
 // count counts, settling it by a header walk to where they end unless a decode
-// already settled it (see settleCount). When that walk finds the source ends
-// before the counted frames do, it also records where (physEnd); a walk that
-// stopped at a header it cannot size records nothing.
+// already settled it (see settleCount). When that walk finds the stream ends
+// before the counted frames do, it also records where (physEnd). A walk that
+// stopped at a header it cannot size, junk or a damaged frame, says nothing
+// about where the stream ends or whether a frame follows: it records nothing and
+// leaves the decision to Read, so this seek clamps at the count and a later Read
+// decides as it would have without the seek.
 func (d *Decoder) seekRunsOn() (bool, error) {
 	if d.countSettled {
 		return d.runsOn, nil
@@ -452,15 +479,12 @@ func (d *Decoder) seekRunsOn() (bool, error) {
 	}
 	spf := int64(samplesPerFrame(d.info.SampleRate))
 	cf := int64(d.countEnd) / spf //nolint:gosec // G115: a frame count times spf.
-	off, avail, reached, atEnd, err := d.frameOffsets(cf, cf)
+	off, avail, reached, definite, err := d.frameOffsets(cf, cf)
 	if err != nil {
 		return false, err
 	}
-	if !reached && atEnd && avail < cf {
-		// The stream ends before the counted frames do: Read ends there too. A
-		// walk that stopped at a header it cannot size (junk, a damaged frame)
-		// says nothing about where the stream ends, and the seek clamps at the
-		// count.
+	if !reached && definite && avail < cf {
+		// The stream ends before the counted frames do: Read ends there too.
 		d.physEnd = uint64(max(avail*spf-int64(d.playStart()), 0)) //nolint:gosec // G115: the small LAME delay plus the 529-sample decoder delay, or a few leading frames.
 	}
 	runsOn := false
@@ -474,7 +498,9 @@ func (d *Decoder) seekRunsOn() (bool, error) {
 		}
 		_, runsOn = streamFrame(hdr[:], d.info.SampleRate, d.info.Channels)
 	}
-	d.settle(runsOn)
+	if reached || definite {
+		d.settle(runsOn)
+	}
 	return runsOn, nil
 }
 
@@ -514,6 +540,13 @@ var (
 	}
 )
 
+// headerSampleRate returns the sample rate in the four-byte frame header h, 0
+// for a reserved field. It does not check the sync word: callers have sized the
+// header with frameLength first.
+func headerSampleRate(h []byte) int {
+	return sampleRates[(h[1]>>3)&0x03][(h[2]>>2)&0x03]
+}
+
 // streamFrame sizes the frame whose header begins h, like frameLength, and
 // reports ok only when it has the given sample rate and channel count.
 func streamFrame(h []byte, sampleRate, channels int) (int, bool) {
@@ -521,7 +554,7 @@ func streamFrame(h []byte, sampleRate, channels int) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	rate := sampleRates[(h[1]>>3)&0x03][(h[2]>>2)&0x03]
+	rate := headerSampleRate(h)
 	ch := 2
 	if h[3]>>6 == 3 {
 		ch = 1

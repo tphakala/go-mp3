@@ -100,6 +100,19 @@ var streamingTruncatedTailOK = map[string]bool{
 	"l3-nonstandard-compl-sideinfo-size":      true,
 }
 
+// streamingFormatChangeOK lists ISO vectors whose stream changes its sample
+// rate after the first audio frame: pcm.Decoder returns every sample of the first
+// rate and then an error wrapping mp3.ErrUnsupported, where the frame API goes
+// on in the new rate. TestStreamingConformance compares what Read emitted with
+// the frame API's samples before the first frame of the other rate. A change of
+// channel count is not an exception: pcm converts those frames to the first
+// frame's layout (l3-he_mode switches between mono and stereo and decodes in
+// full). Membership is a permission, but a listed vector that reads to a clean
+// end fails, so an entry that no longer ends in the error must be removed.
+var streamingFormatChangeOK = map[string]bool{
+	"l3-nonstandard-he_44_48khz": true,
+}
+
 // streamingConstructionGap lists ISO vectors where pcm.NewDecoder fails
 // wholesale, before a single sample is emitted, despite the frame API decoding
 // real, oracle-verified audio from those same bytes: a known pcm.Decoder
@@ -138,7 +151,9 @@ var streamingNoAudioSkip = map[string]string{}
 // TestStreamingConformance decodes every Layer III ISO conformance vector
 // through pcm.Decoder end-to-end (WithF32, so the comparison is exact
 // float32 bits, not S16 quantization) and requires it to reproduce the
-// low-level frame API's own decode of the same bytes: this is what proves
+// low-level frame API's own decode of the same bytes (converted to the first
+// frame's channel count, and cut at a change of sample rate, as pcm.Decoder
+// documents; see decodeFramesViaFrameAPI): this is what proves
 // the streaming/packing layer built on top of the verified frame API (see
 // internal/dec's TestConformanceVectors) adds nothing of its own. Layer I/II
 // vectors are skipped (outside this decoder's scope, like everywhere else
@@ -181,7 +196,7 @@ func checkStreamingConformance(t *testing.T, fx, name string) {
 	// Info().EncoderDelay/Padding, so it stays correct even for a
 	// hypothetical vector whose total is unknown (where the tail is never
 	// trimmed despite a nonzero EncoderPadding; see applyLAME in decoder.go).
-	all := decodeAllFloat32ViaFrameAPI(t, raw, 0, 0)
+	all, _, rateChanged := decodeFramesViaFrameAPI(t, raw)
 
 	sd, cerr := NewDecoder(bytes.NewReader(raw), WithF32())
 	if cerr != nil {
@@ -190,7 +205,18 @@ func checkStreamingConformance(t *testing.T, fx, name string) {
 	}
 
 	gotBytes, rerr := io.ReadAll(sd)
-	requireAcceptableReadOutcome(t, name, rerr)
+	if streamingFormatChangeOK[name] {
+		if !rateChanged || !errors.Is(rerr, mp3.ErrUnsupported) {
+			t.Fatalf("ReadAll = %v (frame API rate change: %v), want an error wrapping mp3.ErrUnsupported at the sample rate change: "+
+				"remove the streamingFormatChangeOK entry for %s if it no longer applies", rerr, rateChanged, name)
+		}
+		t.Logf("streaming decode ended at the sample rate change with %v; requiring every sample before it to be bit-exact", rerr)
+	} else {
+		requireAcceptableReadOutcome(t, name, rerr)
+		if rateChanged {
+			t.Fatalf("the frame API changes sample rate in %s but the decode ended with %v: list it in streamingFormatChangeOK", name, rerr)
+		}
+	}
 	got := float32BytesFromLE(t, gotBytes)
 
 	want := gaplessTrim(all, sd)

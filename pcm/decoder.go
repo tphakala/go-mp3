@@ -97,7 +97,9 @@ const (
 )
 
 // Info describes the decoded stream. SampleRate and Channels come from the
-// first audio frame.
+// first audio frame. A later frame of another sample rate ends Read with an
+// error, and a later frame with another channel count is converted to Channels
+// (see Decoder.Read).
 type Info struct {
 	SampleRate int // samples per second
 	Channels   int // number of channels (1 or 2)
@@ -107,12 +109,15 @@ type Info struct {
 	// says what the estimate counts), and 0 when unknown. Only an exact total
 	// is the stream end for SeekToSample, and only when no frame of the stream
 	// follows the counted frames and the stream holds all of them; an estimate
-	// serves Duration and never stops decoding or seeking. A stream whose
-	// counted frames are followed by a frame of the same format (clips joined
-	// back to back) plays those frames too, so Read emits more than the count:
-	// TotalSamples stays the count taken at construction, and SeekToSample walks
-	// past it. A stream that holds fewer frames than it counts emits fewer, so
-	// the count is an upper bound there, and SeekToSample lands where Read ends.
+	// serves Duration and never stops decoding or seeking. Junk inside the
+	// stream makes an exact total exceed what Read emits, by the frames the junk
+	// destroyed and by the frames right after it that lose their bit reservoir.
+	// A stream whose counted frames are followed by a frame of the same format
+	// (clips joined back to back) plays those frames too, so Read emits more than
+	// the count: TotalSamples stays the count taken at construction, and
+	// SeekToSample walks past it. A stream that holds fewer frames than it counts
+	// emits fewer, so the count is an upper bound there, and SeekToSample lands
+	// where Read ends.
 	TotalSamples uint64
 	// EncoderDelay and EncoderPadding are the RAW LAME tag fields, 0 when
 	// absent. They are not the window the decoder applies: the tag's delay
@@ -215,11 +220,12 @@ type Decoder struct {
 	// the first sample to drop from the tail (pre-trim total minus the LAME
 	// padding, plus the same lameDecoderDelay, which the padding field
 	// over-counts by construction); it stays math.MaxUint64 when the total is
-	// unknown, meaning no tail trim. producedSamples counts the
-	// per-channel samples produced by real audio frames so far, giving each new
-	// frame its position in that raw timeline. All three are set by applyLAME
-	// and reset per Reset. settleCount reopens gaplessEnd to math.MaxUint64
-	// when a frame of the stream follows the counted frames.
+	// unknown, meaning no tail trim. producedSamples counts the per-channel
+	// samples of the audio frames so far, plus those of the frames of the stream's
+	// sample rate that decoded to no samples (leading ones, and ones after junk),
+	// giving each new frame its position in that raw timeline. All three are set
+	// by applyLAME and reset per Reset. settleCount reopens gaplessEnd to
+	// math.MaxUint64 when a frame of the stream follows the counted frames.
 	gaplessStart    uint64
 	gaplessEnd      uint64
 	producedSamples uint64
@@ -521,7 +527,10 @@ func (d *Decoder) finish() error {
 // tail trim has passed its last playable sample and no frame of the stream
 // follows the counted frames (nothing after it is decoded and no further bytes
 // are read beyond the check for such a frame), and latches d.err on a decode
-// error (e.g. an unsupported layer).
+// error (e.g. an unsupported layer) and at a frame of another sample rate than
+// the first audio frame's, unless that frame follows the counted frames, where
+// it is a clean end. A frame with another channel count is converted to
+// Info.Channels (convertChannels).
 //
 // The very first Layer III frame it sees (per Reset call) is checked for a
 // Xing/Info or VBRI tag before being consumed. A tag frame is metadata, not
@@ -529,7 +538,9 @@ func (d *Decoder) finish() error {
 // continues to the next frame without ever packing its (meaningless) decoded
 // samples into pending. Until a frame yields samples it also places the
 // anchor (audioStart) and counts the leading frames that decode to no samples
-// into the raw timeline.
+// into the raw timeline; after the first audio frame a frame of the stream's
+// sample rate that decodes to no samples (one the frame decoder lost its bit
+// reservoir for after junk) keeps its place in it too.
 func (d *Decoder) decodeNextFrame() error {
 	if d.done {
 		return io.EOF
@@ -633,13 +644,7 @@ func (d *Decoder) decodeNextFrame() error {
 
 		d.consume(fi.FrameBytes)
 		if n == 0 {
-			if d.info.SampleRate == 0 {
-				// A leading frame that decodes to no samples emits nothing, as
-				// minimp3 and the ISO references drop it, but keeps its place in
-				// the raw timeline the gapless window, a frame count and the seek
-				// walk all count in.
-				d.producedSamples += uint64(samplesPerFrame(fi.SampleRate))
-			}
+			d.countNoSampleFrame(fi.SampleRate)
 			continue // valid-but-skippable frame; keep looking for audio
 		}
 		if d.info.SampleRate == 0 {
@@ -648,6 +653,8 @@ func (d *Decoder) decodeNextFrame() error {
 			d.info.SampleRate = fi.SampleRate
 			d.info.Channels = fi.Channels
 			d.leadSamples = d.producedSamples
+		} else if fi.SampleRate != d.info.SampleRate {
+			return d.endAtRateChange(fi.SampleRate)
 		}
 
 		// Place this frame in the raw (pre-trim) per-channel timeline and
@@ -669,11 +676,38 @@ func (d *Decoder) decodeNextFrame() error {
 			// failure the read-ahead has met.
 			return d.finish()
 		}
-		skip := int(lo-frameStart) * fi.Channels
-		count := int(hi-lo) * fi.Channels
+		d.convertChannels(n, fi.Channels)
+		skip := int(lo-frameStart) * d.info.Channels
+		count := int(hi-lo) * d.info.Channels
 		d.packOutput(d.sampleBuf[skip : skip+count])
 		return nil
 	}
+}
+
+// countNoSampleFrame keeps the place of a frame of sample rate rate that decoded
+// to no samples in the raw timeline the gapless window, a frame count and the
+// seek walk all count in, though it emits nothing, as minimp3 and the ISO
+// references drop it. Before the first audio frame that is a leading frame;
+// after it, a frame the frame decoder lost its bit reservoir for, after junk.
+// A frame of another sample rate does not count: the seek walk stops there.
+func (d *Decoder) countNoSampleFrame(rate int) {
+	if d.info.SampleRate == 0 || rate == d.info.SampleRate {
+		d.producedSamples += uint64(samplesPerFrame(rate))
+	}
+}
+
+// endAtRateChange ends the stream at a frame of sample rate rate, which is not
+// the first audio frame's: Info is fixed there and a sample rate cannot be
+// converted. A frame of another rate that follows the counted frames ends the
+// stream cleanly, as the frame count says it does; anywhere else the stream is
+// cut short, and the caller is told.
+func (d *Decoder) endAtRateChange(rate int) error {
+	if d.producedSamples >= d.countEnd {
+		return d.finish()
+	}
+	d.err = fmt.Errorf("%w: the stream changes sample rate from %d Hz to %d Hz",
+		mp3.ErrUnsupported, d.info.SampleRate, rate)
+	return d.err
 }
 
 // restartTimeline starts the raw timeline again at a new anchor frame. The
@@ -1258,6 +1292,17 @@ func (d *Decoder) packOutputF32(samples []float32) {
 // returns any latched terminal error on every later call. Short reads across
 // a p that is not a whole number of samples are fine: pending is
 // byte-granular, so a partial sample simply resumes on the next call.
+//
+// Every frame is played in the layout of the first audio frame (Info). A frame
+// with another channel count is converted: a mono frame in a stereo stream goes
+// to both channels, and a stereo frame in a mono stream becomes (L+R)*0.5,
+// computed in float32 before any S16 conversion. A frame of another sample
+// rate ends the stream: Read returns every sample before it, then an error
+// wrapping mp3.ErrUnsupported that names both rates, which it latches. A
+// successful SeekToSample clears it: a seek before the change reads on into the
+// error again, and a seek past the change lands where Read stops, with a clean
+// end. When the frame follows the frames a Xing or VBRI frame count counts, it
+// is a clean end instead.
 func (d *Decoder) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil

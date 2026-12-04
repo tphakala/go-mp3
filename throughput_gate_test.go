@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/quality"
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
@@ -27,8 +29,8 @@ const (
 	throughputAttempts = 2
 )
 
-// Realtime-factor floors, chosen from measurements on real hardware at
-// main (95f79ed), 3 s programs, run one at a time (nuc7: amd64; rpi5:
+// Realtime-factor floors, chosen from measurements of the exhaustive coder on
+// real hardware at main (95f79ed), 3 s programs, run one at a time (nuc7: amd64; rpi5:
 // Cortex-A76 arm64):
 //
 //	program      nuc7    rpi5
@@ -57,16 +59,14 @@ const (
 
 type throughputProgram struct {
 	name string
-	cfg  mp3.EncoderConfig
+	cfg  mp3.EncoderConfig // Coder left zero: the gate runs every program under each coder
 	// gen returns planar samples for n frames per channel.
 	gen   func(sampleRate, nSamples int) [][]float32
 	floor float64
 }
 
 func throughputPrograms() []throughputProgram {
-	// Every program names its coder: the floors are measured on the exhaustive
-	// coder, whatever mp3.DefaultCoder is.
-	stereo128k := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.CoderExhaustive}
+	stereo128k := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
 	return []throughputProgram{
 		{
 			name:  "tonal_stereo_128k_44100",
@@ -88,8 +88,16 @@ func throughputPrograms() []throughputProgram {
 		},
 		{
 			name:  "noise_stereo_32k_48000",
-			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000, Coder: mp3.CoderExhaustive},
+			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000},
 			gen:   genNoise,
+			floor: floorDense,
+		},
+		{
+			// Dense mono at a low rate: the rate loop dominates, as on loud
+			// mono recordings.
+			name:  "pink_noise_mono_64k_48000",
+			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 1, Bitrate: 64000},
+			gen:   genPinkNoise,
 			floor: floorDense,
 		},
 	}
@@ -125,6 +133,14 @@ func genTransient(sr, n int) [][]float32 {
 	l := testsignal.ToneClick(sr, n, testsignal.ClickPeriodFrames, testsignal.ClickBurstFrames)
 	r := testsignal.ToneClick(sr, n, testsignal.ClickPeriodFrames, testsignal.ClickBurstFrames)
 	return [][]float32{l, r}
+}
+
+func genPinkNoise(sr, n int) [][]float32 {
+	p, ok := quality.ProgramByName("pink-noise")
+	if !ok || p.Channels != 1 {
+		panic("throughput gate: the pink-noise program is missing or not mono")
+	}
+	return [][]float32{f64to32(p.Gen(sr, n)[0])}
 }
 
 func genNoise(_, n int) [][]float32 {
@@ -178,29 +194,97 @@ func TestThroughputGate(t *testing.T) {
 		t.Skip("set MP3_THROUGHPUT_GATE=1 to run the encoder throughput gate")
 	}
 	for _, p := range throughputPrograms() {
-		t.Run(p.name, func(t *testing.T) {
-			n := throughputAudioSeconds * p.cfg.SampleRate
-			samples := p.gen(p.cfg.SampleRate, n)
-			// Budget is the wall time a floor-speed encoder would need, so a
-			// failing program costs about that long instead of its full run.
-			budget := time.Duration(float64(throughputAudioSeconds) / p.floor * float64(time.Second))
-			var last string
-			for attempt := 1; attempt <= throughputAttempts; attempt++ {
-				done, total, elapsed, err := encodeWithin(p.cfg, samples, budget)
-				if err != nil {
-					t.Fatalf("encode: %v", err)
+		for _, c := range testCoders {
+			name := p.name + "_" + c.name
+			t.Run(name, func(t *testing.T) {
+				cfg := p.cfg
+				cfg.Coder = c.coder
+				n := throughputAudioSeconds * cfg.SampleRate
+				samples := p.gen(cfg.SampleRate, n)
+				// Budget is the wall time a floor-speed encoder would need, so a
+				// failing program costs about that long instead of its full run.
+				budget := time.Duration(float64(throughputAudioSeconds) / p.floor * float64(time.Second))
+				var last string
+				for attempt := 1; attempt <= throughputAttempts; attempt++ {
+					done, total, elapsed, err := encodeWithin(cfg, samples, budget)
+					if err != nil {
+						t.Fatalf("encode: %v", err)
+					}
+					if done == total {
+						t.Logf("%s: attempt %d: %d frames in %v, realtime factor %.2fx (floor %.2fx)",
+							name, attempt, total, elapsed.Round(time.Millisecond),
+							throughputAudioSeconds/elapsed.Seconds(), p.floor)
+						return
+					}
+					last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
+						name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
+					t.Log(last)
 				}
-				if done == total {
-					t.Logf("%s: attempt %d: %d frames in %v, realtime factor %.2fx (floor %.2fx)",
-						p.name, attempt, total, elapsed.Round(time.Millisecond),
-						throughputAudioSeconds/elapsed.Seconds(), p.floor)
-					return
-				}
-				last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
-					p.name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
-				t.Log(last)
+				t.Errorf("encoder below the realtime floor on every attempt: %s", last)
+			})
+		}
+	}
+}
+
+// fastSpeedupSeconds is the length of the programs TestThroughputGateCoderSpeedup
+// encodes. They are longer than the gate's 3 s programs because the comparison
+// is a ratio of two short times, which a pause on a shared runner distorts.
+const fastSpeedupSeconds = 10
+
+// fastSpeedupPrograms are the dense programs TestThroughputGateCoderSpeedup
+// compares the coders on, each with the least ratio of CoderExhaustive's encode
+// time to CoderFast's it accepts: the rate loop is most of their cost. The
+// ratios are a tripwire for the fast coder losing its advantage on dense input,
+// set under what the arm64 development host measured on 10 s encodes in three
+// runs (3.0x to 3.6x for tone plus noise, 2.2x to 2.6x for the transient
+// program, 3.2x to 3.9x for pink noise); they are not the speed claim the
+// README makes, and amd64 is NOT MEASURED.
+var fastSpeedupPrograms = []struct {
+	name       string
+	minSpeedup float64
+}{
+	{"tone_noise_stereo_128k_44100", 2.0},
+	{"transient_stereo_128k_44100", 1.5},
+	{"pink_noise_mono_64k_48000", 2.0},
+}
+
+// TestThroughputGateCoderSpeedup requires CoderFast to encode each program in
+// fastSpeedupPrograms at least its minSpeedup times faster than CoderExhaustive.
+// Each coder encodes the whole program, the two alternate, and the best of two
+// runs per coder is compared, which damps shared-runner noise.
+func TestThroughputGateCoderSpeedup(t *testing.T) {
+	if os.Getenv("MP3_THROUGHPUT_GATE") == "" {
+		t.Skip("set MP3_THROUGHPUT_GATE=1 to run the encoder throughput gate")
+	}
+	all := throughputPrograms()
+	for _, fp := range fastSpeedupPrograms {
+		t.Run(fp.name, func(t *testing.T) {
+			i := slices.IndexFunc(all, func(p throughputProgram) bool { return p.name == fp.name })
+			if i < 0 {
+				t.Fatalf("no throughput program named %s", fp.name)
 			}
-			t.Errorf("encoder below the realtime floor on every attempt: %s", last)
+			p := all[i]
+			samples := p.gen(p.cfg.SampleRate, fastSpeedupSeconds*p.cfg.SampleRate)
+			best := map[mp3.Coder]time.Duration{}
+			for range 2 {
+				for _, c := range testCoders {
+					cfg := p.cfg
+					cfg.Coder = c.coder
+					done, total, elapsed, err := encodeWithin(cfg, samples, time.Hour)
+					if err != nil || done != total {
+						t.Fatalf("%s: encoded %d of %d frames: %v", c.name, done, total, err)
+					}
+					if b, ok := best[c.coder]; !ok || elapsed < b {
+						best[c.coder] = elapsed
+					}
+				}
+			}
+			speedup := best[mp3.CoderExhaustive].Seconds() / best[mp3.CoderFast].Seconds()
+			t.Logf("%s: exhaustive %v, fast %v, speedup %.2fx (floor %.2fx)", fp.name,
+				best[mp3.CoderExhaustive].Round(time.Millisecond), best[mp3.CoderFast].Round(time.Millisecond), speedup, fp.minSpeedup)
+			if speedup < fp.minSpeedup {
+				t.Errorf("CoderFast is %.2fx faster than CoderExhaustive on %s, want at least %.2fx", speedup, fp.name, fp.minSpeedup)
+			}
 		})
 	}
 }

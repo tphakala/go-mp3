@@ -1,20 +1,20 @@
 package enc
 
-// codingMemo remembers, for one outerLoop call, the per-band noise of every
-// scalefactor state the call has coded. outerLoop revisits states (every
-// futility rollback returns to the best pass, and the steps that follow can
-// retrace earlier ones), and within one call the spectrum, the layout, the
+// codingMemo remembers, for one outer-loop call (outerLoop or outerLoopFast),
+// the per-band noise of every scalefactor state the call has coded. An outer
+// loop revisits states (every futility rollback returns to the best pass, and
+// the steps that follow can retrace earlier ones), and within one call the spectrum, the layout, the
 // block type and the bit budget are fixed, so the coding, and with it the
 // noise, is a function of the scalefactor state alone: a revisit can take its
 // noise from here instead of running the rate loop and the noise measurement
 // again.
 //
-// An entry holds no coding. outerLoop needs the granuleCoding of a revisited
-// state only when that pass becomes its best pass or ends the loop, and then
-// recode codes it again.
+// An entry holds no coding. An outer loop needs the granuleCoding of a
+// revisited state only when that pass becomes its best pass or ends the loop,
+// and then recode codes it again.
 //
-// Lifetime: one outerLoop call, like quantCache. begin runs on entry to
-// outerLoop and drops every entry; codeOrRecall panics if the memo is not
+// Lifetime: one outer-loop call, like quantCache. begin runs on entry to each
+// outer loop and drops every entry; codeOrRecall panics if the memo is not
 // bound to the spectrum and layout it is asked about.
 //
 // A nil *codingMemo is valid and remembers nothing.
@@ -41,8 +41,8 @@ type scfKey [3]uint64
 // states are equal: 4 bits per scalefactor (36 of them, 16 to a word), then in
 // the last word 4 bits per subblock_gain and one bit each for scalefac_scale
 // and preflag. ok is false when a field does not fit its width, in which case
-// the caller must not use the key; outerLoop only produces scalefactors up to
-// 15 and subblock gains up to 7, so that is a backstop, not an expected path.
+// the caller must not use the key; the outer loops only produce scalefactors
+// up to 15 and subblock gains up to 7, so that is a backstop, not an expected path.
 func packScf(sf *scfState) (k scfKey, ok bool) {
 	over := (uint(sf.scalefacScale) | uint(sf.preflag)) >> 1
 	for i, v := range sf.scf {
@@ -74,7 +74,7 @@ func (m *codingMemo) check(xr *[576]float64, lay *bandLayout) {
 }
 
 // codeOrRecall produces the per-band noise of gc.sf's coding for one
-// outerLoop iteration. A state the memo holds is recalled: noise is copied out,
+// outer-loop iteration. A state the memo holds is recalled: noise is copied out,
 // gc is left as it was, and the result is true. Any other state is coded into
 // gc with codeGranule, measured with quantCache.noiseFor (the cache's per-band
 // noise where it can serve it, else noiseGranule) and recorded. A scalefactor
@@ -110,8 +110,8 @@ func (m *codingMemo) get(k *scfKey, noise *[39]float64) bool {
 	return false
 }
 
-// put records noise for k. The table has one slot per outerLoop iteration and
-// outerLoop makes at most one put per iteration, so none of its puts finds the
+// put records noise for k. The table has one slot per outer-loop iteration and
+// each outer loop makes at most one put per iteration, so none of its puts finds the
 // table full (it can be full after the last one). The guard keeps put safe for
 // any other caller; a dropped entry only costs a later hit.
 func (m *codingMemo) put(k *scfKey, noise *[39]float64) {

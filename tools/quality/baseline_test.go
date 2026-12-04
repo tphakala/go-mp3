@@ -22,8 +22,10 @@ import (
 // stays the human-facing reference in `task quality` and the smoke test, not
 // this gate's oracle, so the gate needs no external binary.
 //
-// The committed baseline is generated on amd64. The metrics are deterministic
-// per architecture and differ across architectures only at the ~1e-13 level
+// The committed baseline is generated on amd64, except its CoderFast rows,
+// which were generated on arm64 (re-measured there, the CoderExhaustive rows
+// differ from the amd64 ones by at most 2e-12). The metrics are deterministic
+// per architecture and differ across architectures only at the ~1e-12 level
 // (the encoder and pcm decoder are bit-exact cross-arch; only float64 FMA
 // reassociation in the FFT/SNR math varies), far under the dB tolerances here,
 // so the amd64 baseline gates both the amd64 and arm64 CI legs. The test is
@@ -78,7 +80,7 @@ type baselineFile struct {
 
 // baselineCoders are the go-mp3 coders the gate measures, each named
 // explicitly so that moving mp3.DefaultCoder changes no gated case.
-var baselineCoders = []mp3.Coder{mp3.CoderExhaustive}
+var baselineCoders = []mp3.Coder{mp3.CoderExhaustive, mp3.CoderFast}
 
 // baselinePrograms is the gate corpus: a small representative slice of the
 // synthetic corpus (tonal, noisy, transient, bird-like, and a stereo case),

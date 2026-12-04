@@ -4,9 +4,10 @@ package enc
 // wrapping codeGranule (the inner global_gain rate loop). See the phase 4
 // increment 4 plan's design decisions 2-7 for the full rationale.
 //
-// Wired into the encoder: codeFrame (encoder.go) calls outerLoop once per
-// granule-channel with the psymodel's calibrated thresholds. loop_test.go
-// also exercises it directly as a pure function.
+// Wired into the encoder: for CoderExhaustive, codeFrame (encoder.go) calls
+// outerLoop through Encoder.runOuterLoop once per granule-channel with the
+// psymodel's calibrated thresholds (CoderFast runs outerLoopFast, loopfast.go,
+// there instead). loop_test.go also exercises it directly as a pure function.
 
 // outerLoopMaxIters bounds the distortion-control loop (design decision
 // 6): single-worst-band amplification advances one band-step per

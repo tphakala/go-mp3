@@ -39,7 +39,7 @@ func TestEncodeGoldenForcedLR(t *testing.T) {
 		wantHex              string
 	}{
 		{"44100_2ch_128kbps", 44100, 2, 128, "0fcfefa621bc0fc0291506297a6ef9d377c2dc6df447e25cbb05036c6a9b2c57"},
-		{"48000_1ch_320kbps", 48000, 1, 320, "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb914093728302ba712"},
+		{"48000_1ch_320kbps", 48000, 1, 320, mono320GoldenSHA},
 		{"32000_2ch_32kbps", 32000, 2, 32, "fd1ea422b612fd34e38d95822edb62eb8145359f1f891d2183ea5479581277b3"},
 	}
 

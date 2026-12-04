@@ -371,49 +371,59 @@ func TestOuterLoopPreflagReexpression(t *testing.T) {
 	}
 }
 
-// TestOuterLoopAllocs pins outerLoop to zero heap allocations per call: gc
+// TestOuterLoopAllocs pins each outer loop to zero heap allocations per call: gc
 // and best are caller-preallocated scratch, and every loop-local (extra,
 // noise, prevExtra, etc.) is a fixed-size array or scalar that never
 // escapes, matching the rest of the package's zero-alloc discipline
 // (alloc_test.go's TestEncodeSteadyStateAllocs).
 func TestOuterLoopAllocs(t *testing.T) {
-	// A moderately loud, easily-satisfied spectrum: the loop converges in
-	// a handful of iterations (not the cap), so 20 measured runs stay
-	// fast; the zero-alloc property does not depend on how many
-	// iterations run.
-	var xr [576]float64
-	seed := uint64(71)
-	for i := range xr {
-		xr[i] = (testsignal.LCG(&seed) - 0.5) * 2000
-	}
-	var xmin [39]float64
-	for s := range 22 {
-		xmin[s] = 1e6
-	}
-	lay := &layoutLong[0]
-	var gc, best granuleCoding
-	qc, memo := new(quantCache), new(codingMemo)
-	outerLoop(&xr, &xmin, 1500, lay, &gc, &best, qc, memo) // warmup
+	for _, l := range testLoops {
+		t.Run(l.name, func(t *testing.T) {
+			// A moderately loud, easily-satisfied spectrum: the loop converges in
+			// a handful of iterations (not the cap), so 20 measured runs stay
+			// fast; the zero-alloc property does not depend on how many
+			// iterations run.
+			var xr [576]float64
+			seed := uint64(71)
+			for i := range xr {
+				xr[i] = (testsignal.LCG(&seed) - 0.5) * 2000
+			}
+			var xmin [39]float64
+			for s := range 22 {
+				xmin[s] = 1e6
+			}
+			lay := &layoutLong[0]
+			var gc, best granuleCoding
+			qc, memo := new(quantCache), new(codingMemo)
+			l.run(&xr, &xmin, 1500, lay, &gc, &best, qc, memo) // warmup
 
-	n := testing.AllocsPerRun(20, func() {
-		outerLoop(&xr, &xmin, 1500, lay, &gc, &best, qc, memo)
-	})
-	if n != 0 {
-		t.Fatalf("outerLoop allocates: %v allocs per run, want 0", n)
-	}
+			n := testing.AllocsPerRun(20, func() {
+				l.run(&xr, &xmin, 1500, lay, &gc, &best, qc, memo)
+			})
+			if n != 0 {
+				t.Fatalf("the loop allocates: %v allocs per run, want 0", n)
+			}
 
-	// The memo's paths: a granule that revisits scalefactor states and codes
-	// one of them again.
-	c := memoCapCase(memoRecodeSeeds[0])
-	outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
-	if memo.codings == memo.n {
-		t.Fatal("test setup: the cap case no longer codes a memoized state again")
-	}
-	n = testing.AllocsPerRun(20, func() {
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
-	})
-	if n != 0 {
-		t.Fatalf("outerLoop allocates on the memo paths: %v allocs per run, want 0", n)
+			// The memo's paths: a granule that revisits scalefactor states and codes
+			// one of them again.
+			var c memoCase
+			for _, seed := range memoRecodeSeeds {
+				c = memoCapCase(seed)
+				l.run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+				if memo.codings != memo.n {
+					break
+				}
+			}
+			if memo.codings == memo.n {
+				t.Fatal("test setup: no cap case codes a memoized state again")
+			}
+			n = testing.AllocsPerRun(20, func() {
+				l.run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+			})
+			if n != 0 {
+				t.Fatalf("the loop allocates on the memo paths: %v allocs per run, want 0", n)
+			}
+		})
 	}
 }
 
@@ -530,8 +540,8 @@ func bandRangeShort(b int) (start, width int) {
 	return start, lay.width[b]
 }
 
-// TestOuterLoopShortSubblockGainIntegrated is the carry-forward fix this
-// task settles: TestOuterLoopShortSubblockGain unit-tests
+// TestOuterLoopShortSubblockGainIntegrated (run for each outer loop) is the
+// carry-forward fix this task settles: TestOuterLoopShortSubblockGain unit-tests
 // escalateSubblockGain in isolation, but PR A's integration of it into
 // outerLoop's escalation switch was a near-no-op in practice (the strict
 // progress guard broke the loop immediately after the re-expression, before
@@ -604,36 +614,40 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 		t.Fatalf("test setup: scf+scale-only ceiling noise[w] = %v already satisfies target %v; tighten the scenario so subblock_gain is genuinely required", ceilNoise[w], target)
 	}
 
-	// The real, integrated run: outerLoop must reach past that ceiling by
-	// actually using subblock_gain.
-	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xmin, 8000, lay, &gc, &best, new(quantCache), nil)
-	if iters >= outerLoopMaxIters {
-		t.Fatalf("loop ran to the cap (%d iters)", iters)
-	}
+	for _, l := range testLoops {
+		t.Run(l.name, func(t *testing.T) {
+			// The real, integrated run: each outer loop must reach past that ceiling
+			// by actually using subblock_gain.
+			var gc, best granuleCoding
+			iters := l.run(&xr, &xmin, 8000, lay, &gc, &best, new(quantCache), nil)
+			if iters >= outerLoopMaxIters {
+				t.Fatalf("loop ran to the cap (%d iters)", iters)
+			}
 
-	var noise [39]float64
-	noiseGranule(&xr, &gc.ix, gc.globalGain, &gc.sf, lay, &noise)
-	if _, _, over := maskingMetrics(&noise, &xmin, lay); over != 0 {
-		t.Fatalf("masking contract violated: over=%d (noise[w]=%v, target=%v)", over, noise[w], target)
-	}
-	if noise[w] >= ceilNoise[w] {
-		t.Fatalf("noise[w] = %v did not improve past the no-ssg ceiling %v: subblock_gain did no useful work", noise[w], ceilNoise[w])
-	}
-	if got := gc.sf.subblockGain[lay.win[w]]; got == 0 {
-		t.Fatalf("subblock_gain[window %d] = 0, want > 0: the escalation arm never fired", lay.win[w])
-	}
+			var noise [39]float64
+			noiseGranule(&xr, &gc.ix, gc.globalGain, &gc.sf, lay, &noise)
+			if _, _, over := maskingMetrics(&noise, &xmin, lay); over != 0 {
+				t.Fatalf("masking contract violated: over=%d (noise[w]=%v, target=%v)", over, noise[w], target)
+			}
+			if noise[w] >= ceilNoise[w] {
+				t.Fatalf("noise[w] = %v did not improve past the no-ssg ceiling %v: subblock_gain did no useful work", noise[w], ceilNoise[w])
+			}
+			if got := gc.sf.subblockGain[lay.win[w]]; got == 0 {
+				t.Fatalf("subblock_gain[window %d] = 0, want > 0: the escalation arm never fired", lay.win[w])
+			}
 
-	// Sanity: a looser target on the SAME granule must NOT need
-	// subblock_gain at all, confirming the mechanism engages only when
-	// genuinely necessary rather than firing unconditionally.
-	xminLoose := xmin
-	xminLoose[w] = 1.0
-	var gcLoose, bestLoose granuleCoding
-	outerLoop(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(quantCache), nil)
-	if gcLoose.sf.subblockGain[lay.win[w]] != 0 {
-		t.Fatalf("loose target: subblock_gain[window %d] = %d, want 0 (scf+scale alone should have sufficed)",
-			lay.win[w], gcLoose.sf.subblockGain[lay.win[w]])
+			// Sanity: a looser target on the SAME granule must NOT need
+			// subblock_gain at all, confirming the mechanism engages only when
+			// genuinely necessary rather than firing unconditionally.
+			xminLoose := xmin
+			xminLoose[w] = 1.0
+			var gcLoose, bestLoose granuleCoding
+			l.run(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(quantCache), nil)
+			if gcLoose.sf.subblockGain[lay.win[w]] != 0 {
+				t.Fatalf("loose target: subblock_gain[window %d] = %d, want 0 (scf+scale alone should have sufficed)",
+					lay.win[w], gcLoose.sf.subblockGain[lay.win[w]])
+			}
+		})
 	}
 }
 

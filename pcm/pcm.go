@@ -37,7 +37,7 @@ type Config struct {
 	OmitGaplessTag bool
 	// Coder selects the rate-control search. The zero value selects
 	// mp3.DefaultCoder, which can change between releases; name
-	// mp3.CoderExhaustive to select that search. See mp3.Coder.
+	// mp3.CoderExhaustive or mp3.CoderFast to select one. See mp3.Coder.
 	Coder mp3.Coder
 }
 

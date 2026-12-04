@@ -89,6 +89,8 @@ func fuzzEncoderAPISeeds() []fuzzEncoderAPISeed {
 			ops: []byte{fuzzOpFullFrame, fuzzOpNilDrain}},
 		{valid.sampleRate, valid.channels, valid.bitrate, valid.coder, // clean encode-and-drain
 			[]byte{fuzzOpFullFrame, fuzzOpFullFrame, fuzzOpNilDrain}},
+		{valid.sampleRate, valid.channels, valid.bitrate, int(mp3.CoderFast), // clean encode-and-drain, fast coder
+			[]byte{fuzzOpFullFrame, fuzzOpFullFrame, fuzzOpNilDrain}},
 		{valid.sampleRate, valid.channels, valid.bitrate, valid.coder, // audio after drain
 			[]byte{fuzzOpFullFrame, fuzzOpNilDrain, fuzzOpFullFrame}},
 		{valid.sampleRate, valid.channels, valid.bitrate, valid.coder, // audio after a short final frame

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -210,6 +211,123 @@ func TestChooseRegionsExhaustiveDense(t *testing.T) {
 				if got != want {
 					t.Fatalf("short=%v nBands=%d scale=%d trial=%d bigValues=%d: chooseRegions = %+v, brute force = %+v",
 						lay.short, lay.nBands, scale, trial, part.bigValues, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestCount1CostMatchesQuadWalk checks count1Cost against a per-quad walk of
+// count1A and the sign bits (the cost of each table, ties to table A), and the
+// bits it reports against what writeSpectrum emits for the table it picks. A
+// region of one repeated presence pattern isolates each of the 16 table
+// entries; random quads with random signs mix them. Both tables must win in
+// some case.
+func TestCount1CostMatchesQuadWalk(t *testing.T) {
+	var seed uint64 = 99
+	lay := &layoutLong[0]
+	var tableWins [2]int
+	check := func(name string, quads []int32) {
+		t.Helper()
+		var ix [576]int32
+		copy(ix[:], quads)
+		part := spectrumPartition{count1: len(quads) / 4}
+		costA, costB := 0, 0
+		for q := range part.count1 {
+			v, w, x, y := ix[4*q], ix[4*q+1], ix[4*q+2], ix[4*q+3]
+			signs := 0
+			for _, e := range []int32{v, w, x, y} {
+				if e != 0 {
+					signs++
+				}
+			}
+			costA += int(count1A[quadIndex(v, w, x, y)].len) + signs
+			costB += 4 + signs
+		}
+		wantBits, wantTable := costA, uint8(0)
+		if costB < costA {
+			wantBits, wantTable = costB, 1
+		}
+		gotBits, gotTable := count1Cost(&ix, part)
+		if gotBits != wantBits || gotTable != wantTable {
+			t.Fatalf("%s: count1Cost = (%d, %d), want (%d, %d)", name, gotBits, gotTable, wantBits, wantTable)
+		}
+		tableWins[gotTable]++
+
+		w := bits.NewWriter(nil)
+		ri := regionInfo{count1Table: gotTable}
+		if written := writeSpectrum(&w, &ix, part, ri, lay); written != gotBits {
+			t.Fatalf("%s: writeSpectrum emitted %d bits for table %d, count1Cost says %d", name, written, gotTable, gotBits)
+		}
+	}
+
+	sign := func() int32 {
+		if testsignal.LCG(&seed) < 0.5 {
+			return -1
+		}
+		return 1
+	}
+	for idx := range 16 {
+		for n := 1; n <= 3; n++ {
+			quads := make([]int32, 0, 4*n)
+			for range n {
+				for bit := 3; bit >= 0; bit-- {
+					if idx>>bit&1 != 0 {
+						quads = append(quads, sign())
+					} else {
+						quads = append(quads, 0)
+					}
+				}
+			}
+			check(fmt.Sprintf("pattern %04b x%d", idx, n), quads)
+		}
+	}
+	for trial := range 40 {
+		quads := make([]int32, 4*(1+int(testsignal.LCG(&seed)*20)))
+		density := testsignal.LCG(&seed)
+		for i := range quads {
+			if testsignal.LCG(&seed) < density {
+				quads[i] = sign()
+			}
+		}
+		check(fmt.Sprintf("random trial %d", trial), quads)
+	}
+	if tableWins[0] == 0 || tableWins[1] == 0 {
+		t.Fatalf("table wins A=%d B=%d: both tables must be exercised", tableWins[0], tableWins[1])
+	}
+}
+
+// TestChooseRegionsWithinCap checks chooseRegionsWithin against the brute-force
+// winner at caps around its big-values cost m: below m no split fits, so it
+// must report no fit; at m (a split that fits exactly), above it and with the
+// never-binding cap it must return the brute-force winner, ties included. The
+// spectra are the dense ones of TestChooseRegionsExhaustiveDense, over every
+// layout, so the pruning sees 22 and 39 bands and sparse and dense tails.
+func TestChooseRegionsWithinCap(t *testing.T) {
+	var seed uint64 = 2718
+	scales := []int32{1, 3, 15, 40, 700, maxQuant}
+	for _, lay := range prefixCostLayouts {
+		for _, scale := range scales {
+			for trial := range 12 {
+				var ix [576]int32
+				fillPrefixCostSpectrum(&seed, &ix, scale)
+				part := partitionSpectrum(&ix)
+				if trial%3 == 2 {
+					part = spectrumPartition{bigValues: int(testsignal.LCG(&seed) * 289)}
+				}
+				want := bruteChooseRegions(&ix, part, lay)
+				c1Bits, c1Table := count1Cost(&ix, part)
+				m := want.bits - c1Bits
+				for _, capBits := range []int{m - 1, m, m + 1, impossibleCost - 1} {
+					got, ok := chooseRegionsWithin(&ix, part, lay, c1Bits, c1Table, capBits)
+					if wantOK := capBits >= m; ok != wantOK {
+						t.Fatalf("nBands=%d scale=%d trial=%d bigValues=%d cap=%d (m=%d): ok=%v, want %v",
+							lay.nBands, scale, trial, part.bigValues, capBits, m, ok, wantOK)
+					}
+					if ok && got != want {
+						t.Fatalf("nBands=%d scale=%d trial=%d bigValues=%d cap=%d (m=%d): got %+v, want %+v",
+							lay.nBands, scale, trial, part.bigValues, capBits, m, got, want)
+					}
 				}
 			}
 		}

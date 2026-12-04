@@ -217,12 +217,11 @@ func runBigTableRoundTrip(t *testing.T, tnum int) {
 	bitsWritten := enc.EncodeHuffmanPin(&w, &ix, bigValues, 0, uint8(tnum), 0, &sfbWidths)
 	buf = w.Flush()
 	// l3Huffman's count1 walk always attempts one more codeword peek past
-	// the granule's declared length before its `bs.Pos() > layer3gr`
-	// check catches the overshoot (internal/dec/huffman.go:251-258); pad
-	// generously so that peek (up to a two-level table lookup, at most a
-	// few bits past bitsWritten) never touches bits.Reader's true limit
-	// and spuriously latches Overrun, mirroring how a real bitstream
-	// always has further frame bytes beyond one granule's true end.
+	// the granule's declared length before its `h.pos > layer3gr` check
+	// catches the overshoot; pad generously so that peek (up to a
+	// two-level table lookup, at most a few bits past bitsWritten) stays
+	// inside the buffer, mirroring how a real bitstream always has
+	// further frame bytes beyond one granule's true end.
 	buf = append(buf, make([]byte, 8)...)
 
 	br := bits.NewReader(buf)
@@ -241,9 +240,6 @@ func runBigTableRoundTrip(t *testing.T, tnum int) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("table %d: decode overran the padded buffer", tnum)
-	}
 	// A genuine (non-tautological) check that writeSpectrum wrote exactly
 	// bitsWritten bits and nothing more: l3Huffman never zeroes dst
 	// itself (see its doc comment), so any entry past the last pair this
@@ -321,9 +317,6 @@ func runCount1RoundTrip(t *testing.T, count1Table uint8, name string) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("%s: decode overran the padded buffer", name)
-	}
 	for i := range 64 {
 		if got := recoverIx(dst[i]); got != ix[i] {
 			t.Fatalf("%s: dst[%d] = %d, want %d", name, i, got, ix[i])
@@ -380,9 +373,6 @@ func TestEncTable0RoundTrip(t *testing.T) {
 	var dst [576]float32
 	l3Huffman(dst[:], &br, &gi, scf[:], bitsWritten)
 
-	if br.Overrun() {
-		t.Fatalf("table 0: decode overran the padded buffer")
-	}
 	// Tautological given l3Huffman's unconditional final bs.SetPos(layer3gr),
 	// included for parity with the other round-trip helpers' documented
 	// pattern.

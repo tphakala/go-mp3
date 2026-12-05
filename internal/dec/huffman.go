@@ -60,16 +60,21 @@ func l3Pow43(x int) float32 {
 // hufReader is l3Huffman's local view of the main-data bitstream, the
 // counterpart of upstream's bs_cache/bs_sh/bs_next_ptr locals
 // (tools/oracle/minimp3.h:765-776). A peek loads the 64 bits at the byte
-// holding pos and shifts out what lies before pos, so it returns what
-// bits.Reader.Bits returns at that position: the real bits when the window
-// ends at or before limit, and 0 when it ends past limit, even if part of the
-// window lies inside. That is Bits' rule and the port has always had it;
-// upstream's cache instead holds the real bytes past the limit (loaded at
-// minimp3.h:767 and :773-776). The last bytes of buf are read through tail, a
-// copy padded with zeros, so a load never runs past buf; the padding lies past
-// limit, which never exceeds 8*len(buf) (bits.NewReaderBits clamps it), so no
-// returned bit comes from it. Overrun is not latched: no production code reads
-// the main-data reader's Overrun (decode.go reads the side-info reader's).
+// holding pos and shifts out what lies before pos. It returns the real bits
+// before limit and zeros for any part of the window at or past it, so the last
+// code of a frame whose main data is used to its last bit, shorter than the 5
+// bits the big-values loops peek, is still looked up from its own bits.
+// Upstream peeks there too: its big-values loops have no limit check, and its
+// cache holds whatever bytes follow the main data (loaded at minimp3.h:767 and
+// :773-776; the scratch they come from is never cleared). Every lookup table
+// repeats a short code's leaf for all trailing bits, so those bytes do not
+// change the leaf, and reading zeros only differs from upstream on malformed
+// input whose codes run past limit, where the port stays deterministic.
+// newHufReader cuts buf at limit's last byte and clears the bits past limit in
+// its copy of that byte; the last bytes of buf are read through tail, that copy
+// padded with zeros, so a load never runs past buf and no returned bit lies at
+// or past limit. Overrun is not latched: no production code reads the
+// main-data reader's Overrun (decode.go reads the side-info reader's).
 type hufReader struct {
 	buf     []byte
 	tail    [16]byte
@@ -79,12 +84,21 @@ type hufReader struct {
 }
 
 // newHufReader starts a window at bs's position. bs is not advanced: l3Huffman
-// puts the final position back with SetPos.
+// puts the final position back with SetPos. bs's limit must lie in
+// [0, 8*len(buf)] and its position must not be negative: bits.NewReaderBits
+// clamps the limit's top, and the production reader comes from bits.NewReader,
+// whose limit is 8*len(buf). The cut and the mask below only act when the limit
+// is short of the buffer or not byte aligned, which production never is; they
+// keep the zeros-past-limit rule exact for any limit.
 func newHufReader(bs *bits.Reader) hufReader {
 	buf, pos, limit := bs.State()
+	buf = buf[:(limit+7)>>3]
 	h := hufReader{buf: buf, pos: pos, limit: limit}
 	h.fastEnd = max(len(buf)-8, 0)
 	copy(h.tail[:], buf[h.fastEnd:])
+	if r := limit & 7; r != 0 {
+		h.tail[len(buf)-1-h.fastEnd] &^= 0xFF >> r // keep the r bits before limit
+	}
 	return h
 }
 
@@ -101,7 +115,7 @@ func (h *hufReader) peek(n int) uint32 {
 // into the still-unflushed cache, i.e. peekAt(4, leaf&3).
 func (h *hufReader) peekAt(skip, n int) uint32 {
 	p := h.pos + skip
-	if p+n > h.limit {
+	if p >= h.limit {
 		return 0
 	}
 	i := p >> 3

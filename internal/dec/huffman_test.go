@@ -137,3 +137,63 @@ func TestL3HuffmanMatchesOracle(t *testing.T) {
 		}
 	}
 }
+
+// TestL3HuffmanCodeEndingAtLimit decodes one byte of main data whose last
+// big-values pair ends on the limit, once per lookup site in l3Huffman: the
+// first-level lookup without and with linbits, and the escape lookup without and
+// with linbits. Codewords are from ISO/IEC 11172-3 Table B.7; magnitudes are
+// x^(4/3) with a unit scale. The big-values loops peek 5 bits before every
+// pair, so each row's last peek crosses the limit and must still see the code's
+// own bits.
+func TestL3HuffmanCodeEndingAtLimit(t *testing.T) {
+	p43 := func(x int) float32 { return float32(math.Pow(float64(x), 4.0/3)) }
+	cases := []struct {
+		name      string
+		table     uint8
+		b         byte
+		bigValues uint16
+		want      []float32
+	}{
+		// Table 1, 00000 011: (1,1) is 000 with signs 0 0, then (1,0) is 01 with
+		// sign 1, ending on the last bit.
+		{"short code, table 1", 1, 0x03, 2, []float32{1, 1, -1, 0}},
+		// Table 16, 0110 0111: (1,0) is 011 with sign 0, then (1,0) is 011 with
+		// sign 1, ending on the last bit.
+		{"short code, linbits table 16", 16, 0x67, 2, []float32{1, 0, -1, 0}},
+		// Table 5, 1 1 000001: (0,0) is 1 twice, then (3,1) is 000001, ending on
+		// the last bit. Malformed: its two sign bits lie past the limit, so they
+		// read as zero (+), and its escape-level peek crosses the limit.
+		{"escape cut by limit, table 5", 5, 0xC1, 3, []float32{0, 0, 0, 0, p43(3), 1}},
+		// Table 16, 1 0010101: (0,0) is 1, then (3,1) is 0010101, ending on the
+		// last bit. Malformed as above: its sign bits lie past the limit and
+		// read as zero (+).
+		{"escape cut by limit, linbits table 16", 16, 0x95, 2, []float32{0, 0, p43(3), 1}},
+	}
+	scf := make([]float32, 40)
+	for i := range scf {
+		scf[i] = 1
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bs := bits.NewReader([]byte{tc.b})
+			gr := grInfo{
+				sfbTab:      scfLongTable[6][:],
+				nLongSfb:    22,
+				bigValues:   tc.bigValues,
+				tableSelect: [3]uint8{tc.table, tc.table, tc.table},
+				regionCount: [3]uint8{21, 0, 0},
+			}
+			var dst [576]float32
+			l3Huffman(dst[:], &bs, &gr, scf, 8)
+			for i, got := range dst {
+				var want float32
+				if i < len(tc.want) {
+					want = tc.want[i]
+				}
+				if got != want {
+					t.Fatalf("dst[%d] = %v, want %v (dst[:%d] = %v)", i, got, want, len(tc.want), dst[:len(tc.want)])
+				}
+			}
+		})
+	}
+}

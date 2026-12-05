@@ -152,7 +152,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // meets it.
 //
 // A probe whose row would clip at gg (gg below the band's minimum gain at that
-// amplification, bandMinGainAt) ends the search at the cap: such a row
+// amplification, minGainHit or fillMinGain) ends the search at the cap: such a row
 // measures clipping error, not quantization noise, codeGranule never codes it
 // (it starts at minGain), and every larger step clips too, since the minimum
 // gain never falls as the amplification rises. At gain 255 there is nothing to
@@ -170,7 +170,11 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 	e := sf.bandExtraQuarters(b, lay)
 	for d := 1; d < lim; d++ {
 		ed := e + d*step
-		if qc.bandMinGainAt(b, ed) > gg {
+		g, ok := qc.minGainHit(b, ed)
+		if !ok {
+			g = qc.fillMinGain(b, ed)
+		}
+		if g > gg {
 			break
 		}
 		if qc.bandNoiseAt(b, off, w, quantGainBase+ed-gg-qMin) <= xmin {

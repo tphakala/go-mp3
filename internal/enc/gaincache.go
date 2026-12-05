@@ -27,9 +27,10 @@ const (
 // coded one.
 //
 // It also holds each band's largest |xr|, a memo of each band's minimum gain
-// per amplification (bandMinGainAt, which minGain reads for every band), each
-// band's quantization noise per exponent (bandNoiseAt, which noiseOf reads for
-// every band), a count of the codings made since reset, and the answer of an
+// per amplification (minGainHit and fillMinGain, which minGain and exactSteps
+// read), each band's quantization noise per exponent (rowNoiseHit and
+// fillRowNoise, which noiseOf reads for every band and bandNoiseAt for the
+// exact step's probes), a count of the codings made since reset, and the answer of an
 // earlier bound search (hint). The first four depend only on xr and lay (and
 // the codings made with them), so reset refills and clears them with the rows;
 // the hint is not one of the entries and survives reset.
@@ -105,23 +106,37 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 func (c *quantCache) minGain(sf *scfState, lay *bandLayout) int {
 	gg := 0
 	for b := range lay.nBands {
-		gg = max(gg, c.bandMinGainAt(b, sf.bandExtraQuarters(b, lay)))
+		e := sf.bandExtraQuarters(b, lay)
+		g, ok := c.minGainHit(b, e)
+		if !ok {
+			g = c.fillMinGain(b, e)
+		}
+		gg = max(gg, g)
 	}
 	return gg
 }
 
-// bandMinGainAt is bandMinGain(c.bandMax[b], e), remembered per (band, e).
-func (c *quantCache) bandMinGainAt(b, e int) int {
-	if uint(e) > maxExtraQuarters {
-		// Outside what the outer loops produce: no memo slot.
-		return bandMinGain(c.bandMax[b], e)
+// minGainHit returns band b's remembered bandMinGain(c.bandMax[b], e) and
+// true, or false when the memo does not hold it; fillMinGain then computes it.
+// The split keeps the remembered case small enough to inline into minGain and
+// exactSteps, which ask for the same amplifications over and over.
+func (c *quantCache) minGainHit(b, e int) (int, bool) {
+	if uint(e) <= maxExtraQuarters && c.minGainValid[b][e>>6]&(uint64(1)<<(e&63)) != 0 {
+		return int(c.minGainOf[b][e]), true
 	}
-	word, bit := e>>6, uint64(1)<<(e&63)
-	if c.minGainValid[b][word]&bit == 0 {
-		c.minGainOf[b][e] = uint8(bandMinGain(c.bandMax[b], e))
-		c.minGainValid[b][word] |= bit
+	return 0, false
+}
+
+// fillMinGain returns bandMinGain(c.bandMax[b], e) and remembers it when e
+// has a memo slot.
+func (c *quantCache) fillMinGain(b, e int) int {
+	g := bandMinGain(c.bandMax[b], e)
+	if uint(e) <= maxExtraQuarters {
+		c.minGainOf[b][e] = uint8(g)
+		c.minGainValid[b][e>>6] |= uint64(1) << (e & 63)
 	}
-	return int(c.minGainOf[b][e])
+	// Outside what the outer loops produce there is no memo slot.
+	return g
 }
 
 // check panics if the cache is not bound to xr and lay. codeGranule calls it
@@ -200,7 +215,14 @@ func (c *quantCache) noiseOf(gc *granuleCoding, lay *bandLayout, noise *[39]floa
 	off := 0
 	for b := range lay.nBands {
 		w := lay.width[b]
-		noise[b] = c.bandNoiseAt(b, off, w, quantGainBase+gc.sf.bandExtraQuarters(b, lay)-gg-qMin)
+		// The coding was made from the cache rows at its gain, so each row
+		// is already filled.
+		k := quantGainBase + gc.sf.bandExtraQuarters(b, lay) - gg - qMin
+		n, ok := c.rowNoiseHit(b, k)
+		if !ok {
+			n = c.fillRowNoise(b, off, w, k)
+		}
+		noise[b] = n
 		off += w
 	}
 	return true
@@ -212,12 +234,32 @@ func (c *quantCache) noiseOf(gc *granuleCoding, lay *bandLayout, noise *[39]floa
 // are functions of (band, k) within one reset.
 func (c *quantCache) bandNoiseAt(b, off, w, k int) float64 {
 	c.ensure(b, off, w, k)
-	word, bit := k>>6, uint64(1)<<(k&63)
-	if c.noiseValid[b][word]&bit == 0 {
-		c.noise[b][k] = bandNoise(c.xr[off:off+w], c.ix[k][off:off+w], stepQ(-(k + qMin)))
-		c.noiseValid[b][word] |= bit
+	n, ok := c.rowNoiseHit(b, k)
+	if !ok {
+		n = c.fillRowNoise(b, off, w, k)
 	}
-	return c.noise[b][k]
+	return n
+}
+
+// rowNoiseHit returns band b's remembered noise at exponent index k and true,
+// or false when the memo does not hold it; fillRowNoise then measures it. It
+// is small enough to inline into noiseOf and bandNoiseAt.
+func (c *quantCache) rowNoiseHit(b, k int) (float64, bool) {
+	if c.noiseValid[b][k>>6]&(uint64(1)<<(k&63)) != 0 {
+		return c.noise[b][k], true
+	}
+	return 0, false
+}
+
+// fillRowNoise measures and remembers band b's noise (lines [off, off+w)) at
+// exponent index k. Band b's row at k must already be filled (ensure) since
+// the last reset: noiseOf's rows are, because the coding it reads was made
+// from them, and bandNoiseAt fills the row first.
+func (c *quantCache) fillRowNoise(b, off, w, k int) float64 {
+	n := bandNoise(c.xr[off:off+w], c.ix[k][off:off+w], stepQ(-(k + qMin)))
+	c.noise[b][k] = n
+	c.noiseValid[b][k>>6] |= uint64(1) << (k & 63)
+	return n
 }
 
 // noiseFor writes into noise the per-band noise of gc's coding of xr: noiseOf's

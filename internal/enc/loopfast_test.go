@@ -347,6 +347,41 @@ func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
 	}
 }
 
+// fastBatchSeeds are memoDenseCase seeds whose outerLoopFast result at a
+// patience as long as the loop (global gain, part23Length, iterations)
+// changes when the batch does not halve after a futile pass and when it does
+// not double after an improving one. At fastLoopPatience no amplification
+// follows a futile pass, so only a longer patience reaches the batch sizing;
+// these pin it. They were found by removing each rule and keeping the seeds
+// whose gain or part23Length then changed under both; seed 11 also changes
+// when a band amplified alone is not marked unfixable. A change that moves
+// these results needs the seeds found again the same way, with each of the
+// three rules removed in turn, not the new results copied in.
+var fastBatchSeeds = []struct {
+	seed                uint64
+	gain, part23, iters int
+}{
+	{11, 233, 3631, 151}, // long; also pins the alone-unfixable marking
+	{20, 239, 3180, 7},   // long
+	{139, 250, 2419, 32}, // long
+	{152, 242, 3309, 9},  // short
+	{183, 255, 2881, 19}, // short
+}
+
+// TestOuterLoopFastBatchSizing pins the results of the seeds above.
+func TestOuterLoopFastBatchSizing(t *testing.T) {
+	qc, memo := new(quantCache), new(codingMemo)
+	for _, f := range fastBatchSeeds {
+		c := memoDenseCase(f.seed)
+		var gc, best granuleCoding
+		gc.blockType = c.blockType
+		iters := fastLongPatience(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
+			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
+		}
+	}
+}
+
 // TestOuterLoopFastMemoMatchesRecomputeLongPatience requires outerLoopFast at
 // a patience as long as the loop to return the same coding and iteration
 // count with a memo as without one. There the loop amplifies from recalled

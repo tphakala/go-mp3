@@ -334,3 +334,27 @@ func TestInterruptedRefSetupIsInterrupted(t *testing.T) {
 		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errb.String())
 	}
 }
+
+// Record mode over an input the encoder rejects (22050 Hz) and a valid one
+// exits with failure, lists the valid input only, and still records the
+// input that follows the rejected one.
+func TestRecordCountsRejectedInput(t *testing.T) {
+	dir := t.TempDir()
+	bad := sineWAV(t, dir, "bad.wav", 22050, 12000, 440, 0.5)
+	good := sineWAV(t, dir, fileA, 48000, 12000, 440, 0.5)
+	var out, errb bytes.Buffer
+	code := run(t.Context(), []string{flagRecord, flagSecs, "1", flagBitrates, "64", bad, good}, &out, &errb)
+	if code != exitFailed {
+		t.Fatalf("record exited %d, want %d: %s", code, exitFailed, errb.String())
+	}
+	entries, err := parseHashList(strings.NewReader(out.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name != fileA {
+		t.Fatalf("recorded %+v, want the one %s line", entries, fileA)
+	}
+	if !strings.Contains(errb.String(), "bad.wav at 64 kbps") {
+		t.Errorf("stderr does not name the rejected case: %q", errb.String())
+	}
+}

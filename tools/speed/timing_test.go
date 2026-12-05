@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,5 +76,19 @@ func TestTimeFileDropsRowsWhenReferenceFails(t *testing.T) {
 	// 96 kbps: the dropped row.
 	if tr.failed != 1 {
 		t.Errorf("failed %d, want 1", tr.failed)
+	}
+}
+
+// An input the encoder rejects (22050 Hz is not an MPEG-1 rate) counts one
+// failure per bitrate, keeps no row and never runs the reference for it.
+func TestTimeFileCountsRejectedInput(t *testing.T) {
+	bin, calls := fakeFFmpeg(t, 1<<30)
+	tr := &timingRun{o: refOptions(), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
+	tr.timeFile(t.Context(), sineWAV(t, t.TempDir(), fileA, 22050, 12000, 440, 0.5))
+	if tr.failed != 2 || len(tr.results) != 0 {
+		t.Fatalf("failed %d, results %d; want 2 and 0 (one failure per bitrate)", tr.failed, len(tr.results))
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ffmpeg ran for an input the encoder rejected (call log: %v)", err)
 	}
 }

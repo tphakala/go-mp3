@@ -3,13 +3,19 @@ package enc
 // Psychoacoustic model 2 geometry and constants, formula-derived and
 // generated as exact hex float64 literals by a throwaway scratchpad
 // program (never committed): partitions of at most 1/3 Bark over FFT
-// lines 0..512 (Zwicker Bark scale), per-partition absolute threshold
-// from the Terhardt formula clamped at +70 dB and anchored to the
-// full-scale-sine = 96 dB SPL convention, and the Schroeder spreading
-// function with the ISO model 2 correction term (all formulas as
-// published in Painter/Spanias; no codec source consulted). The
-// committed literals are the runtime truth; psymodel_test.go validates
-// structure and values and freezes sha256 checksums.
+// lines 0..512 (Zwicker Bark scale); the per-partition threshold in quiet
+// qthr, a noise allowance per critical band; and the Schroeder spreading
+// function with the ISO model 2 correction term. For qthr, FFT line i (line
+// spacing d = sr/1024) is allowed the Terhardt tone threshold at its
+// frequency (clamped at +70 dB, line 0 evaluated at half a bin), with a
+// full-scale sine at 106 dB SPL, times the line's width in Bark,
+// bark(i*d + d/2) - bark(i*d - d/2); a partition takes its smallest line
+// allowance for each of its lines, qthr[b] = lines[b] * min. The Bark-width
+// weighting, the per-partition minimum and the 106 dB SPL anchor are this
+// project's own choices; the Terhardt, Zwicker and Schroeder formulas are as
+// published in Painter/Spanias, and no codec source was consulted. The
+// committed literals are the runtime truth; psymodel_test.go recomputes them
+// from the same formulas and freezes sha256 checksums.
 
 const psyMaxParts = 62
 
@@ -141,17 +147,17 @@ var psyRateTables = [3]psyRateTable{
 			0x1.85448fea9726ep+04, 0x1.89eab5c33138p+04,
 		},
 		qthr: [62]float64{
-			0x1.b86348972fe81p+08, 0x1.15b07696c95a1p-06, 0x1.aa12949187858p-09, 0x1.5f37b98fde613p-10, 0x1.911ea35cee68ap-11, 0x1.0fbce7c277644p-11,
-			0x1.9772d6cc4cf7ap-12, 0x1.4616551bf7bf3p-12, 0x1.10e6068430f3dp-12, 0x1.d79c08390e736p-13, 0x1.a1455b242c633p-13, 0x1.77e910ad8a85dp-13,
-			0x1.576fc7181b07p-13, 0x1.3d47418e922e8p-13, 0x1.27bf1853065bp-13, 0x1.0dfe5d11b484cp-12, 0x1.e64dfb4d5576ap-13, 0x1.bcaa510bf98ebp-13,
-			0x1.9adf6dfb4542cp-13, 0x1.7e58f15cb88f6p-13, 0x1.656af8b46dc3cp-13, 0x1.4ef583aee63aap-13, 0x1.3a32566ece848p-13, 0x1.26988fd122959p-13,
-			0x1.13cbd8bda7604p-13, 0x1.0191e69ed2a0ap-13, 0x1.df96c86b3b4b4p-14, 0x1.4745a723d299ap-13, 0x1.21c6bd5fa169ap-13, 0x1.fc9d9a2902346p-14,
-			0x1.baf669415972fp-14, 0x1.7fc92098afd6dp-14, 0x1.b07d9dbb27bb8p-14, 0x1.67116c24f68e5p-14, 0x1.300adac7d5855p-14, 0x1.0a0bffa2bfbb8p-14,
-			0x1.2e480e933a648p-14, 0x1.25985b378f118p-14, 0x1.3672ed2c36e61p-14, 0x1.b0176525870b7p-14, 0x1.0fc38df1b7898p-13, 0x1.5fd1d40e247cp-13,
-			0x1.0be088992854ep-12, 0x1.532a14afdedd8p-12, 0x1.937bf6cbddd9fp-12, 0x1.0617721edf615p-11, 0x1.20ccfaf7f29f7p-11, 0x1.6204e5368d5d1p-11,
-			0x1.8493850f403c6p-11, 0x1.e3fc6bd933879p-11, 0x1.3621672a821c9p-10, 0x1.9f512e3168fd5p-10, 0x1.27d528db511cfp-09, 0x1.ca509745dbf08p-09,
-			0x1.b02ae278a546bp-08, 0x1.0bb808b305e12p-06, 0x1.d31d161dea3e9p-05, 0x1.9f24c3f6c13d5p-02, 0x1.5a0ca5cbb2eabp+03, 0x1.2097bd92f1e95p+12,
-			0x1.b6fbe58842971p+14, 0x1.cb8fb44aa5b63p+14,
+			0x1.e909001ad76acp-04, 0x1.78dcc056ede43p-11, 0x1.1fbec3145d13fp-13, 0x1.d7276ea5e080dp-15, 0x1.0aad4535c05b8p-15, 0x1.656f0461f1f42p-16,
+			0x1.0896d1ad2e81bp-16, 0x1.a168bbc197097p-17, 0x1.57b398c821b3p-17, 0x1.23ba8c0336edfp-17, 0x1.fa52de173921fp-18, 0x1.bebebae3a17f6p-18,
+			0x1.8f38cea2f1485p-18, 0x1.684ebc1d1431bp-18, 0x1.47beb9fd67146p-18, 0x1.140085edb84e5p-17, 0x1.d8b1f43c66b5ap-18, 0x1.995e08deacb98p-18,
+			0x1.653f6a5172a1p-18, 0x1.395dd8efb896cp-18, 0x1.13c6481f524dp-18, 0x1.e6457ca78cf15p-19, 0x1.ad01cad34728cp-19, 0x1.7a613de43b835p-19,
+			0x1.4d5f13af4273bp-19, 0x1.25378ce9c434ap-19, 0x1.0155d8f2ca62bp-19, 0x1.3bda79caf4568p-19, 0x1.00eb2b62dabc4p-19, 0x1.9fc38eece2c1p-20,
+			0x1.4f3e07a657061p-20, 0x1.0e2b3e753e62bp-20, 0x1.0fd451d59affep-20, 0x1.a1ad89afa662ap-21, 0x1.4afa9282a48bdp-21, 0x1.11ea5db4af5a6p-21,
+			0x1.238e5c499699cp-21, 0x1.106a3b70f10fbp-21, 0x1.0fbc716da0cc6p-21, 0x1.52b900c0dba1ep-21, 0x1.83c98e5e11e64p-21, 0x1.d571e15f0b21ep-21,
+			0x1.4f13664842dc6p-20, 0x1.9b0068e765df1p-20, 0x1.dc18d6685e0f6p-20, 0x1.29e30e7a0c423p-19, 0x1.3ab65a6be37f5p-19, 0x1.6c721dc7c3331p-19,
+			0x1.7622749f700c8p-19, 0x1.ae4e3e40da524p-19, 0x1.f503505c1654fp-19, 0x1.2b3fb4ff4f933p-18, 0x1.7472d8a9760fep-18, 0x1.ec61b4dbb3048p-18,
+			0x1.79f29b1211684p-17, 0x1.5f065de74747p-16, 0x1.9d48dfcb097a7p-15, 0x1.7f88b5ca6e82ap-13, 0x1.81d680b8b7875p-10, 0x1.a63d6e75aa2ap-05,
+			0x1.871add69e3d09p+03, 0x1.20ffed8269aadp+03,
 		},
 		norm: [62]float64{
 			0x1.1606344e7a89ap-01, 0x1.7902b76c046ecp-02, 0x1.5585661a356b4p-02, 0x1.4a13b7be7b582p-02, 0x1.44c6e4764f9fp-02, 0x1.3febcb541bd2p-02,
@@ -1090,17 +1096,17 @@ var psyRateTables = [3]psyRateTable{
 			0x1.87595745a6716p+04, 0x1.8bf6270771d4cp+04,
 		},
 		qthr: [62]float64{
-			0x1.b7b1f2d3aa608p+08, 0x1.77c3ae7389a7p-07, 0x1.41328ce84662cp-09, 0x1.18919e89854f4p-10, 0x1.4c5dabe5f137p-11, 0x1.cddf5eb4ed249p-12,
-			0x1.60c8fdaffef36p-12, 0x1.1e687978f86bp-12, 0x1.e4d737d2ab838p-13, 0x1.a6cacc3abad02p-13, 0x1.78e7647334233p-13, 0x1.55ac99d3920b4p-13,
-			0x1.39cb60f0b8a22p-13, 0x1.232aba0b01bfdp-13, 0x1.10671eaf37e7ap-13, 0x1.008c780d5a67p-13, 0x1.e5dbdb40cd82p-14, 0x1.c39c4c159235p-13,
-			0x1.9dcf4517bb508p-13, 0x1.7e80d04a1b716p-13, 0x1.637a686e1e369p-13, 0x1.4b4c6cb5243ap-13, 0x1.35020403e0e4cp-13, 0x1.1ff8041360c26p-13,
-			0x1.0bc58fbc9860dp-13, 0x1.f05bb1cc89e92p-14, 0x1.ca2cef15f1e3ep-14, 0x1.a4ffa6b5b1fp-14, 0x1.1a3472f0634e2p-13, 0x1.e88b0be5accf5p-14,
-			0x1.a35f7ee3d3041p-14, 0x1.66547f1379b4p-14, 0x1.3259bfdaf27f9p-14, 0x1.57cf04b6d1d83p-14, 0x1.21843e3ab81e7p-14, 0x1.fd6a083a70affp-15,
-			0x1.da73bf8fd1b9dp-15, 0x1.280d8b2dcd9dp-14, 0x1.43dbc451c51e9p-14, 0x1.7fc77e57b39bep-14, 0x1.25ded9dab1c94p-13, 0x1.8500f21d74e92p-13,
-			0x1.f52428cfa29f8p-13, 0x1.6af3dc3250c4dp-12, 0x1.abd4bd916006ap-12, 0x1.de802cb914434p-12, 0x1.2b02e23d6c484p-11, 0x1.462661f8b69d5p-11,
-			0x1.95ea962f97214p-11, 0x1.ccb52c6d3aa29p-11, 0x1.2d0de8059429ap-10, 0x1.9bf52e1da446dp-10, 0x1.2cf836236f03p-09, 0x1.0816d3564b17fp-08,
-			0x1.0fb53f66f0a7ep-07, 0x1.63354383bc282p-06, 0x1.8cbd4a1fd03eap-04, 0x1.02e81cba634d7p+00, 0x1.06c8d2b5d0a51p+06, 0x1.94feaa02c4eap+13,
-			0x1.d9479376e7cafp+14, 0x1.f4b751cf6bf47p+14,
+			0x1.0d9707e84dc3ep-04, 0x1.1555d362ee4b1p-11, 0x1.d76f5ea9baa93p-14, 0x1.9878838e8644p-15, 0x1.ded4659e5a83ep-16, 0x1.487a9961866bbp-16,
+			0x1.ee5741cfc71bep-17, 0x1.8a8c5b8f78bap-17, 0x1.47aa997e5eb25p-17, 0x1.17d76a6e83e2ep-17, 0x1.e7d1dbd6e5452p-18, 0x1.afb147663dd51p-18,
+			0x1.82793d1342d9bp-18, 0x1.5d1cfcd960385p-18, 0x1.3d99ab5e1b527p-18, 0x1.228f52272a63ep-18, 0x1.0b05d15b61d54p-18, 0x1.c7aa6afb40df6p-18,
+			0x1.889123db939c1p-18, 0x1.5455447babb6cp-18, 0x1.282f79f99f64p-18, 0x1.0248821119a19p-18, 0x1.c2b7355ba116cp-19, 0x1.8904d9356a36fp-19,
+			0x1.562c69efb62bbp-19, 0x1.29389c72e9ed2p-19, 0x1.01722311fb2a5p-19, 0x1.bc99cc3b5ba9dp-20, 0x1.0a011cafe3c2p-19, 0x1.a5ee0258a3edap-20,
+			0x1.4d96c9a361678p-20, 0x1.080f66e9f8e6bp-20, 0x1.a4ef8c2867c5dp-21, 0x1.a824d7ec928cap-21, 0x1.4df1a50f89e6dp-21, 0x1.1621509b3cf3p-21,
+			0x1.ef5d4327209eep-22, 0x1.27d7c9625b81ap-21, 0x1.28edc3dd7d3b5p-21, 0x1.3f9296205dd82p-21, 0x1.baaba11c9602cp-21, 0x1.12bfb708b9597p-20,
+			0x1.53dcd092598aep-20, 0x1.d78f860b15605p-20, 0x1.0e5e871c66b1p-19, 0x1.23e309a5a7abdp-19, 0x1.5af63af5be516p-19, 0x1.6465d3c9a57e9p-19,
+			0x1.9c0e24c6f644bp-19, 0x1.aeb30d53bcd09p-19, 0x1.febe00fd4582ap-19, 0x1.36fc90aeb04fbp-18, 0x1.8b8666ab3de8cp-18, 0x1.20fd82c3b31ccp-17,
+			0x1.d57d01ff26aa1p-17, 0x1.c4f3cdc13d13ap-16, 0x1.3806ad25fb06bp-14, 0x1.6ee1536390ea5p-12, 0x1.21c12f48fc585p-08, 0x1.994a895b14736p-02,
+			0x1.8086774e5a5a1p+03, 0x1.15f11913020e8p+03,
 		},
 		norm: [62]float64{
 			0x1.29f2fb098247dp-01, 0x1.9f793b182c39fp-02, 0x1.6ba5f876ff4d3p-02, 0x1.60ddc6587fe0bp-02, 0x1.5b1a15d4e8d73p-02, 0x1.551edc540cab6p-02,
@@ -2036,16 +2042,16 @@ var psyRateTables = [3]psyRateTable{
 			0x1.6b45e9479429bp+04, 0x1.70c7b81a4aee6p+04, 0x1.7639c7e6d8867p+04, 0x1.7ba53261069bep+04, 0x1.7ff46248fb899p+04,
 		},
 		qthr: [62]float64{
-			0x1.d42f0d72b1119p+08, 0x1.bbce8414fb778p-04, 0x1.6311e9f67b879p-08, 0x1.da0e0790443fcp-10, 0x1.04ac5f1abb974p-10, 0x1.630d66e5e181ep-11,
-			0x1.0edb68573145cp-11, 0x1.ba5650f2eafccp-12, 0x1.797ccd899a5f1p-12, 0x1.4c0be30e52b96p-12, 0x1.2a7522bf22bfep-12, 0x1.109038a007204p-12,
-			0x1.f7cd8bc779ae8p-13, 0x1.d5d9ea551760cp-13, 0x1.b93c2ef1f399ep-13, 0x1.a08f2b6bbb972p-13, 0x1.8ad5fa725e3fbp-13, 0x1.77589850468ccp-13,
-			0x1.658e275633e56p-13, 0x1.550f2bb985b2ap-13, 0x1.e2bfd267eaeb6p-13, 0x1.c22f697677c6cp-13, 0x1.a335559205652p-13, 0x1.8551d1500edd6p-13,
-			0x1.684099dcb7309p-13, 0x1.4bec0f1d86d3bp-13, 0x1.8fe27e0f81dadp-13, 0x1.6149cc095ce08p-13, 0x1.35bf132577a38p-13, 0x1.0e01ea461daeep-13,
-			0x1.20684fb37541ap-13, 0x1.e560f7dcf1966p-14, 0x1.9d2d8806cbdb3p-14, 0x1.aa4307f4ee809p-14, 0x1.7975142209a15p-14, 0x1.624be0b3188d7p-14,
-			0x1.9f8c586370ec6p-14, 0x1.c533d1997bc93p-14, 0x1.333528d939acep-13, 0x1.847b7c403e403p-13, 0x1.1d2d2bcc5cca6p-12, 0x1.70a889a71b48p-12,
-			0x1.fcb137cbd6b2fp-12, 0x1.2baaece53d6c2p-11, 0x1.72cdaabfd55e3p-11, 0x1.95e0010272c54p-11, 0x1.e139604614e0fp-11, 0x1.1f0c0073abc1ap-10,
-			0x1.5d6ff39b92b45p-10, 0x1.b745648e6c579p-10, 0x1.20843a925b88cp-09, 0x1.ad454c80949cp-09, 0x1.5e14af8c86f3ep-08, 0x1.5994d0339ae44p-07,
-			0x1.c11f946e0de91p-06, 0x1.c0376daa812cdp-04, 0x1.e5ce570098873p-01, 0x1.442f358b78366p+05, 0x1.8daf1d911c88ep+10,
+			0x1.cd7da020483c9p+00, 0x1.71cd2ebc256ddp-11, 0x1.c4c8f33024f0ep-14, 0x1.751563365036dp-15, 0x1.b5fdfa6bd5cd3p-16, 0x1.301103654f2d1p-16,
+			0x1.cf25d49ccc9dbp-17, 0x1.7521f0a5fc351p-17, 0x1.37c5d1f824eefp-17, 0x1.0b097d0c60d3fp-17, 0x1.d17d1cc5328aap-18, 0x1.9adc59aeb1279p-18,
+			0x1.6e09028769172p-18, 0x1.48616f98dd62p-18, 0x1.28273d9a3ba89p-18, 0x1.0c2713ee63244p-18, 0x1.e70c86de3ae0cp-19, 0x1.bb49768a06d04p-19,
+			0x1.9414e41a32868p-19, 0x1.70b70a2eb90cdp-19, 0x1.e28271f10ff5ap-19, 0x1.a4ed2a0a0111bp-19, 0x1.6ecb8a5dcf536p-19, 0x1.3f000b0377306p-19,
+			0x1.14b7147b345e2p-19, 0x1.dea1e46c7957p-20, 0x1.05a3434d192f9p-19, 0x1.aad756db5412dp-20, 0x1.5ad8bb498b231p-20, 0x1.196d81ec05b42p-20,
+			0x1.0fbb88a0bef4p-20, 0x1.a882ddaead1c2p-21, 0x1.52857a17087a4p-21, 0x1.4288d6ef5dd71p-21, 0x1.0f7bb602e60eap-21, 0x1.e93da05e657fap-22,
+			0x1.14077ca3cd744p-21, 0x1.1521513cd29ccp-21, 0x1.5258fe6a3d9dep-21, 0x1.897b408d870e6p-21, 0x1.0c098a729680ep-20, 0x1.4c6b5a01b7d16p-20,
+			0x1.b9a58609434a1p-20, 0x1.fb1d80a2def39p-20, 0x1.2e739b3bd811bp-19, 0x1.3cb4d2ea90c19p-19, 0x1.6293f865f0126p-19, 0x1.8a4647f105d8ap-19,
+			0x1.b98f6847f577ap-19, 0x1.f7ba8eb15d225p-19, 0x1.27cc2581b6e4ep-18, 0x1.7f48b09cd97bdp-18, 0x1.07e12ccd385a9p-17, 0x1.a161c70fa4861p-17,
+			0x1.8f778eb635d05p-16, 0x1.ff3fe0ece45a1p-15, 0x1.0c21c8639c67p-12, 0x1.55981fe06c9acp-09, 0x1.54abe14f45e12p-04,
 		},
 		norm: [62]float64{
 			0x1.2dd74b75e73d6p-01, 0x1.d2007c54b4f45p-02, 0x1.ea51aadedb37cp-02, 0x1.e2775ea9f6632p-02, 0x1.d6068256381edp-02, 0x1.c94d2ae2ee5a4p-02,
@@ -2787,10 +2793,12 @@ const psyMaxPartsS = 44
 // psyShortTable is the short-block sibling of psyRateTable, built by the
 // identical construction discipline over the 256-point FFT's non-negative
 // bins 0..128 instead of the 1024-point FFT's 0..512: 1/3-Bark partitions
-// (Zwicker), the Terhardt ATH anchored to the same full-scale-sine = 96 dB
-// SPL convention (using the 256-point Hann window's own energy, not the
-// 1024-point window's), and the Schroeder spreading function with the ISO
-// model 2 correction term. partOfBand is the short-block analogue of
+// (Zwicker), the same threshold in quiet as the long table (each line's
+// Terhardt tone threshold with a full-scale sine at 106 dB SPL, times its
+// Bark width at the 256-point spacing sr/256, and each partition's lowest
+// line allowance for every line), computed with the 256-point Hann window's
+// own full-scale energy rather than the 1024-point window's, and the
+// Schroeder spreading function with the ISO model 2 correction term. partOfBand is the short-block analogue of
 // psyRateTable.partOfMdctLine: it maps one short window's 192 MDCT
 // coding-order lines (ISO/IEC 11172-3 2.4.2.7; a window covers 32 subbands
 // times the 12-point short kernel's 6 new lines each, mdct.go
@@ -2852,13 +2860,13 @@ var psyShortTables = [3]psyShortTable{
 			0x0p+00, 0x0p+00,
 		},
 		qthr: [psyMaxPartsS]float64{
-			0x1.15b07696c95a6p-10, 0x1.5f37b98fde61bp-14, 0x1.4616551bf7bfap-16, 0x1.77e910ad8a865p-17, 0x1.15b0873fb5c32p-17, 0x1.c5f1e226fc7eap-18,
-			0x1.84f75b732e17cp-18, 0x1.5454f20c34829p-18, 0x1.2b61ec8a7001fp-18, 0x1.06110acdf03efp-18, 0x1.c570abdf23b18p-19, 0x1.8244e63c6b892p-19,
-			0x1.43e9cbf461005p-19, 0x1.0c4ef487aeb48p-19, 0x1.ba422baaa2274p-20, 0x1.6e7e2d879b77fp-20, 0x1.35477bdb1280fp-20, 0x1.0d52025b16651p-20,
-			0x1.df3a6d7f8adf9p-20, 0x1.e9b0d531619ep-20, 0x1.2ffee76351c8ap-19, 0x1.a56a63c192254p-19, 0x1.2695bce360d96p-18, 0x1.839d56a8064a6p-18,
-			0x1.d680ba712a338p-18, 0x1.0b97b1f51729p-17, 0x1.25655319d078dp-17, 0x1.e69cd8d331f41p-17, 0x1.15ec2703371bcp-16, 0x1.47ebe82629636p-16,
-			0x1.933ceeaeabd3ap-16, 0x1.6d25c36c536a1p-15, 0x1.1b2c9f4d2c7a3p-14, 0x1.50dfdd7a86621p-13, 0x1.a1d45aae3f1dap-12, 0x1.d8290a3a1f0d8p-10,
-			0x1.9ad8919e5b7d2p-06, 0x1.35b6f3d85a93p+01, 0x1.24534db4f6fc7p+08, 0x1.20154ea16bb33p+09, 0x1.b6fbe58842974p+06, 0x0p+00,
+			0x1.798f429545154p-13, 0x1.d693fef141efp-17, 0x1.a105bead4b1cap-19, 0x1.be81565d77ed2p-20, 0x1.2bf512d77c0eap-20, 0x1.b777ab5cb625dp-21,
+			0x1.4e8f2bd69f696p-21, 0x1.030dad4148854p-21, 0x1.933483c73439fp-22, 0x1.38f2f567fededp-22, 0x1.e20c01afd59cdp-23, 0x1.6f755c7a009b4p-23,
+			0x1.155b4ade63f09p-23, 0x1.a02b4bf234925p-24, 0x1.38a3c078f308dp-24, 0x1.db5151848f12dp-25, 0x1.723e92cc8bfbfp-25, 0x1.2b6252e455251p-25,
+			0x1.c8e7ddd5c55cfp-25, 0x1.b3fec53560a9fp-25, 0x1.d44ac81b1f60dp-25, 0x1.24bd175f44cf8p-24, 0x1.7efeb7e7f933p-24, 0x1.e185f9e1524bdp-24,
+			0x1.18ade982958edp-23, 0x1.3188c052247c4p-23, 0x1.3eb74294608bbp-23, 0x1.ea1dccf8299d2p-23, 0x1.fdb5f71d7cef3p-23, 0x1.0f74ed8cc9e05p-22,
+			0x1.2b416d4f0ba44p-22, 0x1.ca69723463dbap-22, 0x1.29af576b0d988p-21, 0x1.0c0cd43e4bc76p-20, 0x1.f7edcbeca1294p-20, 0x1.65e7dc978beefp-18,
+			0x1.e1cd2bbe13fbep-16, 0x1.f9c13683a3c44p-12, 0x1.30cf9e695c738p-04, 0x1.8803c0d8145d4p-01, 0x1.1410afa19ed03p-03, 0x0p+00,
 			0x0p+00, 0x0p+00,
 		},
 		norm: [psyMaxPartsS]float64{
@@ -3342,13 +3350,13 @@ var psyShortTables = [3]psyShortTable{
 			0x0p+00, 0x0p+00,
 		},
 		qthr: [psyMaxPartsS]float64{
-			0x1.77c3ae7389a78p-11, 0x1.18919e89854fap-14, 0x1.1e687978f86b6p-16, 0x1.55ac99d3920bbp-17, 0x1.008c780d5a675p-17, 0x1.a651f7dbd9c86p-18,
-			0x1.69d31f94ec733p-18, 0x1.3a6674b3e6d53p-18, 0x1.10bcde7140a41p-18, 0x1.d3998b4a256edp-19, 0x1.89d3426c0bea5p-19, 0x1.4587912da2c3dp-19,
-			0x1.092a1104dbd13p-19, 0x1.adb7f4667a46cp-20, 0x1.5f38abd3d081cp-20, 0x1.266af850a668cp-20, 0x1.01630975b0fa4p-20, 0x1.d8447c944747ep-20,
-			0x1.041cc27d61779p-19, 0x1.5dffd3d9a187fp-19, 0x1.fb596eecca608p-19, 0x1.6137c8a258457p-18, 0x1.c0a4ef5b71389p-18, 0x1.05e1ba67eef8p-17,
-			0x1.22c7bfcfdfe5ap-17, 0x1.3d4ed400cb75p-17, 0x1.0b6ade06badb6p-16, 0x1.3d57713952528p-16, 0x1.8adda8c4b48f2p-16, 0x1.03bec46f10ccdp-15,
-			0x1.047df59e2b89cp-14, 0x1.d3f1637c22d4fp-14, 0x1.5ba42270996f4p-12, 0x1.a8fc7d854f866p-10, 0x1.2c8bdf1497bacp-06, 0x1.72a4f2caa8b2p+00,
-			0x1.f9f6bfbac6682p+07, 0x1.04a59048e789bp+09, 0x1.9b8c272fbe6dap+08, 0x0p+00, 0x0p+00, 0x0p+00,
+			0x1.15f8bec65aae1p-13, 0x1.97e39ba75d68fp-17, 0x1.8a254b6f055d5p-19, 0x1.af78f137a025ep-20, 0x1.228d6d32012e8p-20, 0x1.a6aec1e08e0f4p-21,
+			0x1.3d933a13ee0d4p-21, 0x1.e2e45888be23dp-22, 0x1.6f1c8fdf8a19ep-22, 0x1.14f50a21a82ecp-22, 0x1.9cfd07404305ap-23, 0x1.30468f15db57ep-23,
+			0x1.bd1ab55cc5568p-24, 0x1.464d0987b799bp-24, 0x1.e6353e0982654p-25, 0x1.763e93c2ac082p-25, 0x1.2e872dc8b7a6dp-25, 0x1.e0447672981fap-25,
+			0x1.db3e016a54865p-25, 0x1.14fb4f12054d8p-24, 0x1.6e66289bb97fcp-24, 0x1.e2caea1a2840ep-24, 0x1.25e457d468d45p-23, 0x1.47fb0244640e5p-23,
+			0x1.5982eed0e5f4ap-23, 0x1.6350827a3883ep-23, 0x1.11a549b81b123p-22, 0x1.22c027542c434p-22, 0x1.411ad88829252p-22, 0x1.7409df228b244p-22,
+			0x1.3030075aff91ap-21, 0x1.bba3e6ef04e82p-21, 0x1.d259d0af68828p-20, 0x1.5469c01b8f18ap-18, 0x1.b73416ecbf236p-16, 0x1.92e75c446d5bp-12,
+			0x1.968736b31ca2p-05, 0x1.89f02a129ca75p-01, 0x1.c8e66c93cc8c8p-02, 0x0p+00, 0x0p+00, 0x0p+00,
 			0x0p+00, 0x0p+00,
 		},
 		norm: [psyMaxPartsS]float64{
@@ -3812,14 +3820,14 @@ var psyShortTables = [3]psyShortTable{
 			0x1.7b609a8a73914p+04, 0x1.7ff46248fb899p+04,
 		},
 		qthr: [psyMaxPartsS]float64{
-			0x1.8cd60e468a432p-08, 0x1.de381ef41b932p-13, 0x1.22690edb009cap-15, 0x1.1e687978f86b6p-16, 0x1.86cd6ed007a64p-17, 0x1.31bf8b7343c04p-17,
-			0x1.008c780d5a675p-17, 0x1.bfd7a996297dcp-18, 0x1.8ff571b536348p-18, 0x1.69d31f94ec733p-18, 0x1.4952ca5af9826p-18, 0x1.2c15c897b7242p-18,
-			0x1.10bcde7140a41p-18, 0x1.ed1bd89a52166p-19, 0x1.ba8632f38d9a8p-19, 0x1.89d3426c0bea5p-19, 0x1.5b8a28e47c4b9p-19, 0x1.306766576316ap-19,
-			0x1.092a1104dbd13p-19, 0x1.aef524297b76ep-19, 0x1.4b21dcf3d26aep-19, 0x1.0cb07157236dap-19, 0x1.dd91eb6538399p-20, 0x1.dae956ba4fecp-20,
-			0x1.07d53ae271133p-19, 0x1.3fbf03dbfd628p-19, 0x1.96dca40eceb22p-19, 0x1.a063cf925f0cbp-18, 0x1.1bc3008047977p-17, 0x1.600830fd2e473p-17,
-			0x1.947c87927e205p-17, 0x1.be0e8fa386beep-17, 0x1.e67fcec935aefp-17, 0x1.6a88c122d093p-16, 0x1.a6e6b66882a1dp-16, 0x1.00153205763d4p-15,
-			0x1.a36fc160b6beap-15, 0x1.304e54c748bbap-14, 0x1.332d08357e3c8p-13, 0x1.88f9443c023f4p-12, 0x1.6d83cefcb2c24p-10, 0x1.8a408a21a1c38p-07,
-			0x1.1bc37406dd58bp-01, 0x1.d5d20abd5e31cp+04,
+			0x1.87c796fc11625p-11, 0x1.d4a991a4ec19fp-16, 0x1.15a8b4300eb31p-18, 0x1.06ec3bebe0965p-19, 0x1.53b708de2368fp-20, 0x1.f19d6f36c431cp-21,
+			0x1.8368cab14b73ep-21, 0x1.37b51008bb148p-21, 0x1.ff064a6a32291p-22, 0x1.a74795bde540cp-22, 0x1.6067b9c10a43p-22, 0x1.25cf9729e1544p-22,
+			0x1.e93db4211b54dp-23, 0x1.95ec077a4635ep-23, 0x1.4f2767d50efb3p-23, 0x1.13312c09a5a55p-23, 0x1.c17dc6a787047p-24, 0x1.6d87abe5b0c65p-24,
+			0x1.289c352ca5284p-24, 0x1.893f4fa98a7cp-24, 0x1.0ee23fb682e69p-24, 0x1.9341b5cff7369p-25, 0x1.4f17a6606f917p-25, 0x1.3b8298a90f62cp-25,
+			0x1.4043ebb255029p-25, 0x1.636e642c34226p-25, 0x1.a5c4ac8689c4ep-25, 0x1.80d499de55f5p-24, 0x1.f613310cb08d8p-24, 0x1.2cf4127ba0bcap-23,
+			0x1.4bd404bd741dap-23, 0x1.5b6e80b09ff4p-23, 0x1.64c469bc2d611p-23, 0x1.e90429dccf558p-23, 0x1.02712b894d4d1p-22, 0x1.19aae558a48b6p-22,
+			0x1.8e3b0bec6cb11p-22, 0x1.ee100a8980b36p-22, 0x1.8eb6e7fe5ba6ap-21, 0x1.789a6e7b569fap-20, 0x1.cff759d04bc23p-19, 0x1.e1cebc81300a7p-17,
+			0x1.3a115a1df458p-13, 0x1.704d320b11f66p-08,
 		},
 		norm: [psyMaxPartsS]float64{
 			0x1.5200552106a2fp-01, 0x1.5435f2b662173p-01, 0x1.be1d915165005p-01, 0x1.b0b69a6ede702p-01, 0x1.a488ec3ba1b1ep-01, 0x1.9211365ec5095p-01,

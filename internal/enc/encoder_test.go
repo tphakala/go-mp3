@@ -698,6 +698,11 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // burst), which this fix left byte-identical because it opens on silence.
 // Confirmed stable across two consecutive amd64 runs before freezing; the
 // arm64 CI leg is the cross-arch confirmation.
+//
+// Re-frozen when the threshold in quiet became a noise allowance per
+// critical band (psytables.go): the four non-mono rows changed for both
+// coders. The mono 320 kbps row is unchanged because its full-scale noise
+// never reaches the floor.
 
 // mono320GoldenSHA is the 48 kHz mono 320 kbps golden stream. Both coders and
 // TestEncodeGoldenForcedLR freeze the same hash for it.
@@ -713,10 +718,10 @@ const mono320GoldenSHA = "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb9140937
 // closing long-block tail is covered too. Never re-freeze on an
 // arm64/amd64 mismatch (a determinism bug to fix); the arm64 CI leg (task
 // B4) is the cross-arch confirmation.
-const transientGoldenSHA = "8bcee4c5a93d6fd30b1f8af9534135527e5cd20513fe0daf1ad6aeae19c31c60"
+const transientGoldenSHA = "606819c5815b51f2b06cb237a4424c65be27fadae83a3da28d31082f18e97d9d"
 
 // transientGoldenFastSHA is the same program's hash under CoderFast.
-const transientGoldenFastSHA = "1b557f76a4cad59ee17e69217a628f56d66992f7f4bb4baaf0462ce9e6c0f956"
+const transientGoldenFastSHA = "3280987b372d4659b1f7938de95343c4af1be088969c6ee216242c9b5f7b86b5"
 
 func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
@@ -767,14 +772,14 @@ func TestEncodeGolden(t *testing.T) {
 		wantHex              string // CoderExhaustive
 		fastHex              string // CoderFast
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "e7b868ec37d11a7b653aa15d524e5e4022c9682747168a46205e0ff7f35c43a7", "fe4192e9d401b8a661879076907cb056e0efb13c65ffb83bf5fbb409efae97a7"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "61688d19a4d732ce2a5c01ba50c36acf1b43bb93d722047bf123cdce93428cc0", "e8ce27ff1901173834e9ebb5745e488dace8bedfa4753914dd5fd7c6dcd29677"},
 		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA, mono320GoldenSHA},
-		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "3cb6ea6799f179e9437d47145d9997f61cb164e49c68179bda79f6e43035df97", "ec6e6c39de34a1ac5513054fb454eef4a0bad8198ff76d9f7aeef8428a49dd13"},
-		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "690aef6d1d21d6a2b7065e32b16c4e41462212440f209320d01decbb894978c6", "f3d4bbd763a0a4b033b2a6c9414128c4108302df7848acf241464c8738c4b3c3"},
+		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "5496198142bc970834e1566dffda7f3d2accec4c61269b090b7362ed074851c7", "619697320035c083b7b078d4d67b88d78996a209e03fa04e1202487f648a3143"},
+		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "c51e47ea9190a860d88f5c5acc74da000b4022f1d748c3d826f992fa65ff03ef", "c51e47ea9190a860d88f5c5acc74da000b4022f1d748c3d826f992fa65ff03ef"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "39da377fec242f206b20401c6a3d3e591dba63507bc5f5eff5970163555d4217", "c80418c860238e79570ead61e27b145f4e9c44048e87e356a200508b20a172bc"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "edda7fa80f959452bf9d62dc1de666b2460335a31f307a47215ea66e074aeb96", "59d9e39f0223a626ab65afb125b8f4fe1f40438b419745934fca2adf8b43c107"},
 	}
 
 	for _, c := range cases {
@@ -812,6 +817,70 @@ func TestEncodeGolden(t *testing.T) {
 					t.Fatalf("sha256 = %s, want %s", got, wantHex)
 				}
 			})
+		}
+	}
+}
+
+// TestEncodeQuietWhiteNoiseNoNoiseStep is issue 153's white-noise case
+// through the rate loop and its escalation, for each coder: on quiet noise
+// at 48 kHz, 128 kbps, the coded noise must follow the signal from 7.9 to
+// 16 kHz (long bands 17 to 20), with no step at band 19 where a floor built
+// from one tone threshold per line used to leave the bands unamplified.
+func TestEncodeQuietWhiteNoiseNoNoiseStep(t *testing.T) {
+	for _, c := range testCoders {
+		for _, dbfs := range []float64{-41, -47} {
+			e, err := New(Config{SampleRate: 48000, Channels: 1, BitrateKbps: 128, Coder: c.kind})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var noise, sig [22]float64
+			counting := false
+			long := 0
+			e.SetDiagHookPin(func(_, _ int, d DiagGranule) {
+				if !counting || d.BlockType != blockLong {
+					return
+				}
+				long++
+				line := 0
+				for s, w := range sfbWidthsLong[1] {
+					for _, x := range d.Xr[line : line+w] {
+						sig[s] += float64(x * x)
+					}
+					noise[s] += d.Noise[s]
+					line += w
+				}
+			})
+			amp := math.Sqrt(3) * math.Pow(10, dbfs/20) // uniform noise at dbfs RMS
+			seed := uint64(1)
+			frame := make([]float32, 1152)
+			var dst []byte
+			for f := range 40 {
+				counting = f >= 3
+				for i := range frame {
+					frame[i] = float32(testsignal.LCGSigned(&seed) * amp)
+				}
+				if dst, err = e.EncodeFrame(dst[:0], [][]float32{frame}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 37 counted calls code 74 granules; the bound guards against a
+			// hook that never fires.
+			if long < 60 {
+				t.Fatalf("%s, %v dBFS: %d long granules measured, want at least 60 of 74", c.name, dbfs, long)
+			}
+			var nsr [22]float64
+			for s := 17; s <= 20; s++ {
+				nsr[s] = 10 * math.Log10(noise[s]/sig[s])
+				// A zeroed band would make every step 0 dB.
+				if !(nsr[s] < -3) {
+					t.Errorf("%s, %v dBFS: band %d coded noise-to-signal ratio %+.2f dB, want below -3 dB", c.name, dbfs, s, nsr[s])
+				}
+			}
+			for s := 17; s < 20; s++ {
+				if step := nsr[s+1] - nsr[s]; !(math.Abs(step) <= 1) {
+					t.Errorf("%s, %v dBFS: coded noise-to-signal ratio changes by %+.2f dB from band %d to %d, want within 1 dB", c.name, dbfs, step, s, s+1)
+				}
+			}
 		}
 	}
 }

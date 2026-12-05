@@ -181,7 +181,8 @@ func (p *PsyModel) analyzeSpectrum(pcm []float64) {
 // tb = clamp(-0.299 - 0.43*ln(cb/ecb), 0, 1) via plog, required SNR
 // tb*15.5 + (1-tb)*5.5 dB (flat TMN) converted through pexp2, spreading
 // normalization, the two-frame pre-echo cap min(raw, 2*nb1, 16*nb2), and
-// the absolute-threshold floor qthr. Rotates the threshold history.
+// the threshold in quiet qthr as a floor (a noise allowance per critical
+// band, psytables.go). Rotates the threshold history.
 func (p *PsyModel) computeThresholds() {
 	tab := p.tab
 	n := tab.nParts
@@ -330,8 +331,9 @@ func (p *PsyModel) analyzeShortWindow(pcm []float64, center int) {
 // build specific like spread), the fixed NMT-dominated required SNR
 // (psyShortBC; decision 8, resolve-at-impl item 7: no unpredictability
 // measure exists at 256-line resolution, so there is no per-partition
-// tonality estimate to blend against TMN), and the absolute-threshold floor
-// qthr. There is no pre-echo cap here (contrast computeThresholds's
+// tonality estimate to blend against TMN), and the threshold in quiet qthr
+// as a floor (a noise allowance per critical band, psytables.go). There is
+// no pre-echo cap here (contrast computeThresholds's
 // rpelev/rpelev2): a short granule's own existence IS the pre-echo
 // response, so there is no cross-window or cross-granule threshold history
 // to cap against.

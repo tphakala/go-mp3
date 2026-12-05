@@ -13,8 +13,11 @@ import (
 // verify-against-annex checklist.
 const (
 	tstAthClampDB = 70.0
-	tstAnchorDB   = 96.0
-	tstSpreadCut  = -100.0
+	// tstAnchorDB is the dB SPL a full-scale sine is taken to play at. 106
+	// puts the threshold in quiet 10 dB under the 96 dB convention: quiet
+	// material is assumed to play 10 dB louder.
+	tstAnchorDB  = 106.0
+	tstSpreadCut = -100.0
 )
 
 func tstBark(f float64) float64 {
@@ -135,7 +138,9 @@ func TestPsyMdctLineMap(t *testing.T) {
 // TestPsyTableValues recomputes qthr, norm, and sprd from the defining
 // formulas GIVEN the committed partition structure, within a relative
 // tolerance that absorbs test-side libm variation (the committed hex
-// literals are the runtime truth; checksums pin the bits).
+// literals are the runtime truth; checksums pin the bits). qthr is the
+// threshold in quiet as a noise allowance per critical band: each partition
+// takes the smallest tstQuietAllowance among its lines, for every line.
 func TestPsyTableValues(t *testing.T) {
 	const relTol = 1e-9
 	relOK := func(got, want float64) bool {
@@ -144,23 +149,19 @@ func TestPsyTableValues(t *testing.T) {
 		}
 		return math.Abs((got-want)/want) <= relTol
 	}
-	// Full-scale-sine anchor energy from the window's closed form.
-	norm := math.Sqrt(8.0 / 3.0)
-	var wsum float64
-	for i := range 1024 {
-		wsum += norm * 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/1024))
-	}
-	fullBin := (wsum / 2) * (wsum / 2)
+	fullBin := tstFullBin(1024)
 
 	for sri, sr := range tstSampleRates {
 		tab := &psyRateTables[sri]
+		d := float64(sr) / 1024
 		for b := range tab.nParts {
-			var q float64
+			q := math.Inf(1)
 			for i := range 513 {
 				if int(tab.partOfLine[i]) == b {
-					q += fullBin * math.Pow(10, (tstAthDB(tstFLine(i, sr))-tstAnchorDB)/10)
+					q = min(q, tstQuietAllowance(i, d, fullBin))
 				}
 			}
+			q *= tab.lines[b]
 			if !relOK(tab.qthr[b], q) {
 				t.Errorf("sri=%d qthr[%d] = %g, recompute %g", sri, b, tab.qthr[b], q)
 			}
@@ -204,7 +205,7 @@ func TestPsyTableValues(t *testing.T) {
 // psyTablesSHA / psyLineMapsSHA freeze the tables (same procedure as the
 // increment 2 checksums: run once empty, paste the printed digests).
 const (
-	psyTablesSHA   = "2f0d28bf6e42201d63b246b4326cad0b1c56ebf50b5e7e719f2c3240907f34fa"
+	psyTablesSHA   = "a08eba1a1f19000b0618ee4e5c45106b0935926deb96dadca0a6e481727640cc"
 	psyLineMapsSHA = "5c5701887ff346c39c9a254d1c170d777a81b6646bd99e20e4ca04546c8b2b71"
 )
 
@@ -253,6 +254,51 @@ func tstFLineShort(i, sr int) float64 {
 		x = 0.5
 	}
 	return x * float64(sr) / 256
+}
+
+// tstFullBin is a full-scale sine's peak-bin energy under the
+// sqrt(8/3)-normalised n-point Hann window, from the window's closed form:
+// the energy a full-scale sine is anchored to.
+func tstFullBin(n int) float64 {
+	norm := math.Sqrt(8.0 / 3.0)
+	var wsum float64
+	for i := range n {
+		wsum += norm * 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/float64(n)))
+	}
+	return (wsum / 2) * (wsum / 2)
+}
+
+// tstQuietAllowance is FFT line i's share of the threshold in quiet (line
+// spacing d): the Terhardt tone threshold at f = i*d (at half a bin for
+// line 0, which keeps the pole at DC finite) with a full-scale sine at
+// tstAnchorDB, times the line's width in Bark. The width is centred on i*d
+// and unclamped at DC and Nyquist, so line 0's interval reaches below 0 Hz
+// and the top line's above sr/2.
+func tstQuietAllowance(i int, d, fullBin float64) float64 {
+	f := float64(i) * d
+	fa := f
+	if i == 0 {
+		fa = 0.5 * d
+	}
+	return fullBin * math.Pow(10, (tstAthDB(fa)-tstAnchorDB)/10) * (tstBark(f+d/2) - tstBark(f-d/2))
+}
+
+// tstFloorOverBark sums the floor the table assigns per FFT line
+// (qthr[p]/lines[p], line spacing d) over the one-Bark interval
+// [bark(f)-0.5, bark(f)+0.5]. Each line is weighted by the share of its own
+// Bark interval [bark(c-d/2), bark(c+d/2)], c = i*d, that falls inside.
+func tstFloorOverBark(f, d float64, partOfLine []uint8, qthr, lines []float64) float64 {
+	z := tstBark(f)
+	lo, hi := z-0.5, z+0.5
+	var s float64
+	for i, p := range partOfLine {
+		c := float64(i) * d
+		a, b := tstBark(c-d/2), tstBark(c+d/2)
+		if ov := min(b, hi) - max(a, lo); ov > 0 {
+			s += qthr[p] / lines[p] * ov / (b - a)
+		}
+	}
+	return s
 }
 
 // TestPsyShortPartitionStructure is TestPsyPartitionStructure's short-path
@@ -339,9 +385,10 @@ func TestPsyShortMdctLineMap(t *testing.T) {
 }
 
 // TestPsyShortTableValues is TestPsyTableValues's short-path sibling:
-// recomputes qthr, norm, and sprd from the same defining formulas, using
-// the 256-point Hann window's own full-scale-sine anchor energy instead of
-// the 1024-point window's.
+// recomputes qthr, norm, and sprd from the same defining formulas, with
+// the line spacing sr/256 and the 256-point Hann window's own
+// full-scale-sine anchor energy instead of the 1024-point window's. qthr is
+// the same noise allowance per critical band as the long table's.
 func TestPsyShortTableValues(t *testing.T) {
 	const relTol = 1e-9
 	relOK := func(got, want float64) bool {
@@ -350,22 +397,19 @@ func TestPsyShortTableValues(t *testing.T) {
 		}
 		return math.Abs((got-want)/want) <= relTol
 	}
-	norm := math.Sqrt(8.0 / 3.0)
-	var wsum float64
-	for i := range 256 {
-		wsum += norm * 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/256))
-	}
-	fullBin := (wsum / 2) * (wsum / 2)
+	fullBin := tstFullBin(256)
 
 	for sri, sr := range tstSampleRates {
 		tab := &psyShortTables[sri]
+		d := float64(sr) / 256
 		for b := range tab.nParts {
-			var q float64
+			q := math.Inf(1)
 			for i := range 129 {
 				if int(tab.partOfLine[i]) == b {
-					q += fullBin * math.Pow(10, (tstAthDB(tstFLineShort(i, sr))-tstAnchorDB)/10)
+					q = min(q, tstQuietAllowance(i, d, fullBin))
 				}
 			}
+			q *= tab.lines[b]
 			if !relOK(tab.qthr[b], q) {
 				t.Errorf("sri=%d qthr[%d] = %g, recompute %g", sri, b, tab.qthr[b], q)
 			}
@@ -390,10 +434,52 @@ func TestPsyShortTableValues(t *testing.T) {
 	}
 }
 
+// TestPsyQuietThresholdPerCriticalBand pins what qthr means, which the
+// recompute in TestPsyTableValues cannot (it only checks that literal and
+// recompute agree). In every long and short table: (a) the floor summed
+// over one Bark around 0.5, 1, 2, 4 and 8 kHz lies within 1 dB of the tone
+// threshold in quiet there, so the table is a noise allowance per critical
+// band, not a tone threshold per line; (b) no partition's floor per line
+// exceeds the allowance of any of its lines, so the steep upper end of a
+// partition never raises the floor of the band below it.
+func TestPsyQuietThresholdPerCriticalBand(t *testing.T) {
+	type table struct {
+		nfft, sr   int // 1024 for the long tables, 256 for the short ones
+		partOfLine []uint8
+		qthr       []float64
+		lines      []float64
+	}
+	tables := make([]table, 0, 2*len(tstSampleRates))
+	for sri, sr := range tstSampleRates {
+		lt, st := &psyRateTables[sri], &psyShortTables[sri]
+		tables = append(tables,
+			table{1024, sr, lt.partOfLine[:], lt.qthr[:], lt.lines[:]},
+			table{256, sr, st.partOfLine[:], st.qthr[:], st.lines[:]})
+	}
+	for _, tb := range tables {
+		fullBin := tstFullBin(tb.nfft)
+		d := float64(tb.sr) / float64(tb.nfft)
+		for _, f := range []float64{500, 1000, 2000, 4000, 8000} {
+			got := tstFloorOverBark(f, d, tb.partOfLine, tb.qthr, tb.lines)
+			want := fullBin * math.Pow(10, (tstAthDB(f)-tstAnchorDB)/10)
+			if db := 10 * math.Log10(got/want); !(math.Abs(db) <= 1) {
+				t.Errorf("%d-point %d Hz table at %v Hz: floor over one Bark %+.2f dB from the tone threshold, want within 1 dB", tb.nfft, tb.sr, f, db)
+			}
+		}
+		for i, p := range tb.partOfLine {
+			share := tb.qthr[p] / tb.lines[p]
+			if a := tstQuietAllowance(i, d, fullBin); !(share <= a*(1+1e-9)) {
+				t.Errorf("%d-point %d Hz table line %d: partition %d's floor per line %g above the line's allowance %g", tb.nfft, tb.sr, i, p, share, a)
+				break
+			}
+		}
+	}
+}
+
 // psyShortTablesSHA / psyShortLineMapsSHA freeze psyShortTables, the same
 // procedure as psyTablesSHA / psyLineMapsSHA above.
 const (
-	psyShortTablesSHA   = "4dc56f329bac85c1b055b5816eca465b7b9f53b98024d191a5651f209f47d29a"
+	psyShortTablesSHA   = "3b4227d087775ac0c63bbb4b720eba26ceb2bf80220d0c466f0a86bf945b8f12"
 	psyShortLineMapsSHA = "95a2546db6a749059103ddc7cc5a4f2dca4e139eebbe9e2d92b188e057a2ec2a"
 )
 
@@ -739,7 +825,9 @@ func TestPsyPreEchoRule(t *testing.T) {
 	}
 }
 
-const psyThresholdGoldenSHA = "32e0a8cf58619116d85c52001d236ef958cea04531aac1d269ee0e798b30f460" // FROZEN in Task 3 Step 4
+// psyThresholdGoldenSHA was re-frozen when the threshold in quiet became a
+// noise allowance per critical band.
+const psyThresholdGoldenSHA = "730162c113d7afe2f088517c7a3892362d14f691a2e934396e98e87b95eb5d29"
 
 func TestPsyThresholdGolden(t *testing.T) {
 	p := analyzeN(t, 2, 4, noiseGen(91)) // 32 kHz leg for variety
@@ -759,9 +847,9 @@ func TestPsyModelSilenceAndTransientPE(t *testing.T) {
 	// Measured once (deterministic across arches, so the margins below are
 	// not a source of cross-arch flakiness): silence PE = 0 exactly (every
 	// partition's e/nb ratio sits at or below 1, so plog never
-	// accumulates); transient PE = 2423.6513074428426. Floors are
+	// accumulates); transient PE = 5219.642898007108. Floors are
 	// tightened to those measurements with margin: silence <= 0.01 (a
-	// hair above exact 0), transient >= 2000 (about 17.5% below
+	// hair above exact 0), transient >= 2000 (about 62% below
 	// measured).
 	var p PsyModel
 	p.Reset(0)
@@ -785,9 +873,12 @@ func TestPsyModelSilenceAndTransientPE(t *testing.T) {
 	}
 }
 
-// TestPsyModelLevelAnchor gates roadmap D9: a tone at the assumed quiet
-// threshold (ATH at its frequency, under the full-scale = 96 dB SPL
-// anchor) must land within a few dB of its partition's qthr.
+// TestPsyModelLevelAnchor ties the model's energy domain to the table's
+// calibration: a tone at the threshold in quiet (the ATH at its frequency,
+// with a full-scale sine at tstAnchorDB) must land 1.76 dB above the floor
+// of its critical band, within 1 dB. An on-bin tone under the Hann window
+// puts 1.5 times its peak-bin energy into its partition (lines 89 to 91,
+// all in partition 39 of the 44.1 kHz table), hence 10*log10(1.5).
 func TestPsyModelLevelAnchor(t *testing.T) {
 	const bin = 90 // 90*44100/1024 ~ 3876 Hz, near the ATH minimum
 	f := float64(bin) * 44100 / 1024
@@ -803,9 +894,46 @@ func TestPsyModelLevelAnchor(t *testing.T) {
 		p.AnalyzeGranule(pcm, &out)
 	}
 	b := int(p.tab.partOfLine[bin])
-	got := 10 * math.Log10(p.e[b]/p.tab.qthr[b])
-	if math.Abs(got) > 6 {
-		t.Errorf("quiet-threshold tone: partition energy %.1f dB relative to qthr, want within +-6 dB", got)
+	floor := tstFloorOverBark(f, 44100.0/1024, p.tab.partOfLine[:], p.tab.qthr[:], p.tab.lines[:])
+	got := 10 * math.Log10(p.e[b]/floor)
+	want := 10 * math.Log10(1.5)
+	if !(math.Abs(got-want) <= 1) {
+		t.Errorf("tone at the threshold in quiet: partition energy %+.2f dB over the floor of its critical band, want %+.2f +- 1 dB", got, want)
+	}
+}
+
+// TestPsyQuietNoiseAboveThreshold is issue 153's input as the model sees it
+// before the rate loop: uniform noise at -47 dBFS RMS, 48 kHz. Its mean SMR
+// must stay above 0 dB in long bands 19 and 20 (about 11.5 to 16 kHz, where
+// a floor built from one tone threshold per line sat above the noise) and
+// at or above -3 dB in band 0.
+func TestPsyQuietNoiseAboveThreshold(t *testing.T) {
+	amp := math.Sqrt(3) * math.Pow(10, -47.0/20) // uniform noise at -47 dBFS RMS
+	const warm, n = 4, 40
+	pcm := make([]float64, (warm+n)*576+1024)
+	seed := uint64(1)
+	for i := range pcm {
+		pcm[i] = testsignal.LCGSigned(&seed) * amp
+	}
+	var p PsyModel
+	p.Reset(1)
+	var out PsyOut
+	var smr [22]float64
+	for g := range warm + n {
+		p.AnalyzeGranule(pcm[g*576:g*576+1024], &out)
+		if g >= warm {
+			for s := range smr {
+				smr[s] += 10 * math.Log10(out.SMR[s]) / n
+			}
+		}
+	}
+	for _, s := range []int{19, 20} {
+		if !(smr[s] > 0) {
+			t.Errorf("band %d: mean SMR %+.2f dB, want above 0", s, smr[s])
+		}
+	}
+	if !(smr[0] >= -3) {
+		t.Errorf("band 0: mean SMR %+.2f dB, want at least -3", smr[0])
 	}
 }
 
@@ -868,7 +996,10 @@ func TestPsyModelEnergyMonotone(t *testing.T) {
 	}
 }
 
-const psyModelGoldenSHA = "7f9a7876b404fecead2ab1c1f2f10aa61dd0b2d612a15c6c3113c48155799e40" // FROZEN in Task 4 Step 4 (bit-portable fs/4 tone input)
+// psyModelGoldenSHA hashes the model over a bit-portable fs/4 tone input. It
+// was re-frozen when the threshold in quiet became a noise allowance per
+// critical band.
+const psyModelGoldenSHA = "0f5f4b04515205a640e7d3ccebdeea2b47901df28081f84966cde61d9da8d265"
 
 func TestPsyModelGolden(t *testing.T) {
 	// Three programs x three rates: LCG noise, a steady tone, and a
@@ -1033,10 +1164,10 @@ func TestPsyShortThresholdFloor(t *testing.T) {
 // re-centered window (gStart = 224: window 0 spans [64,320), window 1
 // [256,512), window 2 [448,704)), the burst sits in pcm[600:678), inside
 // window 2's span but outside both window 0's and window 1's. Measured once
-// (deterministic across arches) after the decision-11 re-centering: sum0 =
-// 980.6863938210277, sum2 = 3476.569584518944 (ratio 3.545x). The floor
-// below is tightened to that measurement with margin (2.5x, comfortably
-// below the measured 3.545x).
+// (deterministic across arches) with the threshold in quiet as a noise
+// allowance per critical band: sum0 = 0.9755932825708497, sum2 =
+// 2503.156457966175 (ratio about 2566x). The floor below (2.5x) sits far
+// below the measured ratio.
 func TestPsyShortPerWindowResolution(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
@@ -1061,8 +1192,8 @@ func TestPsyShortPerWindowResolution(t *testing.T) {
 // sibling. Measured once (deterministic across arches, so the margin below
 // is not a source of cross-arch flakiness): silence PES = 0 exactly;
 // transient PES (the same repositioned burst TestPsyShortPerWindowResolution
-// uses, decision-11 re-centering) = 157.4854063118873. The floor is
-// tightened to that measurement with margin: >= 100 (about 37% below
+// uses, decision-11 re-centering) = 242.07010011737967. The floor is
+// tightened to that measurement with margin: >= 100 (about 59% below
 // measured).
 func TestPsyShortPESSpike(t *testing.T) {
 	var p PsyModel
@@ -1095,7 +1226,10 @@ func TestPsyShortPESSpike(t *testing.T) {
 // analyzeShort's internal gStart from 448 (causal) to 224 (centered)
 // changes every short-path threshold this golden hashes, even though none
 // of the analysis formulas themselves changed.
-const psyShortGoldenSHA = "1b4ff08b4f5218beb3bad93a88e01dd89ee9e3b1047e45724546cd97a249f101"
+//
+// Re-frozen when the threshold in quiet became a noise allowance per
+// critical band.
+const psyShortGoldenSHA = "30423dad7b4ea39ae9d82185d0a77226fe866e85b709fe3e5f0398b9e9c74ff8"
 
 func TestPsyShortGolden(t *testing.T) {
 	// Three rates x two programs: LCG noise and a silence-then-burst

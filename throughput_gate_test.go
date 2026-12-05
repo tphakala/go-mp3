@@ -235,9 +235,10 @@ const fastSpeedupSeconds = 10
 // compares the coders on, each with the least ratio of CoderExhaustive's encode
 // time to CoderFast's it accepts: the rate loop is most of their cost. The
 // ratios are a tripwire for the fast coder losing its advantage on dense input,
-// set well under the 8.5x, 3.3x and 8.2x an amd64 i7-1260P and the 8.6x, 3.3x
-// and 8.8x a Raspberry Pi 5 measured for these programs on 10 s encodes with
-// CoderFast's exact step; they are not the speed claim the README makes.
+// set under the 14.1x, 3.4x and 2.9x an amd64 i7-1260P and the 11.8x, 3.4x and
+// 4.2x a Raspberry Pi 5 measured for these programs on 10 s encodes (one run
+// each) after the threshold in quiet became a noise allowance per critical
+// band; they are not the speed claim the README makes.
 var fastSpeedupPrograms = []struct {
 	name       string
 	minSpeedup float64

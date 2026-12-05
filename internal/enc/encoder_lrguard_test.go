@@ -27,6 +27,10 @@ import (
 // stream now holds 3 coded frames instead of 4). The mono case is
 // byte-identical to TestEncodeGolden's own mono hash, as always (mono
 // never consults msDecide, so forceLRForTest changes nothing for it).
+//
+// Re-frozen in lockstep with TestEncodeGolden when the threshold in quiet
+// became a noise allowance per critical band: the hashes are the L/R path's
+// output under the current tables.
 func TestEncodeGoldenForcedLR(t *testing.T) {
 	forceLRForTest = true
 	t.Cleanup(func() { forceLRForTest = false })
@@ -38,9 +42,9 @@ func TestEncodeGoldenForcedLR(t *testing.T) {
 		sampleRate, ch, kbps int
 		wantHex              string
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, "0fcfefa621bc0fc0291506297a6ef9d377c2dc6df447e25cbb05036c6a9b2c57"},
+		{"44100_2ch_128kbps", 44100, 2, 128, "1c60e0b42adc4304072c0e95603b6b8751904139f65f015ca78ae5cc4e96c555"},
 		{"48000_1ch_320kbps", 48000, 1, 320, mono320GoldenSHA},
-		{"32000_2ch_32kbps", 32000, 2, 32, "fd1ea422b612fd34e38d95822edb62eb8145359f1f891d2183ea5479581277b3"},
+		{"32000_2ch_32kbps", 32000, 2, 32, "9e73868a92b9a6a958d5930fe0a441a1a5fae4cb44301c3f7424b2956c6d7877"},
 	}
 
 	for _, c := range cases {

@@ -373,13 +373,21 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // enough budget that the escalation rarely needs to trade SNR for
 // masking-contract compliance.
 //
+// With the threshold in quiet as a noise allowance per critical band,
+// 44.1 kHz band 0's allowance lies below the 440 Hz tone's leakage into it
+// (xmin -60.8 dB against -49.2 dB). The band is now coded instead of
+// dropped, the mean global gain rises by 1.5 steps on the 64 kbps stereo
+// program, and the tonal bands pay about 3 dB, which costs 6.65 and 5.84 dB
+// of channel SNR; setting that one literal back restores the old SNR
+// exactly. 64 kbps mono and every 128, 192 and 320 kbps case are unchanged.
+//
 // Measured values (this comment; floors above are 3dB below the minimum
-// observed per bitrate): 32kbps 21.77-45.22dB, 64kbps 46.63-65.58dB (44.1kHz
+// observed per bitrate): 32kbps 21.58-45.22dB, 64kbps 39.98-65.58dB (44.1kHz
 // spot check only), 128kbps 68.26-78.23dB, 192kbps 78.23-78.29dB (44.1kHz
 // spot check only), 320kbps 77.29-78.37dB.
 var roundTripSNRFloorsDB = map[int]float64{
-	32:  18.77, // measured min 21.77dB (48kHz stereo), max 45.22dB (32kHz mono)
-	64:  43.63, // measured min 46.63dB (44.1kHz stereo), max 65.58dB (44.1kHz mono); 44.1kHz-only spot check
+	32:  18.77, // measured min 21.58dB (48kHz stereo), max 45.22dB (32kHz mono); the floor was derived from an earlier 21.77dB minimum
+	64:  36.98, // measured min 39.98dB (44.1kHz stereo), max 65.58dB (44.1kHz mono); 44.1kHz-only spot check
 	128: 65.26, // measured min 68.26dB (48kHz stereo), max 78.23dB (44.1kHz mono)
 	192: 75.23, // measured min 78.23dB, max 78.29dB (44.1kHz-only spot check)
 	320: 74.29, // measured min 77.29dB (32kHz), max 78.37dB (44.1kHz stereo)
@@ -859,47 +867,51 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 	t.Logf("checked %d real granule-channels, 0 violations", frameIdx*2*nch)
 }
 
-// TestEncoderScfsiSaves requires a stationary program to yield a nonzero
-// enc.Stats.ScfsiBitsSaved: buildMultiTone's granule-to-granule content is
-// steady-state (no transients), so consecutive granule pairs of the same
-// channel frequently land on identical scalefactor state once real,
-// nonzero scalefactors exist (Task 5), and detectScfsi/applyScfsi (Task 3)
-// should therefore find and exploit at least one match across a
-// one-second stream. Before Task 5 this stat and every granule's
-// scalefactors were both exactly 0 for every stream (Phase 3 had no
-// psychoacoustic model), so ScfsiBitsSaved > 0 is itself evidence the
-// outer loop is producing real, nonzero, scfsi-shareable state end to
-// end, not just evidence the accounting plumbing compiles.
+// TestEncoderScfsiSaves requires the scfsi path to save bits when granules
+// share scalefactors, end to end through detectScfsi and applyScfsi: at
+// least half of the frames coded in one second must save scfsi bits. The
+// program is one granule (576 samples) of LCG noise repeated, so every
+// granule pair sees the same spectrum, and at 64 kbps CoderExhaustive's outer
+// loop codes nonzero scalefactors that steady-state granule pairs share. The
+// earlier multitone program coded all-zero scalefactors in steady state at
+// every bitrate from 64 to 320 kbps, and passed only because of the drain
+// frame.
+//
+// scfsi is applied after the outer loop and its escalation, so what it
+// checks does not depend on the coder, and the test runs CoderExhaustive
+// only. CoderFast leaves this stationary noise unshaped from 48 to 128 kbps:
+// every band violates alike and no amplification improves on the flat pass,
+// so it codes all-zero scalefactors and scfsi has nothing to save there.
 func TestEncoderScfsiSaves(t *testing.T) {
-	const sampleRate, kbps, nch = 44100, 320, 1
-	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: nch, BitrateKbps: kbps})
+	const sampleRate, kbps = 44100, 64
+	var period [576]float32
+	seed := uint64(1)
+	for i := range period {
+		period[i] = float32(testsignal.LCGSigned(&seed) * 0.3)
+	}
+	frame := make([]float32, 1152)
+	for i := range frame {
+		frame[i] = period[i%576]
+	}
+	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: 1, BitrateKbps: kbps, Coder: enc.CoderExhaustive})
 	if err != nil {
 		t.Fatalf("enc.New: %v", err)
 	}
-
 	nFrames := framesForOneSecond(sampleRate)
-	pcm := buildMultiTone(sampleRate, nFrames*1152, 0)
-
+	saving := 0
 	var stream []byte
 	for f := range nFrames {
-		samples := [][]float32{make([]float32, 1152)}
-		for i := range 1152 {
-			samples[0][i] = float32(pcm[f*1152+i])
-		}
-		stream, err = e.EncodeFrame(stream, samples)
-		if err != nil {
+		before := e.Stats().ScfsiBitsSaved
+		if stream, err = e.EncodeFrame(stream, [][]float32{frame}); err != nil {
 			t.Fatalf("frame %d: EncodeFrame: %v", f, err)
 		}
+		if e.Stats().ScfsiBitsSaved > before {
+			saving++
+		}
 	}
-	stream, err = e.EncodeFrame(stream, nil)
-	if err != nil {
-		t.Fatalf("drain: EncodeFrame: %v", err)
+	coded := nFrames - 1 // the first call only fills the lookahead
+	if saving < coded/2 {
+		t.Fatalf("%d of %d coded frames saved scfsi bits, want at least half", saving, coded)
 	}
-	_ = stream
-
-	st := e.Stats()
-	if st.ScfsiBitsSaved <= 0 {
-		t.Fatalf("Stats().ScfsiBitsSaved = %d, want > 0 (a stationary program should share scalefactors across at least one granule pair)", st.ScfsiBitsSaved)
-	}
-	t.Logf("ScfsiBitsSaved = %d over %d frames", st.ScfsiBitsSaved, nFrames)
+	t.Logf("%d of %d coded frames saved scfsi bits, %d bits in all", saving, coded, e.Stats().ScfsiBitsSaved)
 }

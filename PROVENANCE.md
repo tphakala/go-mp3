@@ -81,6 +81,10 @@ The psychoacoustic model's FFT butterfly stages run through
 `f64.VecMat` from the same library, a generic radix-2 stage and the same
 row-vector times matrix product, with the twiddle and spreading tables
 unchanged and the result gated bit-identical against the in-repo reference.
+The model's tables use the published Zwicker Bark scale, Terhardt threshold in
+quiet and Schroeder spreading function; weighting each line's tone threshold
+by its Bark width, taking each partition's lowest line and anchoring a
+full-scale sine at 106 dB SPL are this project's own choices.
 
 `CoderFast`'s outer loop (internal/enc/loopfast.go) adjusts every scalefactor
 band whose quantization noise exceeds its allowed distortion and repeats the

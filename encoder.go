@@ -32,8 +32,9 @@ const (
 	// CoderExhaustive raises one scalefactor band per outer-loop iteration,
 	// for up to 150 iterations per granule, and keeps re-offering the frame's
 	// spare bits to granules still over their masking threshold until no
-	// re-offer helps. Its output is the one this package produced up to
-	// v0.4.0.
+	// re-offer helps. It is the search this package used up to v0.4.0;
+	// naming it keeps the search, not the bytes, because its output changes
+	// when the psychoacoustic model does.
 	CoderExhaustive Coder = iota + 1
 	// CoderFast raises the bands over their masking threshold together in
 	// each outer-loop iteration, each by the scalefactor steps its measured
@@ -48,8 +49,8 @@ const (
 	CoderFast
 )
 
-// DefaultCoder is the coder a zero EncoderConfig.Coder selects. A caller that
-// needs the bytes this package produced up to v0.4.0 names CoderExhaustive.
+// DefaultCoder is the coder a zero EncoderConfig.Coder selects. Naming a
+// coder keeps its search; no coder keeps the bytes of an earlier release.
 const DefaultCoder = CoderFast
 
 // kind maps a public Coder to the internal one, resolving the zero value to

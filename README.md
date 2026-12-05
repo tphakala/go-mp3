@@ -100,8 +100,9 @@ passes without an improvement and re-offers a frame's spare bits in at most two
 attempts; it produces different bytes, and the Coders part of
 [Encoder speed](#encoder-speed) below has headline figures. A zero `Coder`
 selects `mp3.DefaultCoder`, which is `mp3.CoderFast` and is allowed to change
-between releases, so name a coder to keep a particular search:
-`mp3.CoderExhaustive` keeps the bytes of v0.4.0.
+between releases, so name a coder to keep a particular search. Naming a coder
+keeps its search, not its bytes: both coders' output changes when the
+psychoacoustic model does.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,
@@ -146,35 +147,37 @@ your context between `Write` calls.
 
 Encoding cost depends on the material: tonal and sparse audio is cheap, dense
 broadband audio costs the most because the rate loop has to search harder.
-Realtime factor (seconds of audio encoded per second of wall time) on one core,
-for 6 second synthetic stereo programs at
-128 kbps and 44.1 kHz unless noted:
+Realtime factor (seconds of audio encoded per second of wall time) of
+`CoderExhaustive` on one core, for the first 6 seconds of synthetic stereo
+programs at 128 kbps and 44.1 kHz unless noted:
 
 | Program                              | Intel NUC7 (i5-7260U) | Raspberry Pi 5 |
 |--------------------------------------|-----------------------|----------------|
-| tonal (a few partials)               | 25.7x                 | 16.8x          |
-| tone plus low-level noise            | 2.4x                  | 1.5x           |
-| transient (click train over a tone)  | 6.7x                  | 4.3x           |
-| broadband noise                      | 1.7x                  | 1.1x           |
-| broadband noise, 32 kbps at 48 kHz   | 3.0x                  | 2.0x           |
+| tonal (a few partials)               | 65.8x                 | 36.6x          |
+| tone plus low-level noise            | 3.9x                  | 2.4x           |
+| transient (click train over a tone)  | 11.6x                 | 7.6x           |
+| broadband noise                      | 4.0x                  | 2.8x           |
+| broadband noise, 32 kbps at 48 kHz   | 8.2x                  | 5.5x           |
 
-Broadband noise is close to the worst case for this encoder. CI runs a
-throughput gate (`task throughput:gate`) that fails when an encoder change drops
-any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
+Dense material is the costly case: tone plus low-level noise and broadband
+noise are the slowest programs here. CI runs a throughput gate
+(`task throughput:gate`) that fails when an encoder change drops any of its
+programs below a realtime floor, so a slowdown cannot land unnoticed.
 
 ### Coders
 
-The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. In each pass it raises the bands over their masking threshold together, each by the scalefactor steps its measured quantization noise needs, up to the band's scalefactor limit; a band at its limit takes a scalefactor scale step (which is all that pass does) or a subblock gain step (which is all its short window gets that pass) instead, and a band with no step left is given up. It stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
+The table above is for `CoderExhaustive`; the default coder is `CoderFast`. `CoderFast` searches less. In each pass it raises the bands over their masking threshold together, each by the scalefactor steps its measured quantization noise needs, up to the band's scalefactor limit; a band at its limit takes a scalefactor scale step (which is all that pass does) or a subblock gain step (which is all its short window gets that pass) instead, and a band with no step left is given up. It stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
 
-On 10 files (4 quiet mono field recordings, a stereo mix and 5 stereo test signals) at 64, 96 and 128 kbps, on one core of an idle i5-7260U, `CoderFast` encodes 3.4 times faster than `CoderExhaustive` (geometric mean), from 1.0 times on material that needs no noise shaping to 15.7 times on dense stereo. The slowest case for `CoderExhaustive`, stereo noise at 96 kbps, runs at 2.5x realtime, and `CoderFast` encodes it at 39.6x. By material class and bitrate (12 classes), the mean ViSQOL score of `CoderFast` ranges from 0.17 MOS below to 1.23 MOS above that of `CoderExhaustive`.
+On 10 files (4 quiet mono field recordings, a stereo mix and 5 stereo test signals) at 64, 96 and 128 kbps, on one core of an idle i5-7260U, `CoderFast` encodes 4.7 times faster than `CoderExhaustive` (geometric mean), from 1.0 times on material that needs no noise shaping to 16.6 times on dense stereo. The slowest case for `CoderExhaustive`, tone plus noise in stereo at 96 kbps, runs at 2.6x realtime; the slowest case for `CoderFast`, stereo noise at 96 kbps, runs at 39.4x. By material class and bitrate (12 classes), the mean ViSQOL score of `CoderFast` ranges from 0.28 MOS below to 0.84 MOS above that of `CoderExhaustive`.
 
 ## Audio quality
 
 go-mp3 is the newest and least-tuned encoder in this family. It reproduces the
 waveform faithfully (high SNR), but its psychoacoustic model is less mature than
 LAME's, so its PEAQ score can trail LAME, most visibly on dense material and at
-low bitrate. At 128 kbps on typical content the two are close; the gap widens as
-the bitrate drops, and go-mp3 is slower than LAME. The encoder is actively being
+low bitrate. At 128 kbps go-mp3 matches or beats LAME on ViSQOL, but PEAQ
+puts it close to one ODG grade behind on the snapshot clips below; the gap
+widens as the bitrate drops, and go-mp3 is slower than LAME. The encoder is actively being
 tuned, and the harness below measures it against LAME on every run.
 
 Quality is measured objectively, not by ear: real 48 kHz recordings are encoded,
@@ -188,18 +191,19 @@ decoded, and scored against the original.
 - SNR and spectral distance (dB): raw fidelity. A high SNR alone does not
   guarantee good perceived quality.
 
-Snapshot (2026-09-05), 128 kbps, decoded output scored against the source:
+Snapshot (2026-12-05), 128 kbps, decoded output scored against the source:
 
 | Clip              | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
 |-------------------|----------------------|--------------------|
-| nature soundscape | 4.66 / -0.91         | 4.62 / -0.06       |
-| pygmy owl         | 4.47 / -0.13         | 4.38 / -0.11       |
+| nature soundscape | 4.61 / -0.82         | 4.52 / 0.02        |
+| pygmy owl         | 4.39 / -0.97         | 4.14 / 0.11        |
 
-The snapshot was taken with the search `mp3.CoderExhaustive` now names. The
-Coders part of [Encoder speed](#encoder-speed) has headline figures for
-`CoderFast`.
+The snapshot was taken with the default coder, `mp3.CoderFast`;
+`mp3.CoderExhaustive` scores the same within 0.01 MOS and 0.01 ODG on both
+clips. The Coders part of [Encoder speed](#encoder-speed) compares the two
+coders across a wider set of files.
 
-ViSQOL sometimes favours go-mp3 while PEAQ favours LAME; the PEAQ gap is the
+ViSQOL favours go-mp3 on both clips while PEAQ favours LAME; the PEAQ gap is the
 honest signal that go-mp3's noise shaping still lags LAME. This is a small
 directional sample, not a full benchmark; results vary with material and
 bitrate. The harness below reproduces this against a full corpus, and a

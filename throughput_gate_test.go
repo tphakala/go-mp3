@@ -39,18 +39,19 @@ const (
 //	transient     1.21x   0.54x
 //	noise 32k     0.33x   0.13x
 //
-// A healthy encoder should keep at least 2x margin over a floor on a noisy
-// 2-vCPU runner, and the known-slow programs should miss their floor by at
-// least 2x:
-//   - floorTonal: 3x leaves 4x margin to rpi5 (12x) and 7x to nuc7.
+// The floors were set so a healthy encoder kept at least 2x margin over a floor
+// on a noisy 2-vCPU runner, and the programs that search was slow on missed
+// their floor by at least 2x:
+//   - floorTonal: 3x left 4x margin to rpi5 (12x) and 7x to nuc7.
 //   - floorDense: 1x is the live-capture bound (slower than realtime cannot
-//     keep up). Tone+noise and noise miss it by 2.6x or more on nuc7 and 6x
-//     or more on rpi5.
-//   - floorTransient: 2.5x. Transient is the lightest dense program (1.21x on
-//     nuc7), so a 1x floor would pass there. 2.5x misses by 2.1x on nuc7 and
-//     4.6x on rpi5. The healthy-encoder margin for it is NOT MEASURED, since
-//     no healthy build exists to measure; tonal is the only program known to
-//     run well above its floor.
+//     keep up). Tone+noise and noise missed it by 2.6x or more on nuc7 and
+//     6x or more on rpi5.
+//   - floorTransient: 2.5x. Transient was the lightest dense program (1.21x
+//     on nuc7), so a 1x floor would have passed there; 2.5x missed by 2.1x on
+//     nuc7 and 4.6x on rpi5.
+//
+// Every program of the current outer loop runs more than 10x above its floor,
+// so the floors now catch only a large slowdown.
 const (
 	floorTonal     = 3.0
 	floorDense     = 1.0

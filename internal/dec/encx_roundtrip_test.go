@@ -884,15 +884,12 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 // so it codes all-zero scalefactors and scfsi has nothing to save there.
 func TestEncoderScfsiSaves(t *testing.T) {
 	const sampleRate, kbps = 44100, 64
-	var period [576]float32
-	seed := uint64(1)
-	for i := range period {
-		period[i] = float32(testsignal.LCGSigned(&seed) * 0.3)
-	}
 	frame := make([]float32, 1152)
-	for i := range frame {
-		frame[i] = period[i%576]
+	seed := uint64(1)
+	for i := range 576 {
+		frame[i] = float32(testsignal.LCGSigned(&seed) * 0.3)
 	}
+	copy(frame[576:], frame[:576])
 	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: 1, BitrateKbps: kbps, Coder: enc.CoderExhaustive})
 	if err != nil {
 		t.Fatalf("enc.New: %v", err)
@@ -902,7 +899,7 @@ func TestEncoderScfsiSaves(t *testing.T) {
 	var stream []byte
 	for f := range nFrames {
 		before := e.Stats().ScfsiBitsSaved
-		if stream, err = e.EncodeFrame(stream, [][]float32{frame}); err != nil {
+		if stream, err = e.EncodeFrame(stream[:0], [][]float32{frame}); err != nil {
 			t.Fatalf("frame %d: EncodeFrame: %v", f, err)
 		}
 		if e.Stats().ScfsiBitsSaved > before {

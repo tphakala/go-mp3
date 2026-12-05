@@ -101,7 +101,7 @@ attempts; it produces different bytes, and the Coders part of
 [Encoder speed](#encoder-speed) below has headline figures. A zero `Coder`
 selects `mp3.DefaultCoder`, which is `mp3.CoderFast` and is allowed to change
 between releases, so name a coder to keep a particular search. Naming a coder
-keeps its search, not its bytes: both coders' output changes when the
+keeps the search, not the bytes: both coders' output changes when the
 psychoacoustic model does.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152

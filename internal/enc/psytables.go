@@ -2798,8 +2798,9 @@ const psyMaxPartsS = 44
 // Bark width at the 256-point spacing sr/256, and each partition's lowest
 // line allowance for every line), computed with the 256-point Hann window's
 // own full-scale energy rather than the 1024-point window's, and the
-// Schroeder spreading function with the ISO model 2 correction term. partOfBand is the short-block analogue of
-// psyRateTable.partOfMdctLine: it maps one short window's 192 MDCT
+// Schroeder spreading function with the ISO model 2 correction term.
+// partOfBand is the short-block analogue of psyRateTable.partOfMdctLine: it
+// maps one short window's 192 MDCT
 // coding-order lines (ISO/IEC 11172-3 2.4.2.7; a window covers 32 subbands
 // times the 12-point short kernel's 6 new lines each, mdct.go
 // mdctGranuleShort) to the FFT line nearest (k+0.5)*256/384 (the analogue

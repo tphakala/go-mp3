@@ -238,7 +238,7 @@ func readInput(path string) (data []byte, sha string, err error) {
 }
 
 // decodeWAV parses WAV bytes. It rejects an empty file, which EncodeFrame
-// would reject anyway (encoder.go:314-318), and a missing sample rate.
+// would reject anyway (errEmptyChannel in encoder.go), and a missing sample rate.
 func decodeWAV(name, sha string, data []byte) (*wavFile, error) {
 	rate, ch, err := quality.ReadWAV(bytes.NewReader(data))
 	if err != nil {

@@ -45,7 +45,7 @@ const (
 // Lifetime: valid for one outer-loop call. xr is
 // read-only inside it, but the Encoder reuses the same xr array with new
 // contents every frame, which a pointer comparison cannot detect, so the cache
-// is invalidated explicitly: reset runs on entry to each outer loop and at every direct codeGranule call
+// is invalidated explicitly: reset runs on entry to the outer loop and at every direct codeGranule call
 // site.
 // A cache used with a different xr or lay than the one it was reset for
 // panics.
@@ -134,7 +134,7 @@ func (c *quantCache) fillMinGain(b, e int) int {
 		c.minGainOf[b][e] = uint8(g)
 		c.minGainValid[b][e>>6] |= uint64(1) << (e & 63)
 	}
-	// Outside what the outer loops produce there is no memo slot.
+	// Outside what the outer loop produces there is no memo slot.
 	return g
 }
 

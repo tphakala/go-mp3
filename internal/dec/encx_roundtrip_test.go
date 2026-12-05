@@ -348,10 +348,12 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate,
 // tightened to 3dB below the measured minimum across the whole grid (every
 // sample rate, both channel modes) for that bitrate. These are perceptual-
-// reservoir backstops, not quality claims: TestEncoderMaskingContract (the
-// masking-contract gate) is the real per-band quality gate for the
-// psychoacoustic escalation, and this coarse whole-stream SNR metric is
-// only a gross-regression tripwire on top of it.
+// reservoir backstops, not quality claims: the psychoacoustic escalation is
+// checked per granule-channel by internal/enc's TestEscalationKeepsBestCoding
+// (never worse than its Stage 1 coding or any budget it tried), per-band noise
+// against the threshold end to end by TestOuterLoopPipelineContract (320
+// kbps, 44.1 kHz mono), and this coarse whole-stream SNR metric is only a
+// gross-regression tripwire on top of them.
 //
 // Re-measured in Phase 4 increment 5 Task 3/4, after wiring the bit
 // reservoir and masking-driven budget escalation into codeFrame. 32/64/128
@@ -361,10 +363,10 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // constant-quantization baseline whenever content has low perceptual
 // entropy (buildMultiTone, a handful of tones, is exactly that), trading
 // raw whole-stream SNR for bits the masking contract does not need there.
-// The drop is confirmed benign four ways: TestEncoderMaskingContract
-// passes on this exact content class; the streams remain independently
-// decodable by both this project's own decoder and ffmpeg/mpg123 (task
-// compat, MP3_REQUIRE_COMPAT=1); reservoirReplay (encx_frame_test.go)
+// The drop was confirmed benign four ways: the masking-contract test of that
+// time (since removed) passed on this exact content class; the streams
+// remain independently decodable by both this project's own decoder and
+// ffmpeg/mpg123 (task compat, MP3_REQUIRE_COMPAT=1); reservoirReplay (encx_frame_test.go)
 // proves the reservoir's byte accounting and placement are exact, not
 // merely "happens to decode"; and TestEncodeGolden's byte-for-byte re-freeze
 // confirms the change is the escalation redistributing bits, not a

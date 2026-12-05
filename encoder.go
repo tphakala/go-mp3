@@ -35,10 +35,13 @@ const (
 	// re-offer helps. Its output is the one this package produced up to
 	// v0.4.0.
 	CoderExhaustive Coder = iota + 1
-	// CoderFast raises every band over its masking threshold in each
-	// outer-loop iteration, each by the scalefactor steps its measured noise
-	// needs (up to the band's limit), stops two iterations after its last
-	// improvement, and re-offers the frame's spare bits in at most two
+	// CoderFast raises the bands over their masking threshold together in
+	// each outer-loop iteration, each by the scalefactor steps its measured
+	// noise needs, up to the band's scalefactor limit. A band at its limit
+	// takes a scalefac_scale step (which is all that iteration does) or a
+	// subblock_gain step (which is all its short window gets that iteration)
+	// instead, and a band with no step left is given up. It stops two
+	// iterations after its last improvement, and re-offers the frame's spare bits in at most two
 	// attempts per frame. Its output differs from CoderExhaustive's. How much
 	// faster it is depends on the material; the README section on encoder
 	// speed has headline figures.

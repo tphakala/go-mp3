@@ -3,10 +3,12 @@ package enc
 // loopfast.go: CoderFast's outer loop. It shares everything with outerLoop
 // (loop.go) except how it amplifies: outerLoop raises one scalefactor band by
 // one step per iteration, outerLoopFast raises a batch of the worst violators
-// at once, each by the scalefactor steps its quantization noise at the judged
-// pass's global gain needs, sizes the batch from what the previous batch
-// achieved, and stops once fastLoopPatience iterations in a row found no
-// better pass.
+// at once, each below its slen cap by the scalefactor steps its quantization
+// noise at the judged pass's global gain needs (a batch band at its cap takes
+// the scalefac_scale switch, which is the whole iteration, or a subblock_gain
+// step, which is all its short window gets, or is given up), sizes the batch
+// from what the previous batch achieved, and stops once fastLoopPatience
+// iterations in a row found no better pass.
 //
 // Adjusting every scalefactor band whose noise exceeds its allowed distortion
 // and then repeating the rate loop is the distortion control (outer) loop
@@ -17,9 +19,10 @@ package enc
 
 // fastLoopPatience is how many iterations outerLoopFast runs past its best
 // pass before it gives up looking for a better one; the Encoder passes it as
-// outerLoopFast's patience. At 2 nothing is coded after a futile pass: the
-// rollback revisit of the best pass is the second iteration past it, so a
-// futile pass ends the loop at its best pass.
+// outerLoopFast's patience. At 2 no amplification follows a futile pass: the
+// loop stops at the latest on the second iteration past its best pass, which
+// is the rollback revisit when the futile pass came right after the best one,
+// so a futile pass ends the loop at its best pass.
 const fastLoopPatience = 2
 
 // slenCap returns the largest scalefactor band b can carry: sfMaxLo in the
@@ -221,7 +224,7 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // Patience: the loop stops once patience iterations in a row found no new
 // best pass, on top of outerLoop's exits, and does not amplify for a pass
 // that check would stop before coding it. The Encoder passes fastLoopPatience
-// (2). At that value nothing is coded after a futile pass, so every coded
+// (2). At that value no amplification follows a futile pass, so every
 // amplification takes every fixable violator, and the batch halving and the
 // marking of a band amplified alone as unfixable only act at the longer
 // patience values tests pass.

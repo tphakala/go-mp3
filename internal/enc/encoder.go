@@ -1146,7 +1146,6 @@ func (e *Encoder) escAttempt(i, hiB, loB int) {
 // cache keeps it whenever it is the best seen. The HARD tier holds under any
 // cap.
 func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
-	maxCalls := maskEscalationMaxCalls
 	_, hi := e.resv.spendBounds(area, capBytes)
 	flatShare := granuleBudgetBits(e.bitrateIndex, e.srIndex, padding, e.nch)
 
@@ -1172,7 +1171,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 
 	// MAIN LOOP: greedy neediest-first, judged by integer over-count
 	// progress alone (never bit counts; see the doc comment above).
-	for e.esc.calls < maxCalls {
+	for e.esc.calls < maskEscalationMaxCalls {
 		g := e.escNeediest(nGC)
 		if g < 0 || e.escFreeCap(nGC, hi) <= 0 {
 			break
@@ -1198,7 +1197,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 	// FIXPOINT SWEEP: re-attempt every unsatisfied granule-channel
 	// (parked or not) whose current offer pair differs from its last
 	// tried pair, ascending, until a full pass makes zero attempts.
-	for changed := true; changed && e.esc.calls < maxCalls; {
+	for changed := true; changed && e.esc.calls < maskEscalationMaxCalls; {
 		changed = false
 		for i := range nGC {
 			if e.esc.bestOver[i] == 0 {
@@ -1209,7 +1208,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 			if hiB != e.esc.triedHi[i] || loB != e.esc.triedLo[i] {
 				e.escAttempt(i, hiB, loB)
 				changed = true
-				if e.esc.calls >= maxCalls {
+				if e.esc.calls >= maskEscalationMaxCalls {
 					break
 				}
 			}

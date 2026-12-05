@@ -171,8 +171,7 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			cfg, wantHex, need := c.cfg, c.wantHex, c.need
-			e := mustEncoder(t, cfg)
+			e := mustEncoder(t, c.cfg)
 			var stream []byte
 			var shape shortPathShape
 			for f, fr := range c.frames {
@@ -192,20 +191,20 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 			}
 
 			sum := sha256.Sum256(stream)
-			if got := hex.EncodeToString(sum[:]); got != wantHex {
-				t.Errorf("sha256 = %s, want %s", got, wantHex)
+			if got := hex.EncodeToString(sum[:]); got != c.wantHex {
+				t.Errorf("sha256 = %s, want %s", got, c.wantHex)
 			}
 			t.Logf("shape: %+v", shape)
 			if shape.shortGC == 0 {
 				t.Errorf("no short granule coded: the row no longer reaches the short-block path")
 			}
-			if shape.mixed < need.mixed {
+			if shape.mixed < c.need.mixed {
 				t.Errorf("no granule with mismatched channel block types")
 			}
-			if shape.msShort < need.msShort {
+			if shape.msShort < c.need.msShort {
 				t.Errorf("no M/S frame with a short granule")
 			}
-			if shape.keptSsg < need.keptSsg {
+			if shape.keptSsg < c.need.keptSsg {
 				t.Errorf("no kept coding with a nonzero subblock_gain")
 			}
 		})

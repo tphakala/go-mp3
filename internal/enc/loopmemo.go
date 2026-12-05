@@ -1,8 +1,9 @@
 package enc
 
 // codingMemo remembers, for one outer-loop call, the per-band noise of every
-// scalefactor state the call has coded. An outer loop revisits states (every futility rollback returns to the best pass, and
-// the steps that follow can retrace earlier ones), and within one call the spectrum, the layout, the
+// scalefactor state the call has coded. An outer loop revisits states (every
+// futility rollback returns to the best pass, and the steps that follow can
+// retrace earlier ones), and within one call the spectrum, the layout, the
 // block type and the bit budget are fixed, so the coding, and with it the
 // noise, is a function of the scalefactor state alone: a revisit can take its
 // noise from here instead of running the rate loop and the noise measurement

@@ -614,9 +614,10 @@ func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes 
 // scalefacScale/preflag applied here to subblock_gain instead.
 //
 // This exists because the outer loop sets a nonzero subblock_gain only on
-// inputs that need one, while the decoder-readback gate for the iscf += subblockGain[i] << sh dequant term
-// (internal/dec/scalefactors.go) needs a known nonzero value regardless of
-// whether the escalation policy would ever choose one. blockTypes must pick
+// inputs that need one, while the decoder-readback gate for the
+// iscf += subblockGain[i] << sh dequant term (internal/dec/scalefactors.go)
+// needs a known nonzero value regardless of whether the escalation policy
+// would ever choose one. blockTypes must pick
 // blockShort/blockStart/blockStop for any granule-channel given a nonzero
 // subblockGain; a long granule ignores it entirely (ISO 2.4.1.7, no
 // subblock_gain field).

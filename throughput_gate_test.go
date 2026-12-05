@@ -194,28 +194,26 @@ func TestThroughputGate(t *testing.T) {
 		t.Skip("set MP3_THROUGHPUT_GATE=1 to run the encoder throughput gate")
 	}
 	for _, p := range throughputPrograms() {
-		name := p.name
-		t.Run(name, func(t *testing.T) {
-			cfg := p.cfg
-			n := throughputAudioSeconds * cfg.SampleRate
-			samples := p.gen(cfg.SampleRate, n)
+		t.Run(p.name, func(t *testing.T) {
+			n := throughputAudioSeconds * p.cfg.SampleRate
+			samples := p.gen(p.cfg.SampleRate, n)
 			// Budget is the wall time a floor-speed encoder would need, so a
 			// failing program costs about that long instead of its full run.
 			budget := time.Duration(float64(throughputAudioSeconds) / p.floor * float64(time.Second))
 			var last string
 			for attempt := 1; attempt <= throughputAttempts; attempt++ {
-				done, total, elapsed, err := encodeWithin(cfg, samples, budget)
+				done, total, elapsed, err := encodeWithin(p.cfg, samples, budget)
 				if err != nil {
 					t.Fatalf("encode: %v", err)
 				}
 				if done == total {
 					t.Logf("%s: attempt %d: %d frames in %v, realtime factor %.2fx (floor %.2fx)",
-						name, attempt, total, elapsed.Round(time.Millisecond),
+						p.name, attempt, total, elapsed.Round(time.Millisecond),
 						throughputAudioSeconds/elapsed.Seconds(), p.floor)
 					return
 				}
 				last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
-					name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
+					p.name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
 				t.Log(last)
 			}
 			t.Errorf("encoder below the realtime floor on every attempt: %s", last)

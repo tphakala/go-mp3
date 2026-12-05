@@ -22,8 +22,8 @@ const (
 // iteration's step amplifies a batch of bands and leaves the others where
 // they were, and a band's quantization depends only on its lines and q), so
 // serving them from here replaces repeated quantizer work with copies. The
-// outer loop's exact step (exactSteps) also probes a band's rows and noise at exponents above the
-// coded one.
+// outer loop's exact step (exactSteps) also probes a band's rows and noise at
+// exponents above the coded one.
 //
 // It also holds each band's largest |xr|, a memo of each band's minimum gain
 // per amplification (minGainHit and fillMinGain, which minGain and exactSteps

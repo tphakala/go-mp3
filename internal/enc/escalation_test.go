@@ -101,10 +101,7 @@ func TestEscalationKeepsBestCoding(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("%d_%d_%d_%s", c.sr, c.kbps, c.nch, c.prog), func(t *testing.T) {
-			e, err := New(Config{SampleRate: c.sr, Channels: c.nch, BitrateKbps: c.kbps})
-			if err != nil {
-				t.Fatal(err)
-			}
+			e := mustEncoder(t, Config{SampleRate: c.sr, Channels: c.nch, BitrateKbps: c.kbps})
 			const nFrames = 16
 			input := escProgram(c.prog, c.sr, c.nch, nFrames)
 			escalated := false
@@ -206,19 +203,17 @@ func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (escalated
 // maskEscalationMaxCalls+1 escTryBudget calls (the cap is checked before each
 // attempt and an attempt makes at most two calls), the bound escMemoCap relies
 // on, and requires this loop-bound noise input to reach the cap, so a cap that
-// stopped applying would fail. It reads
-// e.esc.calls after each frame: every non-drain call after the first codes
-// exactly one frame and leaves its final count.
+// stopped applying would fail. It reads e.esc.calls after each frame: every
+// non-drain call after the first codes exactly one frame and leaves its final
+// count.
 func TestEscalationCallCap(t *testing.T) {
 	const frames = 12
-	e, err := New(Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128})
 	seed := uint64(1)
 	dst := make([]byte, 0, 4096)
 	maxCalls := 0
 	for n := range frames {
+		var err error
 		if dst, err = e.EncodeFrame(dst[:0], planarSamples(&seed, 2, 0.7)); err != nil {
 			t.Fatalf("EncodeFrame %d: %v", n, err)
 		}

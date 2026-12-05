@@ -164,11 +164,12 @@ func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfS
 // TestExactSteps requires exactSteps to return the smallest number of
 // scalefactor steps d whose noise at the judged gain meets the band's
 // threshold, the cap's distance when none below the cap does or a probe would
-// clip, and one step at gain 255, on long, short and long-over-short layouts
-// with either scalefac_scale, preflag and subblock_gain.
+// clip, and one step at gain 255, on long and short layouts with either
+// scalefac_scale, with preflag on bands that carry a pretab value, and with
+// subblock_gain.
 func TestExactSteps(t *testing.T) {
 	qc := new(quantCache)
-	var one, mid, toCap, scale1, shortMulti int
+	var one, mid, toCap, scale1, shortMulti, pretab, subblock int
 	for seed := uint64(1); seed <= 60; seed++ {
 		c := memoDenseCase(seed)
 		lay := c.lay
@@ -212,13 +213,19 @@ func TestExactSteps(t *testing.T) {
 				if got > 1 && lay.short {
 					shortMulti++
 				}
+				if !lay.short && sf.preflag == 1 && b < len(pretabLong) && pretabLong[b] > 0 {
+					pretab++
+				}
+				if lay.short && sf.subblockGain[lay.win[b]] > 0 {
+					subblock++
+				}
 				off += w
 			}
 		}
 	}
-	if one == 0 || mid == 0 || toCap == 0 || scale1 == 0 || shortMulti == 0 {
-		t.Fatalf("coverage: d == 1 %d times, 1 < d < cap %d, d == cap %d, scale 1 with 1 < d < cap %d, short with d > 1 %d: want each at least once",
-			one, mid, toCap, scale1, shortMulti)
+	if one == 0 || mid == 0 || toCap == 0 || scale1 == 0 || shortMulti == 0 || pretab == 0 || subblock == 0 {
+		t.Fatalf("coverage: d == 1 %d times, 1 < d < cap %d, d == cap %d, scale 1 with 1 < d < cap %d, short with d > 1 %d, preflag on a pretab band %d, nonzero subblock_gain %d: want each at least once",
+			one, mid, toCap, scale1, shortMulti, pretab, subblock)
 	}
 	checkExactStepsEdges(t, qc)
 }
@@ -366,7 +373,7 @@ func TestOuterLoopFastMemoMatchesRecomputeLongPatience(t *testing.T) {
 		}
 	}
 	if recalled < 190 {
-		t.Fatalf("%d of 600 seeds recalled a state, want at least 190: the cases no longer reach the recalled amplification", recalled)
+		t.Fatalf("%d of 600 seeds recalled a state, want at least 190: the cases no longer recall a state", recalled)
 	}
 	t.Logf("%d of 600 seeds recalled a state", recalled)
 }

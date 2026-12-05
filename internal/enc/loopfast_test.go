@@ -317,11 +317,11 @@ var fastFutileSeeds = []struct {
 	seed                uint64
 	gain, part23, iters int
 }{
-	{15, 250, 1310, 4},
-	{21, 244, 3561, 4},
-	{38, 240, 2560, 4},
-	{152, 240, 3255, 4},
-	{205, 246, 617, 4},
+	{15, 250, 1310, 3}, // long
+	{21, 244, 3561, 3}, // long
+	{38, 240, 2560, 3}, // short
+	{71, 255, 860, 3},  // long over the short layout
+	{205, 246, 617, 3}, // long
 }
 
 // TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.

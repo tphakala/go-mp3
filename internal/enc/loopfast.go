@@ -215,7 +215,8 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // cap with no rung left becomes unfixable.
 //
 // Patience: the loop stops once patience iterations in a row found no new
-// best pass, on top of outerLoop's exits. The Encoder passes fastLoopPatience
+// best pass, on top of outerLoop's exits, and does not amplify for a pass
+// that check would stop before coding it. The Encoder passes fastLoopPatience
 // (2). At that value nothing is coded after a futile pass, so every coded
 // amplification takes every fixable violator, and the batch halving and the
 // marking of a band amplified alone as unfixable only act at the longer
@@ -306,6 +307,11 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 			batch = min(lay.nScf, 2*batch)
 		}
 
+		// The pass this amplification leads to would be stopped by the
+		// patience check before it is coded, so stop before amplifying.
+		if iters+1-bestIter > patience {
+			break
+		}
 		var take [39]bool
 		n := worstViolators(&noise, xmin, &unfixable, lay, batch, &take)
 		if n == 0 {

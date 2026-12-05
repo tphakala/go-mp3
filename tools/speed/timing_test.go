@@ -3,14 +3,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/tphakala/go-mp3"
 )
 
 // fakeFFmpeg writes a shell script that appends one line to a call log and
@@ -37,50 +36,59 @@ func callCount(t *testing.T, calls string) int {
 	return strings.Count(string(b), "\n")
 }
 
-func refOptions(coders ...mp3.Coder) *options {
-	return &options{secs: 1, runs: 1, ref: true, refSecs: 1, bitrates: []int{64, 96}, coders: coders}
+func refOptions() *options {
+	return &options{secs: 1, runs: 1, ref: true, refSecs: 1, bitrates: []int{64, 96}}
 }
 
-// The reference is timed once per bitrate and every coder's row at that
-// bitrate carries that one measurement. timeRef calls ffmpeg twice per run
-// (the start-up input, then the looped segment), so one run at two bitrates
-// is four calls however many coders there are. The coder is listed twice to
-// get two working rows; only parseCoders rejects a repeat.
+// The reference is timed once per bitrate and that bitrate's row carries the
+// measurement. timeRef calls ffmpeg twice per run (the start-up input, then
+// the looped segment), so one run at two bitrates is four calls.
 func TestTimeFileTimesReferenceOncePerBitrate(t *testing.T) {
 	bin, calls := fakeFFmpeg(t, 1<<30)
-	tr := &timingRun{o: refOptions(mp3.CoderExhaustive, mp3.CoderExhaustive), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
+	tr := &timingRun{o: refOptions(), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
 	tr.timeFile(t.Context(), sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5))
-	if tr.failed != 0 || len(tr.results) != 4 {
-		t.Fatalf("failed %d, results %d; want 0 and 4 (2 bitrates x 2 coder rows)", tr.failed, len(tr.results))
+	if tr.failed != 0 || len(tr.results) != 2 {
+		t.Fatalf("failed %d, results %d; want 0 and 2 (one row per bitrate)", tr.failed, len(tr.results))
 	}
 	for i := range tr.results {
 		if tr.results[i].ref == nil {
 			t.Fatalf("row %d has no reference", i)
 		}
 	}
-	if tr.results[0].ref != tr.results[1].ref || tr.results[2].ref != tr.results[3].ref || tr.results[0].ref == tr.results[2].ref {
-		t.Error("rows of one bitrate must share one reference measurement, and bitrates must not")
+	if tr.results[0].ref == tr.results[1].ref {
+		t.Error("bitrates must not share one reference measurement")
 	}
 	if n := callCount(t, calls); n != 4 {
 		t.Errorf("ffmpeg ran %d times, want 4 (2 calls per bitrate)", n)
 	}
 }
 
-// A reference that fails drops that bitrate's rows and counts each of them
-// as failed, next to the coder that could not encode; the rows of an earlier
-// bitrate stay. The second coder is one the encoder rejects, so each bitrate
-// has one row and one failed coder; ffmpeg works for the first bitrate's two
-// calls and fails after that.
+// A reference that fails drops that bitrate's row and counts it as failed;
+// the row of an earlier bitrate stays. ffmpeg works for the first bitrate's
+// two calls and fails after that.
 func TestTimeFileDropsRowsWhenReferenceFails(t *testing.T) {
 	bin, _ := fakeFFmpeg(t, 2)
-	tr := &timingRun{o: refOptions(mp3.CoderExhaustive, mp3.Coder(100)), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
+	tr := &timingRun{o: refOptions(), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
 	tr.timeFile(t.Context(), sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5))
 	if len(tr.results) != 1 || tr.results[0].kbps != 64 || tr.results[0].ref == nil {
 		t.Fatalf("results %+v, want the 64 kbps row with its reference only", tr.results)
 	}
-	// 64 kbps: the rejected coder (1). 96 kbps: the rejected coder (1) and the
-	// dropped row (1).
-	if tr.failed != 3 {
-		t.Errorf("failed %d, want 3", tr.failed)
+	// 96 kbps: the dropped row.
+	if tr.failed != 1 {
+		t.Errorf("failed %d, want 1", tr.failed)
+	}
+}
+
+// An input the encoder rejects (22050 Hz is not an MPEG-1 rate) counts one
+// failure per bitrate, keeps no row and never runs the reference for it.
+func TestTimeFileCountsRejectedInput(t *testing.T) {
+	bin, calls := fakeFFmpeg(t, 1<<30)
+	tr := &timingRun{o: refOptions(), stderr: io.Discard, ffmpeg: bin, tmp: t.TempDir()}
+	tr.timeFile(t.Context(), sineWAV(t, t.TempDir(), fileA, 22050, 12000, 440, 0.5))
+	if tr.failed != 2 || len(tr.results) != 0 {
+		t.Fatalf("failed %d, results %d; want 2 and 0 (one failure per bitrate)", tr.failed, len(tr.results))
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ffmpeg ran for an input the encoder rejected (call log: %v)", err)
 	}
 }

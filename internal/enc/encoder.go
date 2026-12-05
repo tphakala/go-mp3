@@ -85,34 +85,17 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // documented contingency for that outcome, not a silent absorption.
 const XminScaleShort float64 = 0x1.f72d3b5af9b7dp-17
 
-// CoderKind selects the rate-control search codeFrame runs. The root package
-// maps its public mp3.Coder onto it, so this ordering never reaches the public
-// API. The zero value is CoderExhaustive, so a Config literal that leaves
-// Coder out gets the exhaustive search.
-type CoderKind int
-
-const (
-	// CoderExhaustive runs outerLoop: one scalefactor band per iteration.
-	CoderExhaustive CoderKind = iota
-	// CoderFast runs outerLoopFast: every fixable violator at once, each by
-	// the scalefactor steps its cached noise needs up to its slen cap (a band
-	// at its cap takes a scalefac_scale or subblock_gain step instead, or is
-	// given up), and a patience stop (loopfast.go).
-	CoderFast
-)
-
 // Config is the validated internal encoder configuration.
 type Config struct {
-	SampleRate  int       // 32000, 44100, 48000
-	Channels    int       // 1 or 2
-	BitrateKbps int       // 32..320, the 14 MPEG-1 Layer III values
-	Coder       CoderKind // CoderExhaustive or CoderFast
+	SampleRate  int // 32000, 44100, 48000
+	Channels    int // 1 or 2
+	BitrateKbps int // 32..320, the 14 MPEG-1 Layer III values
 }
 
 // validate reports whether cfg names a legal MPEG-1 Layer III CBR
 // configuration: one of the three MPEG-1 sample rates, 1 or 2 channels, one of
-// the 14 CBR bitrates, and a known coder. Scope IN per doc.go: no Layer I/II,
-// no MPEG-2/2.5, no free format.
+// the 14 CBR bitrates. Scope IN per doc.go: no Layer I/II, no MPEG-2/2.5, no
+// free format.
 func (c Config) validate() error {
 	if _, ok := srIndexForRate[c.SampleRate]; !ok {
 		return fmt.Errorf("go-mp3/enc: invalid sample rate %d, want 32000, 44100, or 48000", c.SampleRate)
@@ -122,9 +105,6 @@ func (c Config) validate() error {
 	}
 	if !ValidBitrateKbps(c.BitrateKbps) {
 		return fmt.Errorf("go-mp3/enc: invalid bitrate %d kbps, want one of the 14 MPEG-1 Layer III CBR rates", c.BitrateKbps)
-	}
-	if c.Coder != CoderExhaustive && c.Coder != CoderFast {
-		return fmt.Errorf("go-mp3/enc: unknown coder %d", c.Coder)
 	}
 	return nil
 }
@@ -294,49 +274,18 @@ type Encoder struct {
 }
 
 // maskEscalationMaxCalls bounds codeFrame's Stage 2 masking-driven budget
-// escalation (design decision 9, third revision): a pure COST ceiling on
+// escalation (design decision 9, third revision): a cost ceiling on
 // escTryBudget calls (each a distinct outerLoop invocation, or a memo hit
 // once escTryBudget caches per (granule-channel, budget)), not a correctness
-// requirement. Each escalation attempt (escAttempt) issues up to two
-// escTryBudget calls (the full-capacity budget and the flat-budget probe when
-// they differ) and the cap is checked per attempt, so the effective bound is
-// up to 2*maskEscalationMaxCalls calls; the loose factor is immaterial for a
-// cost ceiling. Termination is
-// proven without it (see escalateForMasking's doc comment): the main
-// loop's Phi measure (count of unsatisfied-unparked granule-channels,
-// then their summed over-count, lexicographic) strictly decreases every
-// non-breaking iteration and is bounded by nGC + 22*nGC (about 92 for
-// stereo); the fixpoint sweep terminates because an attempt requires a
-// granule-channel's offer pair to have changed since its last attempt,
-// which only happens after a betterPass acceptance, and acceptances are
-// strictly improving over a finite set of reachable outcomes per
-// granule-channel. The cap only truncates pathological slow-converging
-// cases (each outerLoop call itself capped at outerLoopMaxIters); on
-// truncation the frame is not at fixpoint and TestEncoderMaskingContract
-// may legitimately fire, which is the cost tripwire working as intended,
-// not a false positive.
-//
-// Sized 2026-08-24 (issue #37): with the per-frame (granule-channel,
-// budget) memo collapsing redundant escTryBudget calls, the measured
-// per-frame maximum across the escalation-heavy survey configurations
-// (TestEscalationCallSurvey) was 25 (32 kHz stereo broadband); 64 keeps
-// well over 2x headroom above that while halving the pathological-input
-// cost ceiling. Raise it again only with fresh survey numbers.
-const maskEscalationMaxCalls = 64
-
-// fastEscalationMaxCalls is CoderFast's maskEscalationMaxCalls, counted and
-// checked the same way: before each escalation attempt, so a frame makes at
-// most three escTryBudget calls (two attempts when the first needed one probe,
-// or one attempt with both probes). escMemoCap still bounds the memo.
-const fastEscalationMaxCalls = 2
-
-// escMaxCalls returns the escalation call cap for the configured coder.
-func (e *Encoder) escMaxCalls() int {
-	if e.cfg.Coder == CoderFast {
-		return fastEscalationMaxCalls
-	}
-	return maskEscalationMaxCalls
-}
+// requirement. It is checked before each escalation attempt (escAttempt),
+// and an attempt makes at most two escTryBudget calls (the full-capacity
+// budget and the flat-budget probe when they differ), so a frame makes at
+// most maskEscalationMaxCalls+1 calls. At 2 the escalation usually stops at
+// the cap before the fixpoint sweep reaches its fixpoint. Termination is
+// proven without the cap (see escalateForMasking's doc comment), and the
+// kept coding is never worse than Stage 1's whatever the cap
+// (TestEscalationKeepsBestCoding).
+const maskEscalationMaxCalls = 2
 
 // escState is codeFrame's per-frame Stage 2 scratch, preallocated in the
 // Encoder value and re-seeded at the start of every masking-driven
@@ -350,11 +299,9 @@ func (e *Encoder) escMaxCalls() int {
 // loop gave up on (its full-capacity shot did not reduce its over-count);
 // triedHi/triedLo record the exact budget pair of the granule-channel's
 // most recent attempt, which the fixpoint sweep compares against a fresh
-// offer to decide whether a re-attempt is needed, and which
-// TestEncoderMaskingContract's end-of-frame re-code replays exactly once
-// the sweep reaches its fixpoint (escalation-gate agreement by
-// construction); calls counts escTryBudget calls (outerLoop invocations plus
-// memo hits) against e.escMaxCalls(). Sized to the maximum nGC (4,
+// offer to decide whether a re-attempt is needed; calls counts escTryBudget
+// calls (outerLoop invocations plus memo hits) against
+// maskEscalationMaxCalls. Sized to the maximum nGC (4,
 // stereo); mono codeFrame calls use only the first two entries, indexed
 // g*nch+ch same as gr.
 type escState struct {
@@ -396,18 +343,18 @@ type escMemoEntry struct {
 
 // escMemoCap bounds the per-frame memo store. Only cache MISSES insert an
 // entry, and the number of misses is at most the number of escTryBudget
-// calls, which escalateForMasking caps at maskEscalationMaxCalls+1 (the last
-// escAttempt can fire the second of its two probes just after the count
-// reaches the cap; CoderFast's cap, fastEscalationMaxCalls, is smaller).
-// maskEscalationMaxCalls+2 is therefore a provable hard
-// bound: the store never overflows, so insertion is unconditionally
+// calls. escalateForMasking checks maskEscalationMaxCalls before each attempt
+// and an attempt makes at most two calls, so the last attempt can make the
+// second of its calls just after the count reaches the cap: a frame makes at
+// most maskEscalationMaxCalls+1 calls (TestEscalationCallCap). The store
+// therefore never overflows, so insertion is unconditionally
 // zero-allocation. Defining it in terms of maskEscalationMaxCalls keeps it
 // correct if that cap ever changes.
-const escMemoCap = maskEscalationMaxCalls + 2
+const escMemoCap = maskEscalationMaxCalls + 1
 
 // memoGet returns the cached (i, budget) result seen earlier this frame, or
 // (nil, false). Linear scan over memo[:memoN]: memoN is at most escMemoCap, so
-// the worst-case scan cost is trivial next to even one 150-iteration outerLoop.
+// the worst-case scan cost is trivial next to one outer-loop call.
 func (s *escState) memoGet(i, budget int) (*escMemoEntry, bool) {
 	for k := range s.memoN {
 		if s.memo[k].i == i && s.memo[k].budget == budget {
@@ -511,7 +458,7 @@ func (e *Encoder) Drained() bool { return e.drained }
 // state: a hit returns dst unchanged with ErrInvalidAudio and poisons the
 // stream. Once the scan passes, every finite sample is clamped to [-1, 1]
 // at ingest, which also guarantees global_gain 255 keeps every quantized
-// line within maxQuant, so loud input cannot drive the coder out of range.
+// line within maxQuant, so loud input cannot drive the quantizer out of range.
 func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 	if e.poisoned {
 		return dst, ErrInvalidAudio
@@ -689,8 +636,8 @@ func clamp(x float64) float64 {
 // (msFrame=false) for every frame regardless of the four-way PE comparison.
 // Test-only hook: production code never sets it, and its zero value makes
 // the DECIDE phase byte-identical to the unhooked encoder.
-// TestEncodeGoldenForcedLR uses it to prove the L/R coding path still
-// reproduces the pre-M/S golden hashes. Unsynchronized: a test that sets it
+// TestEncodeGoldenForcedLR uses it to pin the L/R coding path.
+// Unsynchronized: a test that sets it
 // must not run in parallel and must restore it via t.Cleanup.
 var forceLRForTest bool
 
@@ -726,7 +673,7 @@ var forceLRForTest bool
 // the topping-up step's own comment below for the measured regression that
 // makes this necessary, not optional.
 //
-// CODE: for each granule-channel, the coder's outer loop picks scalefactors and
+// CODE: for each granule-channel, the outer loop picks scalefactors and
 // quantizes against its planned budget, against that granule's OWN
 // bandLayout (layoutFor(bt[g][ch], srIndex): a frame's granule-channels
 // can now carry different block types). After both granules, scfsi is
@@ -867,7 +814,7 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 	// stereo cases down by tens of dB confirmed this in practice: at
 	// 44.1kHz/128kbps/stereo, budgets floored to ~382 bits/granule-channel
 	// (half the pre-reservoir flat rate, 762) while the forced spend had
-	// room for the full 764 (spend/nGC), and outerLoop's resulting coarser
+	// room for the full 764 (spend/nGC), and the outer loop's resulting coarser
 	// quantization tanked raw waveform SNR even though it stayed inside
 	// every band's masking threshold. Topping budgets up to use the WHOLE
 	// forced spend (not just the demand estimate) turns that would-be
@@ -1031,7 +978,7 @@ func (e *Encoder) escOffer(i, nGC, hi int) int {
 // escNeediest returns the unsatisfied (bestOver != 0), unparked
 // granule-channel with the largest kept over-count, tie-broken by the
 // largest kept noise/xmin ratio (bit-portable float, the same class
-// betterPass and loop.go's worstViolator already compare), tie-broken by
+// betterPass and loop.go's worstViolators already compare), tie-broken by
 // lowest index via ascending scan with strict-greater-only replacement.
 // Returns -1 if none is eligible.
 func (e *Encoder) escNeediest(nGC int) int {
@@ -1048,24 +995,19 @@ func (e *Encoder) escNeediest(nGC int) int {
 	return best
 }
 
-// runOuterLoop runs the configured coder's outer loop (outerLoop or
-// outerLoopFast) for one granule-channel with the Encoder's shared scratch:
-// the best-pass buffer, the quantization cache and the coding memo. Both
-// loops are pure functions of their inputs, which the escalation memo and
-// TestEncoderMaskingContract's replay rely on.
+// runOuterLoop runs outerLoop at loopPatience for one granule-channel with
+// the Encoder's shared scratch: the best-pass buffer, the quantization cache
+// and the coding memo. The loop is a pure function of its inputs, which the
+// escalation memo relies on.
 func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, lay *bandLayout, gc *granuleCoding) {
-	if e.cfg.Coder == CoderFast {
-		outerLoopFast(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc, &e.memo, fastLoopPatience)
-		return
-	}
-	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc, &e.memo)
+	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc, &e.memo, loopPatience)
 }
 
 // escTryBudget re-codes granule-channel i at budget, then keeps the
 // result in the cross-budget best-pass cache (e.esc.best[i]) only if
 // betterPass finds it a strict improvement over the cached metrics;
 // otherwise gr[i] rolls back to the cached best. Counts one call against
-// the cap e.escMaxCalls() returns. Never itself decides satisfied/parked; callers
+// maskEscalationMaxCalls. Never itself decides satisfied/parked; callers
 // (the main loop, the fixpoint sweep) do that from the resulting
 // over-count (e.esc.bestOver[i] after the call).
 func (e *Encoder) escTryBudget(i, budget int) {
@@ -1155,11 +1097,10 @@ func (e *Encoder) escAttempt(i, hiB, loB int) {
 // granule 0 channel 1, sfb 12): the previous revision dropped a
 // granule-channel when its kept part23Length failed to GROW after a
 // grant. That bit-count proxy is broken by outerLoop's own
-// non-monotonicity: a bigger budget can find a strictly-better-masking
-// coding that uses FEWER bits (189 -> 195 bits offered, outerLoop
-// returned a strictly better pass at only 183, betterPass accepted it,
-// and the bit-count rule then falsely dropped a granule-channel that had
-// just genuinely improved, stranding real capacity). Judging progress by
+// non-monotonicity: a bigger budget can return a strictly-better-masking
+// coding that uses FEWER bits, which betterPass accepts, and the bit-count
+// rule then falsely drops a granule-channel that had just genuinely
+// improved, stranding real capacity. Judging progress by
 // over-count instead of bit count makes that impossible: an accepted
 // improvement always reduces (or satisfies) over-count regardless of how
 // many bits it used.
@@ -1172,14 +1113,8 @@ func (e *Encoder) escAttempt(i, hiB, loB int) {
 // granule-channel (parked or not) whose current offer pair
 // (escOffer(i), min(flatShare, escOffer(i))) differs from its last tried
 // pair (triedHi[i], triedLo[i]), ascending index order, until a full pass
-// makes zero attempts. At that fixpoint, every unsatisfied
-// granule-channel has been attempted at EXACTLY its end-of-frame
-// full-capacity offer and probe pair: TestEncoderMaskingContract's
-// end-of-frame re-code (maxGrant = BudgetBits + CapacityLeftBits, and
-// min(flatShare, maxGrant)) replays those exact already-attempted pure
-// outerLoop calls and returns the identical verdict, so a correctly
-// escalated frame can never trip the gate: escalation-gate agreement by
-// construction, not by hope.
+// makes zero attempts. At maskEscalationMaxCalls the sweep usually ends at
+// the cap, not at its fixpoint.
 //
 // Termination (proven without maskEscalationMaxCalls, itself only a cost
 // ceiling on escTryBudget calls): the main loop's measure Phi = (count
@@ -1199,30 +1134,18 @@ func (e *Encoder) escAttempt(i, hiB, loB int) {
 // inputs), so the frame admits finitely many acceptances total and a
 // pass that makes no attempt therefore ends the sweep for good.
 //
-// No-regression, three tiers (weakest premise last): HARD, the
-// cross-budget best-pass cache makes every granule-channel's kept coding
-// the betterPass-best over every budget attempted this frame, so
-// escalation can never leave a granule-channel's masking worse than
-// Stage 1's initial pass. ANCHORED, the flat-budget probe rides along on
-// every attempt whose hiB differs from it, so every unsatisfied
-// granule-channel has been coded at min(flatShare, its final
-// full-capacity offer); outerLoop is a pure function of its inputs, so
-// whenever flatShare fits the offer that attempt IS the pre-reservoir
-// Inc4 coding, bit for bit, and the cache keeps it whenever it is the
-// best seen. ENFORCED, TestEncoderMaskingContract is an independent
-// tripwire (it recomputes everything from the captured spectrum and the
-// free-capacity identity, sharing no state with this method): the
-// escalation-gate agreement argument above means it can only fire when a
-// frame was NOT escalated to fixpoint, e.g. a call-cap truncation, which is the cost tripwire doing its job, not a false
-// positive.
-//
-// The cap is e.escMaxCalls(): under CoderFast it is fastEscalationMaxCalls,
-// which can stop the sweep before its fixpoint, so the escalation-gate
-// agreement argument and TestEncoderMaskingContract cover CoderExhaustive
-// only. The HARD tier (never worse than Stage 1) comes from the cross-budget
-// best-pass cache and holds under any cap.
+// No-regression, two tiers: HARD, the cross-budget best-pass cache makes
+// every granule-channel's kept coding the betterPass-best over Stage 1's
+// coding and every budget attempted this frame, so escalation can never leave
+// a granule-channel's masking worse than Stage 1's initial pass
+// (TestEscalationKeepsBestCoding). ANCHORED, the flat-budget probe rides
+// along on every attempt whose hiB differs from it, so every granule-channel
+// the escalation attempts is also coded at min(flatShare, its offer);
+// outerLoop is a pure function of its inputs, so whenever flatShare fits the
+// offer that attempt IS the pre-reservoir Inc4 coding, bit for bit, and the
+// cache keeps it whenever it is the best seen. The HARD tier holds under any
+// cap.
 func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
-	maxCalls := e.escMaxCalls()
 	_, hi := e.resv.spendBounds(area, capBytes)
 	flatShare := granuleBudgetBits(e.bitrateIndex, e.srIndex, padding, e.nch)
 
@@ -1248,7 +1171,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 
 	// MAIN LOOP: greedy neediest-first, judged by integer over-count
 	// progress alone (never bit counts; see the doc comment above).
-	for e.esc.calls < maxCalls {
+	for e.esc.calls < maskEscalationMaxCalls {
 		g := e.escNeediest(nGC)
 		if g < 0 || e.escFreeCap(nGC, hi) <= 0 {
 			break
@@ -1274,7 +1197,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 	// FIXPOINT SWEEP: re-attempt every unsatisfied granule-channel
 	// (parked or not) whose current offer pair differs from its last
 	// tried pair, ascending, until a full pass makes zero attempts.
-	for changed := true; changed && e.esc.calls < maxCalls; {
+	for changed := true; changed && e.esc.calls < maskEscalationMaxCalls; {
 		changed = false
 		for i := range nGC {
 			if e.esc.bestOver[i] == 0 {
@@ -1285,20 +1208,15 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 			if hiB != e.esc.triedHi[i] || loB != e.esc.triedLo[i] {
 				e.escAttempt(i, hiB, loB)
 				changed = true
-				if e.esc.calls >= maxCalls {
+				if e.esc.calls >= maskEscalationMaxCalls {
 					break
 				}
 			}
 		}
 	}
 
-	// At the fixpoint gr[i] == e.esc.best[i] for every i (every attempt
-	// either accepts into the cache or rolls back to it), and
-	// capacityLeftBits is the same free-capacity identity the gate uses
-	// to reproduce maxGrant, captured once here so every granule-channel
-	// diagnosed this frame sees the identical end-of-frame value.
-	capacityLeftBits := e.escFreeCap(nGC, hi)
-
+	// gr[i] == e.esc.best[i] for every i here: every attempt either accepts
+	// into the cache or rolls back to it.
 	for i := range nGC {
 		g, ch := i/e.nch, i%e.nch
 		gc := &e.gr[g][ch]
@@ -1313,13 +1231,10 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 				exempt[s] = diagFloorBound(&e.xr[g][ch], lay, gc.part23Length, gc, &noise, s, atCap[s], &e.qc)
 			}
 			e.diagHook(g, ch, DiagGranule{
-				Noise:            noise,
-				XminXr:           e.xminXr[g][ch],
-				Exempt:           exempt,
-				BudgetBits:       gc.part23Length,
-				CapacityLeftBits: capacityLeftBits,
-				Xr:               e.xr[g][ch],
-				BlockType:        gc.blockType,
+				Noise:     noise,
+				XminXr:    e.xminXr[g][ch],
+				Exempt:    exempt,
+				BlockType: gc.blockType,
 			})
 		}
 
@@ -1406,33 +1321,21 @@ const ChainDelay = 1057
 // every field reflects the frame's FINAL coding, design decision 9): the
 // per-sfb quantization noise the final coding produced (recomputed via
 // noiseGranule against that granule-channel's own gc.ix/globalGain/sf),
-// the calibrated xminXr threshold the outer loop targeted, and which bands
+// the calibrated xminXr threshold the outer loop targeted, which bands
 // are beyond the loop's reach (diagFloorBound: structurally capped, or
 // empirically proven futile to amplify further), where a residual xmin
-// violation is expected, not a defect. BudgetBits is the ceiling this
-// granule-channel was last coded against (post-escalation reclaim, so it
-// equals its kept part23Length); CapacityLeftBits is the frame-level
-// headroom beyond every granule-channel's current BudgetBits (hi*8 minus
-// their sum), the same value for every granule-channel diagnosed in one
-// frame. Xr is a copy of this granule-channel's MDCT spectrum, so a gate
-// can re-run outerLoop against the captured spectrum at a larger budget to
-// check whether a residual violation is genuinely capacity-bound or
-// under-allocation with room to spare (TestEncoderMaskingContract's
-// distinguisher). Test-only, filled by SetDiagHookPin.
+// violation is expected, not a defect, and the granule-channel's block
+// type. Test-only, filled by SetDiagHookPin.
 type DiagGranule struct {
-	Noise            [39]float64
-	XminXr           [39]float64
-	Exempt           [39]bool
-	BudgetBits       int
-	CapacityLeftBits int
-	Xr               [576]float64
+	Noise  [39]float64
+	XminXr [39]float64
+	Exempt [39]bool
 
 	// BlockType is this granule-channel's decided window shape
 	// (blocktypes.go's blockLong/Start/Short/Stop), added for Inc7's block
 	// switching: a caller needs it to pick the matching bandLayout
-	// (layoutFor) before re-running outerLoop/noiseGranule/maskingMetrics
-	// against the captured Xr/XminXr, since a frame's granule-channels can
-	// now carry different block types.
+	// (layoutFor) before measuring Noise against XminXr, since a frame's
+	// granule-channels can carry different block types.
 	BlockType int
 }
 
@@ -1452,8 +1355,7 @@ func (e *Encoder) SetDiagHookPin(hook func(g, ch int, diag DiagGranule)) {
 // diagAtCap reports, per band, whether sf's scalefactor sits at its
 // representable cap (scalefacScale==1 and scf[b] at sfMaxLo/sfMaxHi), or a
 // band that carries no scalefactor at all (b >= lay.nScf): bands the outer
-// loop cannot amplify any further under this state, mirroring
-// loop_test.go's package-internal bandAtCap helper.
+// loop cannot amplify any further under this state.
 func diagAtCap(sf *scfState, lay *bandLayout) [39]bool {
 	var atCap [39]bool
 	for b := range lay.nBands {
@@ -1474,13 +1376,13 @@ func diagAtCap(sf *scfState, lay *bandLayout) [39]bool {
 // outer loop's reach: either structurally capped (atCap, diagAtCap's
 // per-band result) or empirically floor-bound, meaning one more
 // scalefactor unit on s, recoded against the same budget, would not
-// reduce noise[s]. This mirrors loop_test.go's package-internal bandLocked
-// helper (the same probe outerLoop's own futility check runs internally)
-// as the cross-package diagnostic SetDiagHookPin exposes: diagAtCap alone
+// reduce noise[s]: the probe behind the outer loop's futility rule, a band
+// whose amplification does not lower its noise, as the cross-package
+// diagnostic SetDiagHookPin exposes. diagAtCap alone
 // is NOT sufficient here, since a band can be genuinely floor-bound (its
 // minGlobalGain-pinning line prevents any noise reduction) without its
 // scalefactor ever reaching the structural cap, exactly the scenario
-// outerLoop's own futility check exists to catch.
+// the outer loop's futility rule exists to catch.
 //
 // qc is scratch: diagFloorBound resets it for xr and lay before its trial
 // coding, so the caller's cache contents do not matter.

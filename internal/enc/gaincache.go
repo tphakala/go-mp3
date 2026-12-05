@@ -19,12 +19,11 @@ const (
 // band's pairs) of each. The exact scan quantizes the whole spectrum at every
 // gain from minGlobalGain up to the first fit, and across the iterations of
 // one outer-loop call it revisits the same (band, q) states over and over (an
-// iteration's usual step amplifies one band under outerLoop, or a batch of
-// bands under outerLoopFast, and leaves the others where they were, and a
-// band's quantization depends only on its lines and q), so serving them from
-// here replaces repeated quantizer work with copies. outerLoopFast's exact
-// step (exactSteps) also probes a band's rows and noise at exponents above the
-// coded one.
+// iteration's step amplifies a batch of bands and leaves the others where
+// they were, and a band's quantization depends only on its lines and q), so
+// serving them from here replaces repeated quantizer work with copies. The
+// outer loop's exact step (exactSteps) also probes a band's rows and noise at
+// exponents above the coded one.
 //
 // It also holds each band's largest |xr|, a memo of each band's minimum gain
 // per amplification (minGainHit and fillMinGain, which minGain and exactSteps
@@ -43,10 +42,10 @@ const (
 // quantizeBand calls has exactly the lines of the whole-granule quantizer the
 // parity tests compare against.
 //
-// Lifetime: valid for one outer-loop call (outerLoop or outerLoopFast). xr is
+// Lifetime: valid for one outer-loop call. xr is
 // read-only inside it, but the Encoder reuses the same xr array with new
 // contents every frame, which a pointer comparison cannot detect, so the cache
-// is invalidated explicitly: reset runs on entry to each outer loop and at every direct codeGranule call
+// is invalidated explicitly: reset runs on entry to the outer loop and at every direct codeGranule call
 // site.
 // A cache used with a different xr or lay than the one it was reset for
 // panics.
@@ -135,7 +134,7 @@ func (c *quantCache) fillMinGain(b, e int) int {
 		c.minGainOf[b][e] = uint8(g)
 		c.minGainValid[b][e>>6] |= uint64(1) << (e & 63)
 	}
-	// Outside what the outer loops produce there is no memo slot.
+	// Outside what the outer loop produces there is no memo slot.
 	return g
 }
 

@@ -1,9 +1,9 @@
 package enc
 
-// codingMemo remembers, for one outer-loop call (outerLoop or outerLoopFast),
-// the per-band noise of every scalefactor state the call has coded. An outer
-// loop revisits states (every futility rollback returns to the best pass, and
-// the steps that follow can retrace earlier ones), and within one call the spectrum, the layout, the
+// codingMemo remembers, for one outer-loop call, the per-band noise of every
+// scalefactor state the call has coded. An outer loop revisits states (every
+// futility rollback returns to the best pass, and the steps that follow can
+// retrace earlier ones), and within one call the spectrum, the layout, the
 // block type and the bit budget are fixed, so the coding, and with it the
 // noise, is a function of the scalefactor state alone: a revisit can take its
 // noise from here instead of running the rate loop and the noise measurement
@@ -29,7 +29,7 @@ type codingMemo struct {
 	key   [outerLoopMaxIters]scfKey
 	noise [outerLoopMaxIters][39]float64
 
-	// gain is the global gain each state's coding chose. outerLoopFast's
+	// gain is the global gain each state's coding chose. The outer loop's
 	// exact step needs the judged pass's own gain, and after a recall gc still
 	// holds the last coded state's.
 	gain [outerLoopMaxIters]uint8
@@ -47,7 +47,7 @@ type scfKey [3]uint64
 // states are equal: 4 bits per scalefactor (36 of them, 16 to a word), then in
 // the last word 4 bits per subblock_gain and one bit each for scalefac_scale
 // and preflag. ok is false when a field does not fit its width, in which case
-// the caller must not use the key; the outer loops only produce scalefactors
+// the caller must not use the key; the outer loop only produces scalefactors
 // up to 15 and subblock gains up to 7, so that is a backstop, not an expected path.
 func packScf(sf *scfState) (k scfKey, ok bool) {
 	over := (uint(sf.scalefacScale) | uint(sf.preflag)) >> 1
@@ -120,7 +120,7 @@ func (m *codingMemo) get(k *scfKey, noise *[39]float64) (gain int, ok bool) {
 }
 
 // put records noise and gain for k. The table has one slot per outer-loop iteration and
-// each outer loop makes at most one put per iteration, so none of its puts finds the
+// the outer loop makes at most one put per iteration, so none of its puts finds the
 // table full (it can be full after the last one). The guard keeps put safe for
 // any other caller; a dropped entry only costs a later hit.
 func (m *codingMemo) put(k *scfKey, noise *[39]float64, gain int) {

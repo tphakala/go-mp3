@@ -49,12 +49,16 @@ jobs:
         # implementation per architecture, where the decoder API targets run
         # on the one architecture of their job and so reach only that
         # architecture's kernels.
+        #
+        # A job whose target's fuzz arguments change sets a new cachegen: its
+        # cached corpus holds entries of the old argument types, and the new
+        # value keeps the cache step from restoring them.
         include:
           - {id: decoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzDecoderAPI, fuzztime: 4m}
           - {id: dec-frame, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzDecodeFrame, fuzztime: 3m}
           - {id: pcm-stream, runner: ubuntu-latest, pkg: ./pcm, targets: FuzzStreamDecode, fuzztime: 3m}
-          - {id: encoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzEncoderAPI, fuzztime: 1m}
-          - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m}
+          - {id: encoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzEncoderAPI, fuzztime: 1m, cachegen: sig2}
+          - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m, cachegen: sig2}
           - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
           - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
           - {id: dec-parity-amd64, runner: ubuntu-latest, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
@@ -83,8 +87,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.FUZZ_CACHE }}
-          key: fuzz-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-${{ matrix.id }}-
+          key: fuzz-${{ matrix.id }}${{ matrix.cachegen }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-${{ matrix.id }}${{ matrix.cachegen }}-
       # go test -fuzz takes one package and one target per run, so each target
       # is its own anchored invocation. -run '^$' skips the unit tests.
       # -fuzzminimizetime 10s caps the time spent shrinking one input: the

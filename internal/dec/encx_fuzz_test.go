@@ -58,23 +58,16 @@ var fuzzEncBitratesKbps = [14]int{
 	32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
 }
 
-// fuzzEncCoders are the rate-control coders FuzzEncodeValidate selects among
-// with its coder byte; every seed is replayed under each.
-var fuzzEncCoders = []enc.CoderKind{enc.CoderExhaustive, enc.CoderFast}
-
 // FuzzEncodeValidate drives the internal enc.Encoder with a mix of
 // in-range-by-construction and raw-reinterpreted float32 samples, over
-// every legal (sample rate, channel count, bitrate) combination under each
-// rate-control coder, and requires no panic plus the validation contracts
+// every legal (sample rate, channel count, bitrate) combination, and requires no panic plus the validation contracts
 // documented in this file's header comment.
 func FuzzEncodeValidate(f *testing.F) {
 	for _, seed := range fuzzEncodeValidateSeeds() {
-		for _, coder := range fuzzEncCoders {
-			f.Add(seed.data, seed.srSel, seed.chSel, seed.brSel, uint8(coder))
-		}
+		f.Add(seed.data, seed.srSel, seed.chSel, seed.brSel)
 	}
 
-	f.Fuzz(func(t *testing.T, data []byte, srSel, chSel, brSel, coderSel uint8) {
+	f.Fuzz(func(t *testing.T, data []byte, srSel, chSel, brSel uint8) {
 		// R-D-6: truncate to a clean multiple of 4 bytes BEFORE either
 		// variant's Uint32 loop, so binary.LittleEndian.Uint32 never runs
 		// on a trailing 1-3 byte remainder (which would panic inside the
@@ -84,7 +77,7 @@ func FuzzEncodeValidate(f *testing.F) {
 		sr := fuzzEncSampleRates[srSel%3]
 		nch := int(chSel)%2 + 1
 		kbps := fuzzEncBitratesKbps[brSel%14]
-		cfg := enc.Config{SampleRate: sr, Channels: nch, BitrateKbps: kbps, Coder: fuzzEncCoders[int(coderSel)%len(fuzzEncCoders)]}
+		cfg := enc.Config{SampleRate: sr, Channels: nch, BitrateKbps: kbps}
 
 		fuzzEncodeValidateVariant1(t, cfg, data, sr, kbps, nch)
 		fuzzEncodeValidateVariant2(t, cfg, data, sr, kbps, nch)

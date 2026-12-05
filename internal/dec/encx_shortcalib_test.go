@@ -83,8 +83,8 @@ func rmsF32(y []float32, start, end int) float64 {
 // measured windows off 0 dB by much more than ordinary quantization noise
 // does. This complements TestPsyXrCalibrationShort (which measures the
 // XminScaleShort constant itself, bypassing the coding path entirely) and
-// TestEncoderMaskingContract (which verifies the masking contract holds
-// end to end): this one is the amplitude-domain, decoded-audio check
+// TestOuterLoopPipelineContract (which checks the masking contract end to
+// end): this one is the amplitude-domain, decoded-audio check
 // decision 14 asks for specifically.
 func TestShortBlockCalibrationRoundTrip(t *testing.T) {
 	const sampleRate, kbps, nch = 44100, 128, 1

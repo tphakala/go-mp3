@@ -14,19 +14,6 @@ import (
 	mp3pcm "github.com/tphakala/go-mp3/pcm"
 )
 
-// testCoders are the coders the tests that must hold under each of them run,
-// named explicitly so that moving mp3.DefaultCoder changes none of their cases.
-// The name goes into subtest names and file names. The throughput gate's floors
-// were measured on the exhaustive coder (see throughput_gate_test.go); the fast
-// coder runs under the same floors.
-var testCoders = []struct {
-	name  string
-	coder mp3.Coder
-}{
-	{"exhaustive", mp3.CoderExhaustive},
-	{"fast", mp3.CoderFast},
-}
-
 // planarNoise builds an nch x n planar float32 buffer of LCG noise scaled
 // to amp, staying within [-1, 1].
 func planarNoise(seed *uint64, nch, n int, amp float32) [][]float32 {
@@ -94,10 +81,6 @@ func TestEncoderConfigValidation(t *testing.T) {
 		{"negative bitrate", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: -128000}, false},
 		{"bitrate not a multiple of 1000 (128500 trap)", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128500}, false},
 		{"bitrate multiple of 1000 but illegal (129000)", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 129000}, false},
-		{"valid, named coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: mp3.CoderExhaustive}, true},
-		{"valid, fast coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: mp3.CoderFast}, true},
-		{"unknown coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: 99}, false},
-		{"negative coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Coder: -1}, false},
 	}
 
 	for _, c := range cases {
@@ -289,8 +272,7 @@ func TestEncoderResetDeterminism(t *testing.T) {
 }
 
 // encodeNoiseStream encodes five frames of full-scale stereo LCG noise and the
-// drain with e. Noise at this level keeps the rate loop busy, so the coders'
-// streams differ.
+// drain with e. Noise at this level keeps the rate loop busy.
 func encodeNoiseStream(t *testing.T, e *mp3.Encoder, seedVal uint64) []byte {
 	t.Helper()
 	seed := seedVal
@@ -319,67 +301,13 @@ func freshNoiseStream(t *testing.T, cfg mp3.EncoderConfig, seedVal uint64) []byt
 	return encodeNoiseStream(t, e, seedVal)
 }
 
-// TestEncoderZeroCoderIsDefault requires a zero Coder to produce the
-// DefaultCoder stream. The named coders must produce different streams from
-// the same noise, or the equality could hold with the coder never reaching the
-// encoder.
-func TestEncoderZeroCoderIsDefault(t *testing.T) {
-	cfg := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
-	zero := freshNoiseStream(t, cfg, 7)
-
-	cfg.Coder = mp3.DefaultCoder
-	if got := freshNoiseStream(t, cfg, 7); !bytes.Equal(zero, got) {
-		t.Fatal("a zero Coder did not produce the DefaultCoder stream")
-	}
-
-	cfg.Coder = mp3.CoderExhaustive
-	exhaustive := freshNoiseStream(t, cfg, 7)
-	cfg.Coder = mp3.CoderFast
-	if fast := freshNoiseStream(t, cfg, 7); bytes.Equal(exhaustive, fast) {
-		t.Fatal("CoderFast and CoderExhaustive produced the same stream: the input no longer separates the coders")
-	}
-}
-
-// TestEncoderResetSwitchesCoder requires Reset to take its coder from the new
-// config: an encoder that coded a stream with one coder and is Reset to
-// another encodes the next stream as a new encoder with that coder does, in
-// both directions.
-func TestEncoderResetSwitchesCoder(t *testing.T) {
-	base := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
-	exhaustive, fast := base, base
-	exhaustive.Coder, fast.Coder = mp3.CoderExhaustive, mp3.CoderFast
-	wantFast := freshNoiseStream(t, fast, 7)
-	wantExhaustive := freshNoiseStream(t, exhaustive, 7)
-	if bytes.Equal(wantFast, wantExhaustive) {
-		t.Fatal("the coders produce the same stream: the input no longer separates them")
-	}
-
-	e, err := mp3.NewEncoder(exhaustive)
-	if err != nil {
-		t.Fatalf("NewEncoder: %v", err)
-	}
-	encodeNoiseStream(t, e, 99)
-	if err := e.Reset(fast); err != nil {
-		t.Fatalf("Reset to CoderFast: %v", err)
-	}
-	if got := encodeNoiseStream(t, e, 7); !bytes.Equal(got, wantFast) {
-		t.Fatal("after Reset to CoderFast the stream differs from a new CoderFast encoder's")
-	}
-	if err := e.Reset(exhaustive); err != nil {
-		t.Fatalf("Reset to CoderExhaustive: %v", err)
-	}
-	if got := encodeNoiseStream(t, e, 7); !bytes.Equal(got, wantExhaustive) {
-		t.Fatal("after Reset back to CoderExhaustive the stream differs from a new CoderExhaustive encoder's")
-	}
-}
-
 // TestEncoderFailedResetUninitializes requires a Reset that returns an error to
 // leave the Encoder as a zero value, for each kind of config error: EncodeFrame
 // returns ErrEncoderNotInitialized instead of going on with the stream the
 // Encoder held, Stats and Drained read as on a zero Encoder, and a later Reset
 // that succeeds starts a stream identical to a new Encoder's.
 func TestEncoderFailedResetUninitializes(t *testing.T) {
-	good := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.CoderExhaustive}
+	good := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
 	want := freshNoiseStream(t, good, 7)
 	for _, tc := range []struct {
 		name string
@@ -388,7 +316,6 @@ func TestEncoderFailedResetUninitializes(t *testing.T) {
 		{"sample rate", mp3.EncoderConfig{SampleRate: 22050, Channels: 2, Bitrate: 128000}},
 		{"channels", mp3.EncoderConfig{SampleRate: 44100, Channels: 3, Bitrate: 128000}},
 		{"bitrate", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 123000}},
-		{"coder", mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: mp3.Coder(99)}},
 	} {
 		for _, drained := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/drained=%v", tc.name, drained), func(t *testing.T) {
@@ -433,35 +360,31 @@ func TestEncoderFailedResetUninitializes(t *testing.T) {
 // state on the full-frame happy path, with a pre-grown dst and reused
 // sample slices.
 func TestEncoderSteadyStateAllocs(t *testing.T) {
-	for _, c := range testCoders {
-		t.Run(c.name, func(t *testing.T) {
-			e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000, Coder: c.coder})
-			if err != nil {
-				t.Fatalf("NewEncoder: %v", err)
-			}
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000})
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
 
-			seed := uint64(11)
-			samples := planarNoise(&seed, 2, mp3.FrameSize, 0.5)
-			dst := make([]byte, 0, 4096)
+	seed := uint64(11)
+	samples := planarNoise(&seed, 2, mp3.FrameSize, 0.5)
+	dst := make([]byte, 0, 4096)
 
-			for range 2 { // warmup
-				dst, err = e.EncodeFrame(dst[:0], samples)
-				if err != nil {
-					t.Fatalf("warmup EncodeFrame: %v", err)
-				}
-			}
+	for range 2 { // warmup
+		dst, err = e.EncodeFrame(dst[:0], samples)
+		if err != nil {
+			t.Fatalf("warmup EncodeFrame: %v", err)
+		}
+	}
 
-			avg := testing.AllocsPerRun(50, func() {
-				var encErr error
-				dst, encErr = e.EncodeFrame(dst[:0], samples)
-				if encErr != nil {
-					t.Fatalf("EncodeFrame: %v", encErr)
-				}
-			})
-			if avg != 0 {
-				t.Fatalf("steady-state allocs = %v, want 0", avg)
-			}
-		})
+	avg := testing.AllocsPerRun(50, func() {
+		var encErr error
+		dst, encErr = e.EncodeFrame(dst[:0], samples)
+		if encErr != nil {
+			t.Fatalf("EncodeFrame: %v", encErr)
+		}
+	})
+	if avg != 0 {
+		t.Fatalf("steady-state allocs = %v, want 0", avg)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
@@ -24,7 +23,6 @@ func TestRunGridSetupError(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128},
-		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		jobs:     2,
 		seconds:  1,
 		programs: []quality.Program{{Name: "z", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
@@ -49,7 +47,6 @@ func TestRunGridCancelled(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128},
-		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		jobs:     2,
 		seconds:  1,
 		programs: []quality.Program{{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
@@ -71,7 +68,6 @@ func TestRunGridEmptyIsSetupError(t *testing.T) {
 	o := &options{
 		rates:    []int{44100},
 		bitrates: []int{128},
-		coders:   []mp3.Coder{mp3.CoderExhaustive},
 		jobs:     2,
 		seconds:  1,
 		programs: []quality.Program{{Name: "p48", Channels: 1, SampleRate: 48000, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
@@ -82,22 +78,6 @@ func TestRunGridEmptyIsSetupError(t *testing.T) {
 	}
 	if len(rep.Cases) != 0 {
 		t.Fatalf("empty grid must produce no cases, got %d", len(rep.Cases))
-	}
-}
-
-// TestRunGridNoCodersIsSetupError: an options value with no coder must fail
-// loudly instead of reporting an empty grid as a clean run.
-func TestRunGridNoCodersIsSetupError(t *testing.T) {
-	o := &options{
-		rates:    []int{44100},
-		bitrates: []int{128},
-		jobs:     2,
-		seconds:  1,
-		programs: []quality.Program{{Name: "a", Channels: 1, Gen: func(_, n int) [][]float64 { return [][]float64{make([]float64, n)} }}},
-	}
-	rep := &report{}
-	if _, err := runGrid(t.Context(), tools{}, o, t.TempDir(), rep, io.Discard); err == nil || !strings.Contains(err.Error(), "no coders") {
-		t.Fatalf("runGrid without coders: err = %v, want a no-coders setup error", err)
 	}
 }
 
@@ -116,7 +96,7 @@ func TestRunGridOrderAndReclaim(t *testing.T) {
 		progs = append(progs, p)
 	}
 	newOpts := func(jobs int, work string) *options {
-		return &options{rates: []int{44100}, bitrates: []int{128, 192}, coders: []mp3.Coder{mp3.CoderExhaustive}, programs: progs, seconds: 1, jobs: jobs, work: work}
+		return &options{rates: []int{44100}, bitrates: []int{128, 192}, programs: progs, seconds: 1, jobs: jobs, work: work}
 	}
 	runIt := func(o *options, workDir string) []caseResult {
 		rep := &report{}
@@ -143,8 +123,8 @@ func TestRunGridOrderAndReclaim(t *testing.T) {
 		t.Fatalf("got %d cases, want %d", len(cases), len(want))
 	}
 	for i, w := range want {
-		if cases[i].Program != w.program || cases[i].Kbps != w.kbps || cases[i].Coder != coderName(mp3.CoderExhaustive) {
-			t.Fatalf("case %d = %s/%d/%s, want %s/%d/exhaustive (order must be deterministic under -jobs>1)", i, cases[i].Program, cases[i].Kbps, cases[i].Coder, w.program, w.kbps)
+		if cases[i].Program != w.program || cases[i].Kbps != w.kbps {
+			t.Fatalf("case %d = %s/%d, want %s/%d (order must be deterministic under -jobs>1)", i, cases[i].Program, cases[i].Kbps, w.program, w.kbps)
 		}
 	}
 	if entries, err := os.ReadDir(autoDir); err != nil || len(entries) != 0 {
@@ -175,7 +155,7 @@ func TestMeasureRejectsRateMismatch(t *testing.T) {
 		t.Fatal("stereo-wide program missing")
 	}
 	const seconds, kbps = 1, 64
-	stream, err := encodeGoMP3(genRef(prog, 32000, seconds), 32000, kbps, mp3.CoderExhaustive)
+	stream, err := encodeGoMP3(genRef(prog, 32000, seconds), 32000, kbps)
 	if err != nil {
 		t.Fatal(err)
 	}

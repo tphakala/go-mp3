@@ -348,10 +348,12 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate,
 // tightened to 3dB below the measured minimum across the whole grid (every
 // sample rate, both channel modes) for that bitrate. These are perceptual-
-// reservoir backstops, not quality claims: TestEncoderMaskingContract (the
-// masking-contract gate) is the real per-band quality gate for the
-// psychoacoustic escalation, and this coarse whole-stream SNR metric is
-// only a gross-regression tripwire on top of it.
+// reservoir backstops, not quality claims: the psychoacoustic escalation is
+// checked per granule-channel by internal/enc's TestEscalationKeepsBestCoding
+// (never worse than its Stage 1 coding or any budget it tried), per-band noise
+// against the threshold end to end by TestOuterLoopPipelineContract (320
+// kbps, 44.1 kHz mono), and this coarse whole-stream SNR metric is only a
+// gross-regression tripwire on top of them.
 //
 // Re-measured in Phase 4 increment 5 Task 3/4, after wiring the bit
 // reservoir and masking-driven budget escalation into codeFrame. 32/64/128
@@ -361,10 +363,10 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // constant-quantization baseline whenever content has low perceptual
 // entropy (buildMultiTone, a handful of tones, is exactly that), trading
 // raw whole-stream SNR for bits the masking contract does not need there.
-// The drop is confirmed benign four ways: TestEncoderMaskingContract
-// passes on this exact content class; the streams remain independently
-// decodable by both this project's own decoder and ffmpeg/mpg123 (task
-// compat, MP3_REQUIRE_COMPAT=1); reservoirReplay (encx_frame_test.go)
+// The drop was confirmed benign four ways: the masking-contract test of that
+// time (since removed) passed on this exact content class; the streams
+// remain independently decodable by both this project's own decoder and
+// ffmpeg/mpg123 (task compat, MP3_REQUIRE_COMPAT=1); reservoirReplay (encx_frame_test.go)
 // proves the reservoir's byte accounting and placement are exact, not
 // merely "happens to decode"; and TestEncodeGolden's byte-for-byte re-freeze
 // confirms the change is the escalation redistributing bits, not a
@@ -772,19 +774,17 @@ func TestPsyXrCalibration(t *testing.T) {
 	}
 }
 
-// TestOuterLoopPipelineContract is the pipeline-level companion to
-// internal/enc/loop_test.go's TestOuterLoopContract: it drives the real
+// TestOuterLoopPipelineContract drives the real
 // production Encoder (psymodel + outer loop wired together end to end,
 // Task 5) over a full one-second buildMultiTone stream at 320 kbps /
 // 44.1 kHz / mono, using enc.SetDiagHookPin to capture each granule-
 // channel's per-sfb quantization noise, calibrated xminXr threshold, and
 // exemption status (enc.DiagGranule.Exempt: structurally scalefactor-
-// capped, or empirically proven futile to amplify further, mirroring
-// internal/enc/loop_test.go's bandLocked probe). It requires every
+// capped, or empirically proven futile to amplify further, the probe
+// enc's diagFloorBound runs). It requires every
 // non-exempt band of every REAL (non-drain) granule to satisfy
 // noise <= xminXr*2: a loose factor-of-2 tolerance appropriate for an
-// end-to-end pipeline sanity check, looser than the unit-level contract's
-// exact bound.
+// end-to-end pipeline sanity check.
 //
 // The drain (silence) frame's two granules are excluded from the
 // assertion (they still encode and decode normally; only the diagnostic
@@ -860,25 +860,27 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 }
 
 // TestEncoderScfsiSaves requires a stationary program to yield a nonzero
-// enc.Stats.ScfsiBitsSaved: buildMultiTone's granule-to-granule content is
-// steady-state (no transients), so consecutive granule pairs of the same
-// channel frequently land on identical scalefactor state once real,
-// nonzero scalefactors exist (Task 5), and detectScfsi/applyScfsi (Task 3)
-// should therefore find and exploit at least one match across a
-// one-second stream. Before Task 5 this stat and every granule's
-// scalefactors were both exactly 0 for every stream (Phase 3 had no
-// psychoacoustic model), so ScfsiBitsSaved > 0 is itself evidence the
-// outer loop is producing real, nonzero, scfsi-shareable state end to
-// end, not just evidence the accounting plumbing compiles.
+// enc.Stats.ScfsiBitsSaved end to end. The program is LCG noise shaped by a
+// first-order low-pass (1 s, 44.1 kHz, mono, 64 kbps): its spectral tilt keeps
+// consecutive granules' scalefactors in a band group equal often enough that
+// detectScfsi/applyScfsi save bits across the stream (58 bits, measured). It
+// fails if codeFrame stops applying scfsi. The input is generated FMA-safe:
+// each product is converted explicitly before the sum.
 func TestEncoderScfsiSaves(t *testing.T) {
-	const sampleRate, kbps, nch = 44100, 320, 1
+	const sampleRate, kbps, nch = 44100, 64, 1
 	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: nch, BitrateKbps: kbps})
 	if err != nil {
 		t.Fatalf("enc.New: %v", err)
 	}
 
 	nFrames := framesForOneSecond(sampleRate)
-	pcm := buildMultiTone(sampleRate, nFrames*1152, 0)
+	pcm := make([]float64, nFrames*1152)
+	seed := uint64(99)
+	y := 0.0
+	for i := range pcm {
+		y = float64(0.9*y) + float64(testsignal.LCGSigned(&seed)*0.5)
+		pcm[i] = y * 0.3
+	}
 
 	var stream []byte
 	for f := range nFrames {

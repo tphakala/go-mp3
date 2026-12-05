@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"testing"
 	"time"
 
@@ -29,9 +28,10 @@ const (
 	throughputAttempts = 2
 )
 
-// Realtime-factor floors, chosen from measurements of the exhaustive coder on
-// real hardware at main (95f79ed), 3 s programs, run one at a time (nuc7: amd64; rpi5:
-// Cortex-A76 arm64):
+// Realtime-factor floors, chosen from measurements of the rate-control search
+// this encoder used at 95f79ed, on real hardware, 3 s programs, run one at a
+// time (nuc7: amd64; rpi5: Cortex-A76 arm64); the current outer loop runs far
+// above them (README, "Encoder speed"):
 //
 //	program      nuc7    rpi5
 //	tonal        21.9x   12.0x
@@ -39,18 +39,19 @@ const (
 //	transient     1.21x   0.54x
 //	noise 32k     0.33x   0.13x
 //
-// A healthy encoder should keep at least 2x margin over a floor on a noisy
-// 2-vCPU runner, and the known-slow programs should miss their floor by at
-// least 2x:
-//   - floorTonal: 3x leaves 4x margin to rpi5 (12x) and 7x to nuc7.
+// The floors were set so a healthy encoder kept at least 2x margin over a floor
+// on a noisy 2-vCPU runner, and the programs that search was slow on missed
+// their floor by at least 2x:
+//   - floorTonal: 3x left 4x margin to rpi5 (12x) and 7x to nuc7.
 //   - floorDense: 1x is the live-capture bound (slower than realtime cannot
-//     keep up). Tone+noise and noise miss it by 2.6x or more on nuc7 and 6x
-//     or more on rpi5.
-//   - floorTransient: 2.5x. Transient is the lightest dense program (1.21x on
-//     nuc7), so a 1x floor would pass there. 2.5x misses by 2.1x on nuc7 and
-//     4.6x on rpi5. The healthy-encoder margin for it is NOT MEASURED, since
-//     no healthy build exists to measure; tonal is the only program known to
-//     run well above its floor.
+//     keep up). Tone+noise and noise missed it by 2.6x or more on nuc7 and
+//     6x or more on rpi5.
+//   - floorTransient: 2.5x. Transient was the lightest dense program (1.21x
+//     on nuc7), so a 1x floor would have passed there; 2.5x missed by 2.1x on
+//     nuc7 and 4.6x on rpi5.
+//
+// Every program of the current outer loop runs more than 10x above its floor,
+// so the floors now catch only a large slowdown.
 const (
 	floorTonal     = 3.0
 	floorDense     = 1.0
@@ -59,7 +60,7 @@ const (
 
 type throughputProgram struct {
 	name string
-	cfg  mp3.EncoderConfig // Coder left zero: the gate runs every program under each coder
+	cfg  mp3.EncoderConfig
 	// gen returns planar samples for n frames per channel.
 	gen   func(sampleRate, nSamples int) [][]float32
 	floor float64
@@ -194,96 +195,29 @@ func TestThroughputGate(t *testing.T) {
 		t.Skip("set MP3_THROUGHPUT_GATE=1 to run the encoder throughput gate")
 	}
 	for _, p := range throughputPrograms() {
-		for _, c := range testCoders {
-			name := p.name + "_" + c.name
-			t.Run(name, func(t *testing.T) {
-				cfg := p.cfg
-				cfg.Coder = c.coder
-				n := throughputAudioSeconds * cfg.SampleRate
-				samples := p.gen(cfg.SampleRate, n)
-				// Budget is the wall time a floor-speed encoder would need, so a
-				// failing program costs about that long instead of its full run.
-				budget := time.Duration(float64(throughputAudioSeconds) / p.floor * float64(time.Second))
-				var last string
-				for attempt := 1; attempt <= throughputAttempts; attempt++ {
-					done, total, elapsed, err := encodeWithin(cfg, samples, budget)
-					if err != nil {
-						t.Fatalf("encode: %v", err)
-					}
-					if done == total {
-						t.Logf("%s: attempt %d: %d frames in %v, realtime factor %.2fx (floor %.2fx)",
-							name, attempt, total, elapsed.Round(time.Millisecond),
-							throughputAudioSeconds/elapsed.Seconds(), p.floor)
-						return
-					}
-					last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
-						name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
-					t.Log(last)
+		t.Run(p.name, func(t *testing.T) {
+			n := throughputAudioSeconds * p.cfg.SampleRate
+			samples := p.gen(p.cfg.SampleRate, n)
+			// Budget is the wall time a floor-speed encoder would need, so a
+			// failing program costs about that long instead of its full run.
+			budget := time.Duration(float64(throughputAudioSeconds) / p.floor * float64(time.Second))
+			var last string
+			for attempt := 1; attempt <= throughputAttempts; attempt++ {
+				done, total, elapsed, err := encodeWithin(p.cfg, samples, budget)
+				if err != nil {
+					t.Fatalf("encode: %v", err)
 				}
-				t.Errorf("encoder below the realtime floor on every attempt: %s", last)
-			})
-		}
-	}
-}
-
-// fastSpeedupSeconds is the length of the programs TestThroughputGateCoderSpeedup
-// encodes. They are longer than the gate's 3 s programs because the comparison
-// is a ratio of two short times, which a pause on a shared runner distorts.
-const fastSpeedupSeconds = 10
-
-// fastSpeedupPrograms are the dense programs TestThroughputGateCoderSpeedup
-// compares the coders on, each with the least ratio of CoderExhaustive's encode
-// time to CoderFast's it accepts: the rate loop is most of their cost. The
-// ratios are a tripwire for the fast coder losing its advantage on dense input,
-// set well under the 8.5x, 3.3x and 8.2x an amd64 i7-1260P and the 8.6x, 3.3x
-// and 8.8x a Raspberry Pi 5 measured for these programs on 10 s encodes with
-// CoderFast's exact step; they are not the speed claim the README makes.
-var fastSpeedupPrograms = []struct {
-	name       string
-	minSpeedup float64
-}{
-	{"tone_noise_stereo_128k_44100", 1.7},
-	{"transient_stereo_128k_44100", 1.3},
-	{"pink_noise_mono_64k_48000", 1.7},
-}
-
-// TestThroughputGateCoderSpeedup requires CoderFast to encode each program in
-// fastSpeedupPrograms at least its minSpeedup times faster than CoderExhaustive.
-// Each coder encodes the whole program, the two alternate, and the best of two
-// runs per coder is compared, which damps shared-runner noise.
-func TestThroughputGateCoderSpeedup(t *testing.T) {
-	if os.Getenv("MP3_THROUGHPUT_GATE") == "" {
-		t.Skip("set MP3_THROUGHPUT_GATE=1 to run the encoder throughput gate")
-	}
-	all := throughputPrograms()
-	for _, fp := range fastSpeedupPrograms {
-		t.Run(fp.name, func(t *testing.T) {
-			i := slices.IndexFunc(all, func(p throughputProgram) bool { return p.name == fp.name })
-			if i < 0 {
-				t.Fatalf("no throughput program named %s", fp.name)
-			}
-			p := all[i]
-			samples := p.gen(p.cfg.SampleRate, fastSpeedupSeconds*p.cfg.SampleRate)
-			best := map[mp3.Coder]time.Duration{}
-			for range 2 {
-				for _, c := range testCoders {
-					cfg := p.cfg
-					cfg.Coder = c.coder
-					done, total, elapsed, err := encodeWithin(cfg, samples, time.Hour)
-					if err != nil || done != total {
-						t.Fatalf("%s: encoded %d of %d frames: %v", c.name, done, total, err)
-					}
-					if b, ok := best[c.coder]; !ok || elapsed < b {
-						best[c.coder] = elapsed
-					}
+				if done == total {
+					t.Logf("%s: attempt %d: %d frames in %v, realtime factor %.2fx (floor %.2fx)",
+						p.name, attempt, total, elapsed.Round(time.Millisecond),
+						throughputAudioSeconds/elapsed.Seconds(), p.floor)
+					return
 				}
+				last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
+					p.name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
+				t.Log(last)
 			}
-			speedup := best[mp3.CoderExhaustive].Seconds() / best[mp3.CoderFast].Seconds()
-			t.Logf("%s: exhaustive %v, fast %v, speedup %.2fx (floor %.2fx)", fp.name,
-				best[mp3.CoderExhaustive].Round(time.Millisecond), best[mp3.CoderFast].Round(time.Millisecond), speedup, fp.minSpeedup)
-			if speedup < fp.minSpeedup {
-				t.Errorf("CoderFast is %.2fx faster than CoderExhaustive on %s, want at least %.2fx", speedup, fp.name, fp.minSpeedup)
-			}
+			t.Errorf("encoder below the realtime floor on every attempt: %s", last)
 		})
 	}
 }

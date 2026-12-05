@@ -14,16 +14,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
-// caseResult is one (file, bitrate, coder) measurement.
+// caseResult is one (file, bitrate) measurement.
 type caseResult struct {
 	file, inSHA string
 	channels    int
 	rate, kbps  int
-	coder       mp3.Coder
 	audioSecs   float64
 	wall, min   time.Duration
 	sha         string
@@ -32,19 +30,19 @@ type caseResult struct {
 
 func (c *caseResult) xRT() float64 { return c.audioSecs / c.wall.Seconds() }
 
-// timeEncode encodes pcm with coder runs times into one reused buffer and
+// timeEncode encodes pcm runs times into one reused buffer and
 // returns the median and minimum encode time with the stream hash. Runs that
 // produce different streams fail the case: the encoder is deterministic, so a
 // difference means the measurement is not of one thing. A cancelled ctx stops
 // it before the next run.
-func timeEncode(ctx context.Context, pcm [][]float32, rate, kbps int, coder mp3.Coder, runs int) (med, fastest time.Duration, sha string, err error) {
+func timeEncode(ctx context.Context, pcm [][]float32, rate, kbps, runs int) (med, fastest time.Duration, sha string, err error) {
 	var buf []byte // sized by the first run, outside its timed section, then reused
 	times := make([]time.Duration, 0, runs)
 	for i := range runs {
 		if err := ctx.Err(); err != nil {
 			return 0, 0, "", err
 		}
-		stream, d, err := encodeStream(pcm, rate, kbps, coder, buf[:0])
+		stream, d, err := encodeStream(pcm, rate, kbps, buf[:0])
 		if err != nil {
 			return 0, 0, "", err
 		}
@@ -97,15 +95,9 @@ type timingRun struct {
 	failed  int
 }
 
-// timeFile times every bitrate and coder of one input. The reference, when
-// asked for, is timed once per bitrate and its ratio is printed on each coder's
-// row.
+// timeFile times every bitrate of one input. The reference, when asked for,
+// is timed once per bitrate and its ratio is printed on that bitrate's row.
 func (tr *timingRun) timeFile(ctx context.Context, path string) {
-	if len(tr.o.coders) == 0 {
-		logf(tr.stderr, "%s: no coders to time\n", filepath.Base(path))
-		tr.failed++
-		return
-	}
 	w, err := loadWAV(path)
 	if err != nil {
 		logf(tr.stderr, "%v\n", err)
@@ -125,37 +117,31 @@ func (tr *timingRun) timeFile(ctx context.Context, path string) {
 		if ctx.Err() != nil {
 			return
 		}
-		first := len(tr.results)
-		for _, coder := range tr.o.coders {
-			logf(tr.stderr, "%s at %d kbps (%s)\n", w.name, kbps, coderName(coder))
-			med, fastest, sha, err := timeEncode(ctx, pcm, w.rate, kbps, coder, tr.o.runs)
-			if ctx.Err() != nil {
-				return
-			}
+		logf(tr.stderr, "%s at %d kbps\n", w.name, kbps)
+		med, fastest, sha, err := timeEncode(ctx, pcm, w.rate, kbps, tr.o.runs)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			logf(tr.stderr, "%s at %d kbps: %v\n", w.name, kbps, err)
+			tr.failed++
+			continue
+		}
+		c := caseResult{
+			file: w.name, inSHA: w.inSHA, channels: len(pcm), rate: w.rate, kbps: kbps,
+			audioSecs: float64(len(pcm[0])) / float64(w.rate), wall: med, min: fastest, sha: sha,
+		}
+		if rf != nil {
+			ref, err := timeRef(ctx, tr.ffmpeg, rf, kbps, tr.o.runs, tr.o.refSecs)
 			if err != nil {
-				logf(tr.stderr, "%s at %d kbps (%s): %v\n", w.name, kbps, coderName(coder), err)
+				// A case without its reference is dropped.
+				logf(tr.stderr, "%s at %d kbps: reference: %v\n", w.name, kbps, err)
 				tr.failed++
 				continue
 			}
-			tr.results = append(tr.results, caseResult{
-				file: w.name, inSHA: w.inSHA, channels: len(pcm), rate: w.rate, kbps: kbps, coder: coder,
-				audioSecs: float64(len(pcm[0])) / float64(w.rate), wall: med, min: fastest, sha: sha,
-			})
+			c.ref = &ref
 		}
-		if rf == nil || len(tr.results) == first {
-			continue
-		}
-		ref, err := timeRef(ctx, tr.ffmpeg, rf, kbps, tr.o.runs, tr.o.refSecs)
-		if err != nil {
-			// A case without its reference is dropped, as it is for one coder.
-			logf(tr.stderr, "%s at %d kbps: reference: %v\n", w.name, kbps, err)
-			tr.failed += len(tr.results) - first
-			tr.results = tr.results[:first]
-			continue
-		}
-		for i := first; i < len(tr.results); i++ {
-			tr.results[i].ref = &ref
-		}
+		tr.results = append(tr.results, c)
 	}
 }
 
@@ -279,14 +265,14 @@ func fmtRatio(v float64, ok bool, format string) string {
 
 func printTable(w io.Writer, results []caseResult, withRef bool) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	head := "file\tch\thz\tkbps\tcoder\taudio_s\twall_s\twall_min_s\tx_rt"
+	head := "file\tch\thz\tkbps\taudio_s\twall_s\twall_min_s\tx_rt"
 	if withRef {
 		head += "\tref_audio_s\tref_wall_s\tref_wall_corr_s\tref_cpu_s\tref_cpu_corr_s\tref_x_rt\tratio"
 	}
 	logf(tw, "%s\tsha256\n", head)
 	for i := range results {
 		c := &results[i]
-		logf(tw, "%s\t%d\t%d\t%d\t%s\t%.3f\t%.3f\t%.3f\t%.1f", c.file, c.channels, c.rate, c.kbps, coderName(c.coder),
+		logf(tw, "%s\t%d\t%d\t%d\t%.3f\t%.3f\t%.3f\t%.1f", c.file, c.channels, c.rate, c.kbps,
 			c.audioSecs, c.wall.Seconds(), c.min.Seconds(), c.xRT())
 		if r := c.ref; r != nil {
 			x, xok := r.xRT()
@@ -321,7 +307,6 @@ type jsonCase struct {
 	Channels  int      `json:"channels"`
 	Rate      int      `json:"sample_rate"`
 	Kbps      int      `json:"kbps"`
-	Coder     string   `json:"coder"`
 	AudioS    float64  `json:"audio_s"`
 	WallS     float64  `json:"wall_s"`
 	WallMinS  float64  `json:"wall_min_s"`
@@ -351,7 +336,7 @@ func ptr(v float64, ok bool) *float64 {
 
 func writeJSON(o *options, tr *timingRun) error {
 	rep := jsonReport{
-		SchemaVersion: 2, GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+		SchemaVersion: 3, GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
 		Runs: o.runs, Secs: o.secs, Failed: tr.failed, Cases: make([]jsonCase, 0, len(tr.results)),
 	}
 	if o.ref {
@@ -360,7 +345,7 @@ func writeJSON(o *options, tr *timingRun) error {
 	for i := range tr.results {
 		c := &tr.results[i]
 		jc := jsonCase{
-			File: c.file, InputSHA: c.inSHA, Channels: c.channels, Rate: c.rate, Kbps: c.kbps, Coder: coderName(c.coder),
+			File: c.file, InputSHA: c.inSHA, Channels: c.channels, Rate: c.rate, Kbps: c.kbps,
 			AudioS: c.audioSecs, WallS: c.wall.Seconds(), WallMinS: c.min.Seconds(), RealtimeX: c.xRT(), SHA: c.sha,
 		}
 		if r := c.ref; r != nil {

@@ -12,8 +12,7 @@ import (
 // stereo pins the masking-driven budget escalation at its call cap, where the
 // per-frame outerLoop memoization (escTryBudget's memo) removes the most
 // redundant work (the repeated flat-budget probe and recurring hiB offers).
-// ns/op is per-frame time. Each frame can cost hundreds of ms on these
-// configs, so run with a low benchtime, for example:
+// ns/op is per-frame time. Run with a low benchtime, for example:
 //
 //	go test ./internal/enc -run x -bench BenchmarkEscalationFrame -benchtime 20x
 //

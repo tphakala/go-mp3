@@ -239,11 +239,7 @@ var memoRecodeSeeds = []uint64{46920, 58386, 63553, 63824, 68783, 76137, 116283}
 // leg runs fastLongPatience: at fastLoopPatience no recalled pass is ever
 // accepted, so the recode is unreachable there.
 func TestOuterLoopMemoRecodesAcceptedState(t *testing.T) {
-	loops := []struct {
-		name string
-		run  outerLoopFunc
-	}{{nameExhaustive, outerLoop}, {nameFast, fastLongPatience}}
-	for _, l := range loops {
+	for _, l := range testLoopsLongPatience {
 		t.Run(l.name, func(t *testing.T) {
 			memo, qc := new(codingMemo), new(quantCache)
 			need := 1 // outerLoopFast takes its own paths through these cases

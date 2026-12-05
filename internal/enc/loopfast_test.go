@@ -36,6 +36,16 @@ func fastLongPatience(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *
 	return outerLoopFast(xr, xmin, budgetBits, lay, gc, best, qc, memo, outerLoopMaxIters)
 }
 
+// testLoopsLongPatience are testLoops with the fast loop at fastLongPatience,
+// for tests of the memo paths that fastLoopPatience never reaches.
+var testLoopsLongPatience = []struct {
+	name string
+	run  outerLoopFunc
+}{
+	{nameExhaustive, outerLoop},
+	{nameFast, fastLongPatience},
+}
+
 // testCoders are the rate-control coders as internal coder kinds, named as the
 // public coders, for tests that must hold under each of them.
 var testCoders = []struct {
@@ -138,8 +148,9 @@ func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfS
 	for d := 1; d < lim; d++ {
 		sf2 := *sf
 		sf2.scf[b] += d
-		q := quantGainBase + sf2.bandExtraQuarters(b, lay) - gg
-		if bandMinGain(bandMax, sf2.bandExtraQuarters(b, lay)) > gg {
+		e := sf2.bandExtraQuarters(b, lay)
+		q := quantGainBase + e - gg
+		if bandMinGain(bandMax, e) > gg {
 			break
 		}
 		quantizeBandGo(row, xr[off:off+w], stepQ(q))

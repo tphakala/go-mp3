@@ -381,8 +381,9 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // of channel SNR; setting that one literal back restores the old SNR
 // exactly. 64 kbps mono and every 128, 192 and 320 kbps case are unchanged.
 //
-// Measured values (this comment; floors above are 3dB below the minimum
-// observed per bitrate): 32kbps 21.58-45.22dB, 64kbps 39.98-65.58dB (44.1kHz
+// Measured values (each floor below was set 3dB under the minimum observed
+// for its bitrate when it was last derived; the 32kbps floor predates the
+// current 21.58dB minimum): 32kbps 21.58-45.22dB, 64kbps 39.98-65.58dB (44.1kHz
 // spot check only), 128kbps 68.26-78.23dB, 192kbps 78.23-78.29dB (44.1kHz
 // spot check only), 320kbps 77.29-78.37dB.
 var roundTripSNRFloorsDB = map[int]float64{
@@ -405,8 +406,9 @@ var roundTripSNRFloorsDB = map[int]float64{
 // were only correct at the one measurement point would misalign every
 // other case's comparison and collapse its SNR well below the floor.
 //
-// Measured values (this comment; floors above are 3dB below the minimum
-// observed per bitrate): 32kbps 29.89-56.06dB, 64kbps 54.22-75.32dB (44.1kHz
+// Measured values at the time of the invStep fix described below (an
+// earlier measurement; the current floors and minimums are documented on
+// roundTripSNRFloorsDB): 32kbps 29.89-56.06dB, 64kbps 54.22-75.32dB (44.1kHz
 // spot check only), 128kbps 74.89-78.30dB, 192kbps 78.29-78.37dB (44.1kHz
 // spot check only), 320kbps 77.29-78.37dB. Mono consistently lands at the
 // high end (no inter-channel content to lose) and 32kbps stereo at the low

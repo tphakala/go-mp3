@@ -569,7 +569,7 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 // AppendFrameShortPin codes one self-contained frame (main_data_begin 0,
 // the AppendFramePin precedent) with each granule-channel's block type
 // FORCED from blockTypes, through the real production pipeline: outerLoop
-// (the masking-driven inner rate loop, unchanged by this task) picking
+// at loopPatience, as the encoder runs it, picking
 // scalefactors/subblock_gain/global_gain against xmin, codeGranule's
 // regionsFor dispatch routing a window-switching granule to
 // chooseRegionsWS, and the same render path (writeSideInfo,
@@ -595,7 +595,7 @@ func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes 
 			gc.blockType = bt
 
 			var best granuleCoding
-			outerLoop(&xr[g][ch], &xmin[g][ch], budget, lay, gc, &best, qc, memo)
+			outerLoop(&xr[g][ch], &xmin[g][ch], budget, lay, gc, &best, qc, memo, loopPatience)
 		}
 	}
 
@@ -613,10 +613,8 @@ func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes 
 // the granule against it, the AppendFrameScfPin precedent for scf/
 // scalefacScale/preflag applied here to subblock_gain instead.
 //
-// This exists because escalateSubblockGain, as integrated into outerLoop, is
-// largely a no-op in practice (a separate, already-flagged concern): driving
-// a nonzero subblock_gain through the real outer loop is unreliable, but the
-// decoder-readback gate for the iscf += subblockGain[i] << sh dequant term
+// This exists because the outer loop sets a nonzero subblock_gain only on
+// inputs that need one, while the decoder-readback gate for the iscf += subblockGain[i] << sh dequant term
 // (internal/dec/scalefactors.go) needs a known nonzero value regardless of
 // whether the escalation policy would ever choose one. blockTypes must pick
 // blockShort/blockStart/blockStop for any granule-channel given a nonzero

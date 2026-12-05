@@ -23,9 +23,6 @@ func mkResult(snr, lsd, mos float64) encoderResult {
 	}
 }
 
-// coderExhaustive is the report name of mp3.CoderExhaustive.
-const coderExhaustive = "exhaustive"
-
 // sampleCases is deliberately ASYMMETRIC: at 128 kbps go-mp3 wins SNR on two
 // of three programs and LSD on one, so a flipped win direction changes the
 // counts. Exactly one program has a finite MOS, so a summary that divided by
@@ -33,15 +30,15 @@ const coderExhaustive = "exhaustive"
 // sample rate is present so the per-rate grouping is exercised.
 func sampleCases() []caseResult {
 	return []caseResult{
-		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 128, Coder: coderExhaustive,
+		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 128,
 			GoMP3: mkResult(30, 2, 4.5), LAME: mkResult(28, 3, 4.1)},
-		{Program: "b", Channels: 1, SampleRate: 44100, Kbps: 128, Coder: coderExhaustive,
+		{Program: "b", Channels: 1, SampleRate: 44100, Kbps: 128,
 			GoMP3: mkResult(20, 4, math.NaN()), LAME: mkResult(26, 2, math.NaN())},
-		{Program: "c", Channels: 1, SampleRate: 44100, Kbps: 128, Coder: coderExhaustive,
+		{Program: "c", Channels: 1, SampleRate: 44100, Kbps: 128,
 			GoMP3: mkResult(35, 5, math.NaN()), LAME: mkResult(31, 1, math.NaN())},
-		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 320, Coder: coderExhaustive,
+		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 320,
 			GoMP3: mkResult(50, 1, math.NaN()), LAME: mkResult(50, 1, math.NaN())},
-		{Program: "a", Channels: 2, SampleRate: 48000, Kbps: 128, Coder: coderExhaustive,
+		{Program: "a", Channels: 2, SampleRate: 48000, Kbps: 128,
 			GoMP3: mkResult(40, 2, math.NaN()), LAME: mkResult(38, 2, math.NaN())},
 	}
 }
@@ -89,26 +86,6 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
-// TestSummarizeKeysByCoder: two coders on the same rate, bitrate and programs
-// are two rows, each averaged over its own cases; one row over both would mix
-// them. The report carries the coder as a name, so the test needs no second
-// real coder.
-func TestSummarizeKeysByCoder(t *testing.T) {
-	cases := []caseResult{
-		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 128, Coder: coderExhaustive,
-			GoMP3: mkResult(30, 2, math.NaN()), LAME: mkResult(28, 3, math.NaN())},
-		{Program: "a", Channels: 1, SampleRate: 44100, Kbps: 128, Coder: "other",
-			GoMP3: mkResult(20, 2, math.NaN()), LAME: mkResult(28, 3, math.NaN())},
-	}
-	rows := summarize(cases)
-	if len(rows) != 2 || rows[0].Coder != coderExhaustive || rows[1].Coder != "other" {
-		t.Fatalf("rows %+v, want one per coder, sorted by name", rows)
-	}
-	if rows[0].Programs != 1 || rows[1].Programs != 1 || rows[0].MeanDelta[mSNR] != 2 || rows[1].MeanDelta[mSNR] != -8 {
-		t.Fatalf("coders were averaged together: %+v", rows)
-	}
-}
-
 func TestWriteMarkdownAndJSON(t *testing.T) {
 	rep := &report{SchemaVersion: reportSchemaVersion, GeneratedUTC: "2026-09-02T00:00:00Z", GoMP3Rev: "abc1234",
 		LAMEVersion: "LAME 64bits version 3.100", Seconds: 6, Attempted: 6, Failed: 1, Cases: sampleCases()}
@@ -129,7 +106,7 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	// One fully rendered numeric row: this is what pins the delta's SIGN, the
 	// go/LAME column order, and the kHz conversion of Bandwidth. A substring
 	// check on the header alone catches none of the three.
-	const wantRow = "| a | 128 | exhaustive | 1 | 0 | 0 | 30.00 | 28.00 | 2.00 |"
+	const wantRow = "| a | 128 | 1 | 0 | 0 | 30.00 | 28.00 | 2.00 |"
 	if !strings.Contains(s, wantRow) {
 		t.Fatalf("row a not rendered as %q:\n%s", wantRow, s)
 	}
@@ -148,7 +125,7 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	}
 	// Per-rate grouping: the 48 kHz case belongs under its own heading.
 	head44 := s[strings.Index(s, "## 44100 Hz"):strings.Index(s, "## 48000 Hz")]
-	if strings.Contains(head44, "| a | 128 | exhaustive | 2 |") {
+	if strings.Contains(head44, "| a | 128 | 2 |") {
 		t.Fatalf("the 48 kHz case leaked into the 44100 Hz table:\n%s", head44)
 	}
 
@@ -163,7 +140,6 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 		Failed        int    `json:"failed"`
 		Cases         []struct {
 			Program string `json:"program"`
-			Coder   string `json:"coder"`
 			GoMP3   struct {
 				SNR     *float64 `json:"snr"`
 				PreEcho *float64 `json:"pre_echo"`
@@ -176,9 +152,6 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	}
 	if back.LAMEVersion != rep.LAMEVersion || len(back.Cases) != 5 || back.Cases[0].Program != "a" {
 		t.Fatalf("json round trip: %+v", back)
-	}
-	if back.Cases[0].Coder != coderExhaustive {
-		t.Fatalf("json case coder = %q, want %q", back.Cases[0].Coder, coderExhaustive)
 	}
 	if back.Attempted != 6 || back.Failed != 1 {
 		t.Fatalf("json case counts = %d/%d, want 6/1", back.Attempted, back.Failed)

@@ -509,11 +509,9 @@ func expectScfForSubblockGain(gg int, sg [3]int, i int) float32 {
 // escalateSubblockGain, so subblock_gain was 0 in every one of that test's
 // 24 grid cases and this arithmetic went completely uncovered (a sign
 // flip, a wrong shift amount, or a misrouted window index would have
-// produced byte-identical output in every case). Rather than trying to
-// make outerLoop's real escalation fire (a separate, already-flagged
-// design concern: escalateSubblockGain is largely a no-op as integrated
-// there; see enc.AppendFrameShortPinSG's doc comment), this bypasses the
-// escalation POLICY entirely and forces forcedSubblockGain=[1,2,3]
+// produced byte-identical output in every case). Rather than relying on the
+// outer loop to choose a subblock_gain (see enc.AppendFrameShortPinSG's doc
+// comment), this forces forcedSubblockGain=[1,2,3]
 // directly through that test-only pin, then decodes side info and
 // scalefactors and checks the decoded scf[] against
 // expectScfForSubblockGain's independent prediction for every band of

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
@@ -23,11 +22,11 @@ import (
 // this gate's oracle, so the gate needs no external binary.
 //
 // The committed baseline is generated on amd64 (re-measured on arm64, the
-// CoderExhaustive rows differ from the amd64 ones by at most 2e-12). The
-// metrics are deterministic per architecture and differ across architectures
-// only at the ~1e-12 level (the encoder and pcm decoder are bit-exact
-// cross-arch; only float64 FMA reassociation in the FFT/SNR math varies), far
-// under the dB tolerances here, so the amd64 baseline gates both the amd64 and
+// rows differ from the amd64 ones by at most 2e-12). The metrics are
+// deterministic per architecture and differ across architectures only at the
+// ~1e-12 level (the encoder and pcm decoder are bit-exact cross-arch; only
+// float64 FMA reassociation in the FFT/SNR math varies), far under the dB
+// tolerances here, so the amd64 baseline gates both the amd64 and
 // arm64 CI legs. The test is guarded by MP3_QUALITY_BASELINE=1 so a bare local
 // `go test ./...` skips this
 // lame-free but non-trivial run unless opted in; CI's test job sets it on both
@@ -35,7 +34,7 @@ import (
 // deliberate, reviewed action, the same model as the encoder's golden gate.
 
 const (
-	baselineSchemaVersion = 2
+	baselineSchemaVersion = 3
 	baselineSeconds       = 2
 	baselinePath          = "testdata/baseline.json"
 )
@@ -60,7 +59,6 @@ type baselineCase struct {
 	Program    string   `json:"program"`
 	SampleRate int      `json:"sample_rate"`
 	Kbps       int      `json:"kbps"`
-	Coder      string   `json:"coder"`
 	Lag        int      `json:"lag"`
 	SNR        *float64 `json:"snr"`
 	BandSNR    *float64 `json:"band_snr"`
@@ -78,10 +76,6 @@ type baselineFile struct {
 	Cases         []baselineCase `json:"cases"`
 }
 
-// baselineCoders are the go-mp3 coders the gate measures, each named
-// explicitly so that moving mp3.DefaultCoder changes no gated case.
-var baselineCoders = []mp3.Coder{mp3.CoderExhaustive, mp3.CoderFast}
-
 // baselinePrograms is the gate corpus: a small representative slice of the
 // synthetic corpus (tonal, noisy, transient, bird-like, and a stereo case),
 // run at 44100 Hz and the CBR extremes so a regression at either bit budget is
@@ -98,7 +92,7 @@ var (
 // baselineSpecs expands the gate corpus into cases, in a stable order.
 func baselineSpecs(t *testing.T) []caseSpec {
 	t.Helper()
-	specs := make([]caseSpec, 0, len(baselineRates)*len(baselinePrograms)*len(baselineBitrates)*len(baselineCoders))
+	specs := make([]caseSpec, 0, len(baselineRates)*len(baselinePrograms)*len(baselineBitrates))
 	for _, sr := range baselineRates {
 		for _, name := range baselinePrograms {
 			p, ok := quality.ProgramByName(name)
@@ -106,9 +100,7 @@ func baselineSpecs(t *testing.T) []caseSpec {
 				t.Fatalf("baseline corpus names unknown program %q", name)
 			}
 			for _, kbps := range baselineBitrates {
-				for _, coder := range baselineCoders {
-					specs = append(specs, caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Coder: coder, Seconds: baselineSeconds})
-				}
+				specs = append(specs, caseSpec{Program: p, SampleRate: sr, Kbps: kbps, Seconds: baselineSeconds})
 			}
 		}
 	}
@@ -125,13 +117,13 @@ func measureGoMP3(t *testing.T, spec caseSpec) (m quality.Metrics, lag int) {
 	if len(ref) == 0 || len(ref[0]) == 0 {
 		t.Fatalf("empty reference for %s at %d Hz", spec.Program.Name, spec.SampleRate)
 	}
-	stream, err := encodeGoMP3(ref, spec.SampleRate, spec.Kbps, spec.Coder)
+	stream, err := encodeGoMP3(ref, spec.SampleRate, spec.Kbps)
 	if err != nil {
-		t.Fatalf("%s %d/%d/%s: go-mp3 encode: %v", spec.Program.Name, spec.SampleRate, spec.Kbps, coderName(spec.Coder), err)
+		t.Fatalf("%s %d/%d: go-mp3 encode: %v", spec.Program.Name, spec.SampleRate, spec.Kbps, err)
 	}
 	r, err := measure(t.Context(), tools{}, t.TempDir(), "go-mp3", "gomp3", ref, stream, spec.SampleRate, false, io.Discard)
 	if err != nil {
-		t.Fatalf("%s %d/%d/%s: measure: %v", spec.Program.Name, spec.SampleRate, spec.Kbps, coderName(spec.Coder), err)
+		t.Fatalf("%s %d/%d: measure: %v", spec.Program.Name, spec.SampleRate, spec.Kbps, err)
 	}
 	return r.Metrics, r.Lag
 }
@@ -139,7 +131,7 @@ func measureGoMP3(t *testing.T, spec caseSpec) (m quality.Metrics, lag int) {
 // toBaselineCase captures the gated metrics of one case.
 func toBaselineCase(spec caseSpec, m quality.Metrics, lag int) baselineCase {
 	return baselineCase{
-		Program: spec.Program.Name, SampleRate: spec.SampleRate, Kbps: spec.Kbps, Coder: coderName(spec.Coder), Lag: lag,
+		Program: spec.Program.Name, SampleRate: spec.SampleRate, Kbps: spec.Kbps, Lag: lag,
 		SNR: nullable(m.SNR), BandSNR: nullable(m.BandSNR), SegSNR: nullable(m.SegSNR),
 		LSD: nullable(m.LSD), PreEcho: nullable(m.PreEcho), PreEchoN: m.PreEchoN,
 	}
@@ -183,19 +175,19 @@ func TestQualityBaseline(t *testing.T) {
 	}
 	byKey := make(map[string]baselineCase, len(base.Cases))
 	for _, bc := range base.Cases {
-		byKey[caseKey(bc.Program, bc.SampleRate, bc.Kbps, bc.Coder)] = bc
+		byKey[caseKey(bc.Program, bc.SampleRate, bc.Kbps)] = bc
 	}
 	if len(cur) != len(base.Cases) {
 		t.Errorf("measured %d cases but baseline has %d: refresh with UPDATE_QUALITY_BASELINE=1", len(cur), len(base.Cases))
 	}
 	checked := 0
 	for _, cc := range cur {
-		bc, ok := byKey[caseKey(cc.Program, cc.SampleRate, cc.Kbps, cc.Coder)]
+		bc, ok := byKey[caseKey(cc.Program, cc.SampleRate, cc.Kbps)]
 		if !ok {
-			t.Errorf("%s %d/%d/%s: no baseline case; refresh with UPDATE_QUALITY_BASELINE=1", cc.Program, cc.SampleRate, cc.Kbps, cc.Coder)
+			t.Errorf("%s %d/%d: no baseline case; refresh with UPDATE_QUALITY_BASELINE=1", cc.Program, cc.SampleRate, cc.Kbps)
 			continue
 		}
-		t.Run(fmt.Sprintf("%s_%d_%d_%s", cc.Program, cc.SampleRate, cc.Kbps, cc.Coder), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s_%d_%d", cc.Program, cc.SampleRate, cc.Kbps), func(t *testing.T) {
 			checked++
 			checkRegression(t, &bc, &cc)
 		})
@@ -280,8 +272,8 @@ func checkRegression(t *testing.T, base, cur *baselineCase) {
 	}
 }
 
-func caseKey(program string, sampleRate, kbps int, coder string) string {
-	return fmt.Sprintf("%s|%d|%d|%s", program, sampleRate, kbps, coder)
+func caseKey(program string, sampleRate, kbps int) string {
+	return fmt.Sprintf("%s|%d|%d", program, sampleRate, kbps)
 }
 
 // writeBaseline rewrites the committed baseline from the measured cases.

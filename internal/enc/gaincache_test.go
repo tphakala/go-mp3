@@ -91,7 +91,7 @@ func TestOuterLoopResetsCacheOnEntry(t *testing.T) {
 		}
 		xr[lay.width[0]+lay.width[1]] = loud
 		var gc, best, want granuleCoding
-		if iters := outerLoop(&xr, &xmin, budget, lay, &gc, &best, qc, nil); iters != 1 {
+		if iters := outerLoop(&xr, &xmin, budget, lay, &gc, &best, qc, nil, loopPatience); iters != 1 {
 			t.Fatalf("spectrum %d: outerLoop ran %d iterations, the test needs the zero scalefactor state alone", i, iters)
 		}
 		codeGranuleLinear(&xr, budget, lay, &want)

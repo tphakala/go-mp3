@@ -15,12 +15,9 @@
 // (-stream_loop) to at least -ref-secs of audio, and a 50 ms input measures
 // the start-up, which is subtracted from the wall and CPU times.
 //
-// -coders selects the rate-control coders; every (bitrate, coder) pair is its
-// own case, and the reference is timed once per bitrate.
-//
 // -record prints reference hash lines for the inputs; -check re-encodes every
-// case of such a list against a local corpus directory, each with the coder
-// its line names, and fails on any difference.
+// case of such a list against a local corpus directory and fails on any
+// difference.
 package main
 
 import (
@@ -90,7 +87,6 @@ func realMain() int {
 type options struct {
 	secs, runs, refSecs int
 	bitrates            []int
-	coders              []mp3.Coder
 	ref, record, check  bool
 	ffmpeg, jsonOut     string
 	cpuProfile          string
@@ -106,67 +102,6 @@ const defaultList = "tools/speed/testdata/output-hashes.txt"
 // int64 product of seconds and sample rate in refLoops cannot wrap.
 const maxRefSecs = 24 * 60 * 60
 
-// coderNames maps every coder the tools can select to its command-line and
-// hash-list name. It is local to the tool, as mp3.Coder has no String method
-// or parser.
-var coderNames = []coderEntry{
-	{mp3.CoderExhaustive, "exhaustive"},
-	{mp3.CoderFast, "fast"},
-}
-
-type coderEntry struct {
-	coder mp3.Coder
-	name  string
-}
-
-// coderName returns the list name of c, or its number when the tool does not
-// know it.
-func coderName(c mp3.Coder) string {
-	for _, cn := range coderNames {
-		if cn.coder == c {
-			return cn.name
-		}
-	}
-	return strconv.Itoa(int(c))
-}
-
-// coderByName is the inverse of coderName for the names in coderNames.
-func coderByName(name string) (mp3.Coder, bool) {
-	for _, cn := range coderNames {
-		if cn.name == name {
-			return cn.coder, true
-		}
-	}
-	return 0, false
-}
-
-// legalCoders is the text of every coder-name error.
-func legalCoders() string {
-	names := make([]string, len(coderNames))
-	for i, cn := range coderNames {
-		names[i] = cn.name
-	}
-	return "one of " + strings.Join(names, ", ")
-}
-
-// parseCoders parses a comma-separated list of distinct coder names, like
-// parseKbps.
-func parseCoders(s string) ([]mp3.Coder, error) {
-	var out []mp3.Coder
-	for f := range strings.SplitSeq(s, ",") {
-		name := strings.TrimSpace(f)
-		c, ok := coderByName(name)
-		if !ok {
-			return nil, fmt.Errorf("%q is not %s", f, legalCoders())
-		}
-		if slices.Contains(out, c) {
-			return nil, fmt.Errorf("%s is repeated", name)
-		}
-		out = append(out, c)
-	}
-	return out, nil
-}
-
 // legalKbps is the text of every bitrate error.
 const legalKbps = "a legal MPEG-1 Layer III CBR bitrate in kbps (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256 or 320)"
 
@@ -179,7 +114,6 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 		flagSet.PrintDefaults()
 	}
 	bitrates := flagSet.String("bitrates", "96,128", "comma-separated CBR bitrates in kbps")
-	coders := flagSet.String("coders", coderName(mp3.DefaultCoder), "comma-separated rate-control coders ("+legalCoders()+"); -check takes each case's coder from the list")
 	flagSet.IntVar(&o.secs, "secs", 30, "seconds of audio taken from the start of each input (0 means the whole file; a shorter file is used whole)")
 	flagSet.IntVar(&o.runs, "runs", 3, "timed runs per case; the median is reported")
 	flagSet.BoolVar(&o.ref, "ref", false, "also time ffmpeg's libmp3lame on the same audio")
@@ -201,9 +135,6 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	var err error
 	if o.bitrates, err = parseKbps(*bitrates); err != nil {
 		return nil, setupError(stderr, fmt.Errorf("-bitrates: %w", err))
-	}
-	if o.coders, err = parseCoders(*coders); err != nil {
-		return nil, setupError(stderr, fmt.Errorf("-coders: %w", err))
 	}
 	if err := o.validate(set); err != nil {
 		return nil, setupError(stderr, err)
@@ -240,9 +171,6 @@ func (o *options) validate(set map[string]bool) error {
 		}
 	}
 	if o.check {
-		if set["coders"] {
-			return errors.New("-check takes each case's coder from the list, not from -coders")
-		}
 		if len(o.inputs) > 0 {
 			return errors.New("-check takes its files from the list and -corpus, not from arguments")
 		}
@@ -376,8 +304,8 @@ func streamCap(frames, rate, kbps int) int {
 // encodeStream encodes pcm and appends the stream to out; a nil out is sized
 // with streamCap only after the encoder has accepted rate and kbps. Only the
 // encode loop and the drain are timed.
-func encodeStream(pcm [][]float32, rate, kbps int, coder mp3.Coder, out []byte) (stream []byte, elapsed time.Duration, err error) {
-	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: rate, Channels: len(pcm), Bitrate: kbps * 1000, Coder: coder})
+func encodeStream(pcm [][]float32, rate, kbps int, out []byte) (stream []byte, elapsed time.Duration, err error) {
+	e, err := mp3.NewEncoder(mp3.EncoderConfig{SampleRate: rate, Channels: len(pcm), Bitrate: kbps * 1000})
 	if err != nil {
 		return out, 0, err
 	}

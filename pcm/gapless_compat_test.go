@@ -222,11 +222,11 @@ func TestGaplessCompatFfmpegLavcTag(t *testing.T) {
 
 // chirpBurstS16 returns nPerCh interleaved stereo S16 samples of two chirps,
 // a slowly modulated tone, decaying 2.5 kHz bursts on the left channel and a
-// little shared noise. At 48 kHz stereo 64 kbps the encoder leaves frames whose
-// main data is used to the last bit, with a short Huffman code ending on it.
-// testdata/fixtures/fill48s_64.mp3 is cut from that encode (recipe in
-// scripts/gen-fixtures.sh), so the signal must not change, and its chirp
-// slopes do not scale with nPerCh.
+// little shared noise. At 48 kHz stereo 64 kbps the encoder, when the fixture
+// was made, left frames whose main data was used to the last bit, with a short
+// Huffman code ending on it. testdata/fixtures/fill48s_64.mp3 is cut from that
+// encode (see the note in scripts/gen-fixtures.sh), so the signal must not
+// change, and its chirp slopes do not scale with nPerCh.
 func chirpBurstS16(nPerCh, sampleRate int) []byte {
 	out := make([]byte, 4*nPerCh)
 	seed := uint32(1)
@@ -248,7 +248,7 @@ func chirpBurstS16(nPerCh, sampleRate int) []byte {
 
 // TestGaplessCompatFfmpegSampleMatch: go-mp3's decode of its own gapless-tagged
 // stream must match ffmpeg's sample by sample, here at 48 kHz stereo 64 kbps,
-// where (when this test was added) both coders leave frames whose main data is
+// where (when this test was added) the encoder left frames whose main data was
 // used to the last bit. The frozen pin for that case is
 // testdata/fixtures/fill48s_64.mp3; this test covers what the current encoder
 // writes.
@@ -263,38 +263,28 @@ func TestGaplessCompatFfmpegSampleMatch(t *testing.T) {
 	)
 	src := chirpBurstS16(n, sampleRate)
 	dir := t.TempDir()
-	for _, tc := range []struct {
-		name  string
-		coder mp3.Coder
-	}{
-		{"exhaustive", mp3.CoderExhaustive},
-		{"fast", mp3.CoderFast},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(dir, tc.name+".mp3")
-			raw := writeEncoded(t, path, Config{SampleRate: sampleRate, Channels: 2, Bitrate: 64000, Coder: tc.coder}, src)
-			out, _, err := DecodeInterleaved(bytes.NewReader(raw))
-			if err != nil {
-				t.Fatalf("DecodeInterleaved: %v", err)
-			}
-			goS := bytesToS16(out)
-			ffN, ffS := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2)
-			if len(goS) != 2*n || ffN != n {
-				t.Fatalf("decoded %d (go-mp3) and %d (ffmpeg) samples/ch, want %d", len(goS)/2, ffN, n)
-			}
-			maxDiff, first := 0, -1
-			for i := range goS {
-				d := int(goS[i]) - int(ffS[i])
-				d = max(d, -d)
-				if d > maxSampleDiff && first < 0 {
-					first = i
-				}
-				maxDiff = max(maxDiff, d)
-			}
-			if first >= 0 {
-				t.Errorf("max |go-mp3 - ffmpeg| = %d LSB, want <= %d; first over at sample %d (frame %d)",
-					maxDiff, maxSampleDiff, first, first/2/mp3.FrameSize)
-			}
-		})
+	path := filepath.Join(dir, "out.mp3")
+	raw := writeEncoded(t, path, Config{SampleRate: sampleRate, Channels: 2, Bitrate: 64000}, src)
+	out, _, err := DecodeInterleaved(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("DecodeInterleaved: %v", err)
+	}
+	goS := bytesToS16(out)
+	ffN, ffS := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2)
+	if len(goS) != 2*n || ffN != n {
+		t.Fatalf("decoded %d (go-mp3) and %d (ffmpeg) samples/ch, want %d", len(goS)/2, ffN, n)
+	}
+	maxDiff, first := 0, -1
+	for i := range goS {
+		d := int(goS[i]) - int(ffS[i])
+		d = max(d, -d)
+		if d > maxSampleDiff && first < 0 {
+			first = i
+		}
+		maxDiff = max(maxDiff, d)
+	}
+	if first >= 0 {
+		t.Errorf("max |go-mp3 - ffmpeg| = %d LSB, want <= %d; first over at sample %d (frame %d)",
+			maxDiff, maxSampleDiff, first, first/2/mp3.FrameSize)
 	}
 }

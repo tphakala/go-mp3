@@ -67,8 +67,7 @@ drive it in a loop and drain at the end:
 e, err := mp3.NewEncoder(mp3.EncoderConfig{
 	SampleRate: 44100,
 	Channels:   2,
-	Bitrate:    128000,        // or leave 0 for the 128 kb/s default
-	Coder:      mp3.CoderFast, // or mp3.CoderExhaustive, or leave 0 for mp3.DefaultCoder
+	Bitrate:    128000, // or leave 0 for the 128 kb/s default
 })
 if err != nil {
 	log.Fatal(err)
@@ -88,20 +87,6 @@ if err != nil {
 	log.Fatal(err)
 }
 ```
-
-`EncoderConfig.Coder` (and `pcm.Config.Coder`) selects the rate-control search.
-`mp3.CoderExhaustive` is the search every release up to v0.4.0 used.
-`mp3.CoderFast` raises the bands over their masking threshold together, each by
-the scalefactor steps its measured noise needs, up to the band's scalefactor
-limit. A band at its limit takes a scalefactor scale step (which is all that
-pass does) or a subblock gain step (which is all its short window gets that
-pass) instead, and a band with no step left is given up. It stops after two
-passes without an improvement and re-offers a frame's spare bits in at most two
-attempts; it produces different bytes, and the Coders part of
-[Encoder speed](#encoder-speed) below has headline figures. A zero `Coder`
-selects `mp3.DefaultCoder`, which is `mp3.CoderFast` and is allowed to change
-between releases, so name a coder to keep a particular search:
-`mp3.CoderExhaustive` keeps the bytes of v0.4.0.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,
@@ -144,38 +129,33 @@ your context between `Write` calls.
 
 ## Encoder speed
 
-Encoding cost depends on the material: tonal and sparse audio is cheap, dense
-broadband audio costs the most because the rate loop has to search harder.
-Realtime factor (seconds of audio encoded per second of wall time) on one core,
-for 6 second synthetic stereo programs at
-128 kbps and 44.1 kHz unless noted:
+Encoding cost depends on the material: tonal audio is the cheapest, and
+noise-like audio (broadband noise, or a tone over a low-level noise floor)
+costs about 1.5 to 1.8 times as much. Realtime factor (seconds of audio encoded
+per second of wall time) on one core, for the first 6 seconds of each synthetic
+stereo program at 128 kbps and 44.1 kHz unless noted:
 
 | Program                              | Intel NUC7 (i5-7260U) | Raspberry Pi 5 |
 |--------------------------------------|-----------------------|----------------|
-| tonal (a few partials)               | 25.7x                 | 16.8x          |
-| tone plus low-level noise            | 2.4x                  | 1.5x           |
-| transient (click train over a tone)  | 6.7x                  | 4.3x           |
-| broadband noise                      | 1.7x                  | 1.1x           |
-| broadband noise, 32 kbps at 48 kHz   | 3.0x                  | 2.0x           |
+| tonal (a few partials)               | 69.8x                 | 38.8x          |
+| tone plus low-level noise            | 41.5x                 | 24.9x          |
+| transient (click train over a tone)  | 59.0x                 | 33.6x          |
+| broadband noise                      | 42.8x                 | 25.4x          |
+| broadband noise, 32 kbps at 48 kHz   | 38.3x                 | 23.2x          |
 
-Broadband noise is close to the worst case for this encoder. CI runs a
-throughput gate (`task throughput:gate`) that fails when an encoder change drops
-any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
-
-### Coders
-
-The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. In each pass it raises the bands over their masking threshold together, each by the scalefactor steps its measured quantization noise needs, up to the band's scalefactor limit; a band at its limit takes a scalefactor scale step (which is all that pass does) or a subblock gain step (which is all its short window gets that pass) instead, and a band with no step left is given up. It stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
-
-On 10 files (4 quiet mono field recordings, a stereo mix and 5 stereo test signals) at 64, 96 and 128 kbps, on one core of an idle i5-7260U, `CoderFast` encodes 3.4 times faster than `CoderExhaustive` (geometric mean), from 1.0 times on material that needs no noise shaping to 15.7 times on dense stereo. The slowest case for `CoderExhaustive`, stereo noise at 96 kbps, runs at 2.5x realtime, and `CoderFast` encodes it at 39.6x. By material class and bitrate (12 classes), the mean ViSQOL score of `CoderFast` ranges from 0.17 MOS below to 1.23 MOS above that of `CoderExhaustive`.
+Broadband noise is close to the worst case for this encoder. On four files
+(three recordings and a stereo noise signal) at 64 and 128 kbps, on one core of
+an idle i5-7260U, ffmpeg's libmp3lame is up to 2.2 times faster than go-mp3,
+and go-mp3 is slightly faster on a very quiet recording. CI runs a throughput gate (`task throughput:gate`)
+that fails when an encoder change drops any of its programs below its realtime
+floor (realtime itself for the dense programs, the bound for live capture).
 
 ## Audio quality
 
 go-mp3 is the newest and least-tuned encoder in this family. It reproduces the
 waveform faithfully (high SNR), but its psychoacoustic model is less mature than
-LAME's, so its PEAQ score can trail LAME, most visibly on dense material and at
-low bitrate. At 128 kbps on typical content the two are close; the gap widens as
-the bitrate drops, and go-mp3 is slower than LAME. The encoder is actively being
-tuned, and the harness below measures it against LAME on every run.
+LAME's, so its PEAQ score trails LAME's. The encoder is actively being tuned,
+and the harness below measures it against LAME on every run.
 
 Quality is measured objectively, not by ear: real 48 kHz recordings are encoded,
 decoded, and scored against the original.
@@ -188,19 +168,17 @@ decoded, and scored against the original.
 - SNR and spectral distance (dB): raw fidelity. A high SNR alone does not
   guarantee good perceived quality.
 
-Snapshot (2026-09-05), 128 kbps, decoded output scored against the source:
+Snapshot (2026-12-05, LAME 3.101 beta 3), 128 kbps, decoded output scored
+against the source:
 
 | Clip              | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
 |-------------------|----------------------|--------------------|
-| nature soundscape | 4.66 / -0.91         | 4.62 / -0.06       |
-| pygmy owl         | 4.47 / -0.13         | 4.38 / -0.11       |
+| nature soundscape | 4.61 / -0.81         | 4.52 / 0.02        |
+| pygmy owl         | 4.38 / -0.97         | 4.14 / 0.11        |
 
-The snapshot was taken with the search `mp3.CoderExhaustive` now names. The
-Coders part of [Encoder speed](#encoder-speed) has headline figures for
-`CoderFast`.
-
-ViSQOL sometimes favours go-mp3 while PEAQ favours LAME; the PEAQ gap is the
-honest signal that go-mp3's noise shaping still lags LAME. This is a small
+ViSQOL favours go-mp3 on both clips while PEAQ favours LAME by about one grade
+(0.8 and 1.1 ODG); the PEAQ gap is the honest signal that go-mp3's noise
+shaping still lags LAME. This is a small
 directional sample, not a full benchmark; results vary with material and
 bitrate. The harness below reproduces this against a full corpus, and a
 lame-free CI regression gate (`task quality:gate`) guards go-mp3's own
@@ -236,15 +214,14 @@ and a case fails when either stream decodes at another rate.
 Flags reach the tool after `--` when going through task (`task quality --
 -bitrates 128`), or directly with `go run`. `-corpus DIR` adds your own WAV
 files, each measured only at its own sample rate, so include that rate in
-`-rates` or the file is skipped. `-bitrates`, `-rates`, `-programs` and `-coders` shape
+`-rates` or the file is skipped. `-bitrates`, `-rates` and `-programs` shape
 the grid, `-seconds` sets the program length, `-keep` retains the
 intermediate MP3 and WAV files under the work directory, `-reference` picks the
 reference encoder, `-lame`, `-visqol` and `-peaq` take explicit binary paths,
 and `-out` and `-json` redirect the two reports. To compare both producers,
 run twice (`-reference lame` and `-reference ffmpeg`) with distinct `-out` and
 `-json` paths. The default grid is the 11 synthetic programs at 44.1 kHz and
-128/192/256/320 kbps, 6 seconds each, under the default coder
-(`-coders exhaustive,fast` measures both). `task quality:smoke` runs the same
+128/192/256/320 kbps, 6 seconds each. `task quality:smoke` runs the same
 end-to-end check CI runs.
 
 ## Streaming decoder (package pcm)

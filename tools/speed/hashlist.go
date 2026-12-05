@@ -13,29 +13,26 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/enc"
 )
 
 // hashEntry is one case of the reference list. Its identity is (Name, Secs,
-// Kbps, Coder); nothing else in the list or the corpus directory affects it.
+// Kbps); nothing else in the list or the corpus directory affects it.
 type hashEntry struct {
 	Name   string
 	InSHA  string // SHA-256 of the WAV file
 	Secs   int    // the -secs value; 0 means the whole file
 	Kbps   int
-	Coder  mp3.Coder
 	OutSHA string // SHA-256 of the encoded stream
 }
 
 func (e hashEntry) String() string {
-	return fmt.Sprintf("%s %s %d %d %s %s", e.Name, e.InSHA, e.Secs, e.Kbps, coderName(e.Coder), e.OutSHA)
+	return fmt.Sprintf("%s %s %d %d %s", e.Name, e.InSHA, e.Secs, e.Kbps, e.OutSHA)
 }
 
 type entryKey struct {
 	name       string
 	secs, kbps int
-	coder      mp3.Coder
 }
 
 // validName reports whether name can be a list entry's first field: a plain
@@ -74,9 +71,9 @@ func parseHashList(r io.Reader) ([]hashEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
-		k := entryKey{e.Name, e.Secs, e.Kbps, e.Coder}
+		k := entryKey{e.Name, e.Secs, e.Kbps}
 		if seen[k] {
-			return nil, fmt.Errorf("line %d: duplicate case %s %d %d %s", line, e.Name, e.Secs, e.Kbps, coderName(e.Coder))
+			return nil, fmt.Errorf("line %d: duplicate case %s %d %d", line, e.Name, e.Secs, e.Kbps)
 		}
 		seen[k] = true
 		entries = append(entries, e)
@@ -92,10 +89,10 @@ func parseHashList(r io.Reader) ([]hashEntry, error) {
 
 func parseEntry(text string) (hashEntry, error) {
 	f := strings.Fields(text)
-	if len(f) != 6 {
-		return hashEntry{}, fmt.Errorf("want 6 fields, got %d", len(f))
+	if len(f) != 5 {
+		return hashEntry{}, fmt.Errorf("want 5 fields, got %d", len(f))
 	}
-	e := hashEntry{Name: f[0], InSHA: f[1], OutSHA: f[5]}
+	e := hashEntry{Name: f[0], InSHA: f[1], OutSHA: f[4]}
 	if !validName(e.Name) {
 		return hashEntry{}, fmt.Errorf("%q is not a plain file name", e.Name)
 	}
@@ -109,26 +106,21 @@ func parseEntry(text string) (hashEntry, error) {
 	if e.Kbps, err = strconv.Atoi(f[3]); err != nil || !enc.ValidBitrateKbps(e.Kbps) {
 		return hashEntry{}, fmt.Errorf("kbps %q is not %s", f[3], legalKbps)
 	}
-	var ok bool
-	if e.Coder, ok = coderByName(f[4]); !ok {
-		return hashEntry{}, fmt.Errorf("coder %q is not %s", f[4], legalCoders())
-	}
 	return e, nil
 }
 
-// encodeHash encodes pcm at kbps with coder and returns the stream's hash.
-func encodeHash(pcm [][]float32, rate, kbps int, coder mp3.Coder) (string, error) {
-	stream, _, err := encodeStream(pcm, rate, kbps, coder, nil)
+// encodeHash encodes pcm at kbps and returns the stream's hash.
+func encodeHash(pcm [][]float32, rate, kbps int) (string, error) {
+	stream, _, err := encodeStream(pcm, rate, kbps, nil)
 	if err != nil {
 		return "", err
 	}
 	return hashHex(stream), nil
 }
 
-// runRecord prints one list line per input, bitrate and coder. The output is
-// meant to be appended to a list, so it carries no header; the entries'
-// identity is the base name, hence two inputs sharing one are an error. An
-// interrupt stops
+// runRecord prints one list line per input and bitrate. The output is meant
+// to be appended to a list, so it carries no header; the entries' identity is
+// the base name, hence two inputs sharing one are an error. An interrupt stops
 // it before the next bitrate with exit 3, after the lines already printed, and
 // a line that cannot be written stops it with exit 1.
 func runRecord(ctx context.Context, o *options, stdout, stderr io.Writer) int {
@@ -161,19 +153,17 @@ func runRecord(ctx context.Context, o *options, stdout, stderr io.Writer) int {
 			if ctx.Err() != nil {
 				return exitInterrupted
 			}
-			for _, coder := range o.coders {
-				sum, err := encodeHash(pcm, w.rate, kbps, coder)
-				if err != nil {
-					logf(stderr, "%s at %d kbps (%s): %v\n", name, kbps, coderName(coder), err)
-					failed++
-					continue
-				}
-				// The list is the product of this mode: a write that fails must
-				// not end in exit 0 with a shorter list that still parses.
-				if _, err := fmt.Fprintln(stdout, hashEntry{name, w.inSHA, o.secs, kbps, coder, sum}); err != nil {
-					logf(stderr, "speed: writing the list: %v\n", err)
-					return exitFailed
-				}
+			sum, err := encodeHash(pcm, w.rate, kbps)
+			if err != nil {
+				logf(stderr, "%s at %d kbps: %v\n", name, kbps, err)
+				failed++
+				continue
+			}
+			// The list is the product of this mode: a write that fails must
+			// not end in exit 0 with a shorter list that still parses.
+			if _, err := fmt.Fprintln(stdout, hashEntry{name, w.inSHA, o.secs, kbps, sum}); err != nil {
+				logf(stderr, "speed: writing the list: %v\n", err)
+				return exitFailed
 			}
 		}
 	}
@@ -250,7 +240,7 @@ func (c *inputCache) verify(corpus string, e *hashEntry) (status, detail string)
 	if err != nil {
 		return statusError, ": " + err.Error()
 	}
-	got, err := encodeHash(c.cutPCM(w, e.Secs), w.rate, e.Kbps, e.Coder)
+	got, err := encodeHash(c.cutPCM(w, e.Secs), w.rate, e.Kbps)
 	switch {
 	case err != nil:
 		return statusError, ": " + err.Error()
@@ -284,7 +274,7 @@ func runCheck(ctx context.Context, o *options, stdout, stderr io.Writer) int {
 		e := &entries[i]
 		status, detail := cache.verify(o.corpus, e)
 		counts[status]++
-		logf(stdout, "%s %s %d %d %s%s\n", status, e.Name, e.Secs, e.Kbps, coderName(e.Coder), detail)
+		logf(stdout, "%s %s %d %d%s\n", status, e.Name, e.Secs, e.Kbps, detail)
 	}
 	logf(stdout, "checked %d cases: %d %s, %d %s, %d %s, %d %s, %d %s\n", len(entries),
 		counts[statusOK], statusOK, counts[statusMismatch], statusMismatch, counts[statusError], statusError,

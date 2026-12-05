@@ -1,8 +1,7 @@
 package enc
 
-// codingMemo remembers, for one outer-loop call (outerLoop or outerLoopFast),
-// the per-band noise of every scalefactor state the call has coded. An outer
-// loop revisits states (every futility rollback returns to the best pass, and
+// codingMemo remembers, for one outer-loop call, the per-band noise of every
+// scalefactor state the call has coded. An outer loop revisits states (every futility rollback returns to the best pass, and
 // the steps that follow can retrace earlier ones), and within one call the spectrum, the layout, the
 // block type and the bit budget are fixed, so the coding, and with it the
 // noise, is a function of the scalefactor state alone: a revisit can take its
@@ -29,7 +28,7 @@ type codingMemo struct {
 	key   [outerLoopMaxIters]scfKey
 	noise [outerLoopMaxIters][39]float64
 
-	// gain is the global gain each state's coding chose. outerLoopFast's
+	// gain is the global gain each state's coding chose. The outer loop's
 	// exact step needs the judged pass's own gain, and after a recall gc still
 	// holds the last coded state's.
 	gain [outerLoopMaxIters]uint8

@@ -167,11 +167,11 @@ func memoDenseCase(seed uint64) (c memoCase) {
 
 // memoCapCase builds a long granule whose only demanding bands are a few
 // upper ones (scalefactor cap 7) with thresholds no amplification reaches.
-// They climb to the cap together, so the scalefac_scale switch is tried for
-// one band, found futile and rolled back, and tried again for another band:
-// the same scalefactor state, the second time served from the memo and, when
-// it helps that band, accepted as the best pass. That is the path on which
-// outerLoop codes a state again because its coding is needed.
+// They climb to the cap together, so the loop tries the scalefac_scale
+// switch; at a patience longer than loopPatience it can roll back and reach
+// the same scalefactor state again, served from the memo and, when it helps,
+// accepted as the best pass. That is the path on which outerLoop codes a state
+// again because its coding is needed.
 func memoCapCase(seed uint64) (c memoCase) {
 	s := seed*0x9E3779B97F4A7C15 + 7
 	r := func() float64 { return testsignal.LCG(&s) }
@@ -190,15 +190,15 @@ func memoCapCase(seed uint64) (c memoCase) {
 	return c
 }
 
-// memoMatchesRecompute runs loop on c with memo and without one and fails
-// unless both return the same coding and iteration count, which it returns.
-// memo keeps the first run's counters.
-func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) int {
+// memoMatchesRecompute runs outerLoop at patience on c with memo and without
+// one and fails unless both return the same coding and iteration count, which
+// it returns. memo keeps the first run's counters.
+func memoMatchesRecompute(t *testing.T, patience int, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) int {
 	t.Helper()
 	var got, gotBest, want, wantBest granuleCoding
 	got.blockType, want.blockType = c.blockType, c.blockType
-	gotIters := loop(&c.xr, &c.xmin, c.budget, c.lay, &got, &gotBest, qc, memo)
-	wantIters := loop(&c.xr, &c.xmin, c.budget, c.lay, &want, &wantBest, qc, nil)
+	gotIters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &got, &gotBest, qc, memo, patience)
+	wantIters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &want, &wantBest, qc, nil, patience)
 	if got != want || gotIters != wantIters {
 		t.Fatalf("%s seed %d: with the memo iters=%d gain=%d part23=%d, without iters=%d gain=%d part23=%d (ix equal: %v, sf equal: %v)",
 			name, seed, gotIters, got.globalGain, got.part23Length, wantIters, want.globalGain, want.part23Length, got.ix == want.ix, got.sf == want.sf)
@@ -206,58 +206,46 @@ func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed ui
 	return gotIters
 }
 
-// TestOuterLoopMemoMatchesRecompute requires each outer loop with a coding
+// TestOuterLoopMemoMatchesRecompute requires the outer loop with a coding
 // memo to return the same coding and iteration count as without one, on
 // granules that revisit scalefactor states. The memo and the quantization
 // cache are shared by every case, as the Encoder shares them between
 // granule-channels and frames.
 func TestOuterLoopMemoMatchesRecompute(t *testing.T) {
-	for _, l := range testLoops {
-		t.Run(l.name, func(t *testing.T) {
-			memo, qc := new(codingMemo), new(quantCache)
-			for seed := uint64(1); seed <= 600; seed++ {
-				c := memoDenseCase(seed)
-				memoMatchesRecompute(t, l.run, "dense", seed, &c, qc, memo)
-			}
-		})
+	memo, qc := new(codingMemo), new(quantCache)
+	for seed := uint64(1); seed <= 600; seed++ {
+		c := memoDenseCase(seed)
+		memoMatchesRecompute(t, loopPatience, "dense", seed, &c, qc, memo)
 	}
 }
 
-// memoRecodeSeeds are memoCapCase seeds whose run accepts a state served from
-// the memo as its final best pass while gc still holds a different state's
-// lines, so the result is right only if outerLoop codes the accepted state
-// again. They were found by removing that recode and keeping the seeds whose
-// result then changed; a change to the amplification rule needs them found
-// again the same way.
-var memoRecodeSeeds = []uint64{46920, 58386, 63553, 63824, 68783, 76137, 116283}
+// memoRecodeSeeds are memoCapCase seeds whose run at longPatience accepts a
+// state served from the memo as its final best pass while gc still holds a
+// different state's lines, so the result is right only if outerLoop codes the
+// accepted state again. They were found by removing that recode and keeping
+// the seeds whose result then changed and that also reach the scalefac_scale
+// switch at loopPatience (TestOuterLoopClimbsToTheSlenCap); a change to the
+// amplification rule needs them found again the same way.
+var memoRecodeSeeds = []uint64{3933, 9659, 17371, 20703, 24488, 25670, 28034}
 
-// TestOuterLoopMemoRecodesAcceptedState requires the coding an outer loop
+// TestOuterLoopMemoRecodesAcceptedState requires the coding the outer loop
 // returns to be the coding of the winning scalefactor state when that state
-// was served from the memo on the iteration that accepted it. outerLoop codes
-// a state again on every memoRecodeSeeds case; outerLoopFast takes other
-// paths through the same cases, so it must do so on at least one. The fast
-// leg runs fastLongPatience: at fastLoopPatience no recalled pass is ever
-// accepted, so the recode is unreachable there.
+// was served from the memo on the iteration that accepted it, and requires
+// every memoRecodeSeeds case to code a state again. It runs at longPatience:
+// at loopPatience no recalled pass is ever accepted, so the recode is
+// unreachable there.
 func TestOuterLoopMemoRecodesAcceptedState(t *testing.T) {
-	for _, l := range testLoops {
-		t.Run(l.name, func(t *testing.T) {
-			memo, qc := new(codingMemo), new(quantCache)
-			need := 1 // outerLoopFast takes its own paths through these cases
-			if l.name == nameExhaustive {
-				need = len(memoRecodeSeeds)
-			}
-			recoded := 0
-			for _, seed := range memoRecodeSeeds {
-				c := memoCapCase(seed)
-				memoMatchesRecompute(t, l.long, "cap", seed, &c, qc, memo)
-				if memo.codings != memo.n {
-					recoded++
-				}
-			}
-			if recoded < need {
-				t.Fatalf("%d of %d cap seeds coded a state again, want at least %d: the cases no longer reach the path under test", recoded, len(memoRecodeSeeds), need)
-			}
-		})
+	memo, qc := new(codingMemo), new(quantCache)
+	recoded := 0
+	for _, seed := range memoRecodeSeeds {
+		c := memoCapCase(seed)
+		memoMatchesRecompute(t, longPatience, "cap", seed, &c, qc, memo)
+		if memo.codings != memo.n {
+			recoded++
+		}
+	}
+	if recoded < len(memoRecodeSeeds) {
+		t.Fatalf("%d of %d cap seeds coded a state again, want all: the cases no longer reach the path under test", recoded, len(memoRecodeSeeds))
 	}
 }
 
@@ -274,7 +262,7 @@ func TestOuterLoopMemoCodesEachStateOnce(t *testing.T) {
 		c := memoDenseCase(seed)
 		var gc, best granuleCoding
 		gc.blockType = c.blockType
-		iters += outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+		iters += outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, loopPatience)
 		states += memo.n
 		if memo.codings != memo.n {
 			t.Fatalf("seed %d: %d codeGranule calls for %d distinct states", seed, memo.codings, memo.n)

@@ -29,7 +29,7 @@ var testLoops = []struct {
 }
 
 // fastLongPatience runs outerLoopFast with a patience as long as the loop. At
-// fastLoopPatience no amplification follows a rollback, so the steps taken from
+// fastLoopPatience nothing is coded after a rollback, so the steps taken from
 // a recalled pass and the recode of an accepted recalled pass need a longer
 // patience to be reached.
 func fastLongPatience(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int {

@@ -50,7 +50,7 @@ const (
 )
 
 // DefaultCoder is the coder a zero EncoderConfig.Coder selects. Naming a
-// coder keeps its search; no coder keeps the bytes of an earlier release.
+// coder keeps its search; it does not promise the bytes of an earlier release.
 const DefaultCoder = CoderFast
 
 // kind maps a public Coder to the internal one, resolving the zero value to

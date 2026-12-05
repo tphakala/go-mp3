@@ -17,15 +17,17 @@ const (
 // any of them.
 type outerLoopFunc func(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int
 
-// testLoops are the outer loops, named as the coders that run them.
+// testLoops are the outer loops, named as the coders that run them. long is
+// the same loop for tests of the memo paths that fastLoopPatience never
+// reaches: outerLoop itself, and outerLoopFast at fastLongPatience.
 var testLoops = []struct {
-	name string
-	run  outerLoopFunc
+	name      string
+	run, long outerLoopFunc
 }{
-	{nameExhaustive, outerLoop},
+	{nameExhaustive, outerLoop, outerLoop},
 	{nameFast, func(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int {
 		return outerLoopFast(xr, xmin, budgetBits, lay, gc, best, qc, memo, fastLoopPatience)
-	}},
+	}, fastLongPatience},
 }
 
 // fastLongPatience runs outerLoopFast with a patience as long as the loop. At
@@ -34,16 +36,6 @@ var testLoops = []struct {
 // patience to be reached.
 func fastLongPatience(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int {
 	return outerLoopFast(xr, xmin, budgetBits, lay, gc, best, qc, memo, outerLoopMaxIters)
-}
-
-// testLoopsLongPatience are testLoops with the fast loop at fastLongPatience,
-// for tests of the memo paths that fastLoopPatience never reaches.
-var testLoopsLongPatience = []struct {
-	name string
-	run  outerLoopFunc
-}{
-	{nameExhaustive, outerLoop},
-	{nameFast, fastLongPatience},
 }
 
 // testCoders are the rate-control coders as internal coder kinds, named as the
@@ -185,12 +177,12 @@ func TestExactSteps(t *testing.T) {
 				continue
 			}
 			gg := gmin + r(255-gmin)
-			off := 0
+			next := 0
 			for b := range lay.nScf {
-				w := lay.width[b]
+				off, w := next, lay.width[b]
+				next += w
 				lim := slenCap(b, lay) - sf.scf[b]
 				if lim < 1 {
-					off += w
 					continue // exactSteps' precondition: the band is below its cap
 				}
 				got := exactSteps(qc, b, off, w, &sf, lay, gg, c.xmin[b])
@@ -219,7 +211,6 @@ func TestExactSteps(t *testing.T) {
 				if lay.short && sf.subblockGain[lay.win[b]] > 0 {
 					subblock++
 				}
-				off += w
 			}
 		}
 	}

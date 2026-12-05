@@ -233,9 +233,11 @@ func (c *quantCache) noiseOf(gc *granuleCoding, lay *bandLayout, noise *[39]floa
 // entry if they are not cached yet. It needs no coding: the row and its noise
 // are functions of (band, k) within one reset.
 func (c *quantCache) bandNoiseAt(b, off, w, k int) float64 {
-	c.ensure(b, off, w, k)
+	// A remembered noise implies the row was filled since the last reset
+	// (fillRowNoise reads it), so only a miss needs ensure.
 	n, ok := c.rowNoiseHit(b, k)
 	if !ok {
+		c.ensure(b, off, w, k)
 		n = c.fillRowNoise(b, off, w, k)
 	}
 	return n

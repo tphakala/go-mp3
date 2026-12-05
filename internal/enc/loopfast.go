@@ -165,10 +165,10 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // than gg and a band can still miss its threshold; the next iteration
 // continues from there.
 func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
-	lim := slenCap(b, lay) - sf.scf[b]
 	if gg >= 255 {
 		return 1
 	}
+	lim := slenCap(b, lay) - sf.scf[b]
 	step := 2 * (sf.scalefacScale + 1)
 	e := sf.bandExtraQuarters(b, lay)
 	for d := 1; d < lim; d++ {

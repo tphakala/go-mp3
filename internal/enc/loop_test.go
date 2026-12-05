@@ -377,7 +377,7 @@ func TestOuterLoopPreflagReexpression(t *testing.T) {
 // escapes, matching the rest of the package's zero-alloc discipline
 // (alloc_test.go's TestEncodeSteadyStateAllocs).
 func TestOuterLoopAllocs(t *testing.T) {
-	for i, l := range testLoops {
+	for _, l := range testLoops {
 		t.Run(l.name, func(t *testing.T) {
 			// A moderately loud, easily-satisfied spectrum: the loop converges in
 			// a handful of iterations (not the cap), so 20 measured runs stay
@@ -407,7 +407,7 @@ func TestOuterLoopAllocs(t *testing.T) {
 			// The memo's paths: a granule that revisits scalefactor states and codes
 			// one of them again. outerLoopFast reaches the recode only at a
 			// longer patience than fastLoopPatience.
-			run := testLoopsLongPatience[i].run
+			run := l.long
 			var c memoCase
 			for _, seed := range memoRecodeSeeds {
 				c = memoCapCase(seed)

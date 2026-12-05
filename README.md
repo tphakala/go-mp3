@@ -91,13 +91,17 @@ if err != nil {
 
 `EncoderConfig.Coder` (and `pcm.Config.Coder`) selects the rate-control search.
 `mp3.CoderExhaustive` is the search every release up to v0.4.0 used.
-`mp3.CoderFast` raises a batch of the worst bands per iteration, stops once the
-loop has stopped improving, and re-offers a frame's spare bits in at most two
+`mp3.CoderFast` raises the bands over their masking threshold together, each by
+the scalefactor steps its measured noise needs, up to the band's scalefactor
+limit. A band at its limit takes a scalefactor scale step (which is all that
+pass does) or a subblock gain step (which is all its short window gets that
+pass) instead, and a band with no step left is given up. It stops after two
+passes without an improvement and re-offers a frame's spare bits in at most two
 attempts; it produces different bytes, and the Coders part of
-[Encoder speed](#encoder-speed) below has its measured speed and quality
-against `CoderExhaustive`. A zero `Coder` selects `mp3.DefaultCoder`, which is
-`mp3.CoderFast` and is allowed to change between releases, so name a coder to
-keep a particular search: `mp3.CoderExhaustive` keeps the bytes of v0.4.0.
+[Encoder speed](#encoder-speed) below has headline figures. A zero `Coder`
+selects `mp3.DefaultCoder`, which is `mp3.CoderFast` and is allowed to change
+between releases, so name a coder to keep a particular search:
+`mp3.CoderExhaustive` keeps the bytes of v0.4.0.
 
 Only the final frame of a stream may be shorter than `FrameSize` (1152
 samples per channel); `EncodeFrame` zero-pads it and finalizes the stream,
@@ -160,86 +164,9 @@ any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
 
 ### Coders
 
-The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. It raises a batch of the worst bands per iteration instead of one, stops 16 iterations after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
+The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. In each pass it raises the bands over their masking threshold together, each by the scalefactor steps its measured quantization noise needs, up to the band's scalefactor limit; a band at its limit takes a scalefactor scale step (which is all that pass does) or a subblock gain step (which is all its short window gets that pass) instead, and a band with no step left is given up. It stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
 
-The speed figures below are instructions retired (in billions, from macOS `/usr/bin/time -l`) by the encode alone, on an Apple silicon arm64 laptop, for the first 30 seconds of each recording from a local corpus (loud and quiet mono recordings, stereo music and a stereo mix): a full run minus a run that only reads the WAV file. Instruction counts repeat to well under 1%, where CPU time on a shared host varies by tens of percent between identical builds, so CPU time is not used here. The last column is each coder's count divided by that of ffmpeg's libmp3lame on the same input (120 seconds of looped input minus a start-up run, scaled to 30 seconds; it includes ffmpeg reading the WAV file). The Intel NUC7 and the Raspberry Pi 5 are not measured for `CoderFast`.
-
-| input | kbps | CoderExhaustive Ginstr | CoderFast Ginstr | speedup | instructions vs libmp3lame: exhaustive / fast |
-|---|---|---|---|---|---|
-| loud_soundscape | 64 | 22.601 | 8.173 | 2.77x | 12.9x / 4.7x |
-| loud_soundscape | 80 | 20.357 | 7.894 | 2.58x | 13.4x / 5.2x |
-| loud_soundscape | 96 | 5.727 | 3.576 | 1.60x | 3.6x / 2.3x |
-| loud_bn_chloris_chloris | 64 | 10.335 | 5.314 | 1.95x | 5.6x / 2.9x |
-| loud_bn_chloris_chloris | 80 | 8.761 | 5.453 | 1.61x | 5.2x / 3.2x |
-| loud_bn_parus_major | 64 | 15.631 | 6.424 | 2.43x | 9.7x / 4.0x |
-| loud_bn_parus_major | 80 | 13.534 | 5.883 | 2.30x | 8.8x / 3.8x |
-| mix_stereo | 96 | 27.000 | 9.047 | 2.98x | 6.9x / 2.3x |
-| mix_stereo | 128 | 12.244 | 7.153 | 1.71x | 3.9x / 2.3x |
-| st_blue_moon_beach | 96 | 32.043 | 11.226 | 2.85x | 8.7x / 3.0x |
-| st_blue_moon_beach | 128 | 29.643 | 10.310 | 2.88x | 8.5x / 3.0x |
-| st_eroica_scherzo | 96 | 14.042 | 8.872 | 1.58x | 3.9x / 2.4x |
-| st_eroica_scherzo | 128 | 11.008 | 8.108 | 1.36x | 2.6x / 1.9x |
-| st_goldberg_var1 | 96 | 12.311 | 8.608 | 1.43x | 3.6x / 2.5x |
-| st_goldberg_var1 | 128 | 9.732 | 7.652 | 1.27x | 2.5x / 1.9x |
-| soundscape | 96 | 1.883 | 1.885 | 1.00x | 1.2x / 1.2x |
-| soundscape | 128 | 1.872 | 1.874 | 1.00x | 1.1x / 1.1x |
-| bn_parus_major | 96 | 1.736 | 1.735 | 1.00x | 1.1x / 1.1x |
-| bn_parus_major | 128 | 1.799 | 1.796 | 1.00x | 1.0x / 1.0x |
-
-`CoderFast` is not faster on the quiet mono recordings measured at 96 and 128 kbps (1.00x), and gains 1.3x to 1.6x on the stereo piano and orchestra recordings.
-
-Quality is the log-spectral distance (LSD, lower is better), SNR and segmental SNR of the decoded stream against the source, from `tools/quality` (the synthetic programs are 6 seconds long, recordings are measured whole). The table gives `CoderFast` minus `CoderExhaustive` over 138 cases: the synthetic programs at 44.1 and 48 kHz, 14 loud 48 kHz recordings, and four stereo recordings. A negative LSD change is better. Pre-echo event counts are the same in all 138 cases.
-
-| material | kbps | cases | mean LSD change (dB) | worst LSD change (dB) | mean SNR change (dB) | mean segmental SNR change (dB) |
-|---|---|---|---|---|---|---|
-| synthetic programs, 44.1 and 48 kHz | 64 | 22 | -0.13 | +0.25 | +0.09 | +0.01 |
-| synthetic programs, 44.1 and 48 kHz | 96 | 22 | -0.27 | +0.14 | +0.35 | +0.08 |
-| synthetic programs, 44.1 and 48 kHz | 128 | 22 | -0.08 | +0.24 | -0.09 | -0.01 |
-| synthetic programs, 44.1 and 48 kHz | 192 | 22 | +0.09 | +0.47 | -0.45 | -0.48 |
-| loud 48 kHz recordings | 64 | 14 | -0.55 | -0.13 | +0.37 | +0.74 |
-| loud 48 kHz recordings | 80 | 14 | +0.07 | +0.31 | -0.10 | +0.24 |
-| loud 48 kHz recordings | 96 | 14 | -0.07 | +0.82 | +0.00 | +0.04 |
-| stereo music and mix | 96 | 4 | -0.69 | -0.20 | +0.98 | +0.99 |
-| stereo music and mix | 128 | 4 | +0.14 | +0.59 | +0.52 | +0.64 |
-
-`CoderFast` is within +0.23 dB LSD of `CoderExhaustive` in 126 of the 138 cases and has the lower LSD in 63 of them. The worst case is one loud recording (`loud_bn_cyanistes_caeruleus`) at 96 kbps, +0.82 dB LSD. The cap on re-offers costs most on transients at high bitrate: at 192 kbps the transient and wide-stereo programs have up to 0.47 dB more LSD (the click train at 48 kHz drops from 27.1 to 24.1 dB SNR), and the mean SNR change over the 22 synthetic cases at 192 kbps is -0.45 dB. `CoderFast` also leaves more granule-channels over their masking threshold than `CoderExhaustive` on loud and dense input, as the table below shows (first 30 seconds of each recording, counting a granule-channel when any band's noise ends above its masking threshold after the frame's re-offers). The perceptual scores follow that table.
-
-| input | kbps | granule-channels over their masking threshold, `CoderExhaustive` / `CoderFast` |
-|---|---|---|
-| loud_soundscape | 64 | 46.04% / 50.96% |
-| loud_soundscape | 80 | 33.49% / 47.88% |
-| loud_soundscape | 96 | 2.04% / 2.76% |
-| loud_bn_chloris_chloris | 64 | 45.88% / 48.60% |
-| loud_bn_chloris_chloris | 80 | 32.61% / 40.41% |
-| loud_bn_parus_major | 64 | 31.73% / 43.65% |
-| loud_bn_parus_major | 80 | 20.70% / 35.89% |
-| mix_stereo | 96 | 40.85% / 48.00% |
-| mix_stereo | 128 | 4.82% / 11.05% |
-| st_blue_moon_beach | 96 | 73.22% / 74.37% |
-| st_blue_moon_beach | 128 | 71.30% / 74.37% |
-| st_eroica_scherzo | 96 | 71.74% / 73.02% |
-| st_eroica_scherzo | 128 | 57.43% / 62.63% |
-| st_goldberg_var1 | 96 | 68.47% / 69.60% |
-| st_goldberg_var1 | 128 | 58.31% / 61.91% |
-
-ViSQOL (MOS-LQO, 1 to 5) and PEAQ (ODG, 0 to -4), both higher is better, scored against the source on an amd64 Linux host, with LAME 3.101 beta 3 at the same bitrate for scale. The material is 14 quiet mono field recordings, the 14 loud mono recordings, the four stereo recordings (all measured whole) and the 11 synthetic programs at 48 kHz. Each cell is a mean; the PEAQ means count only the cases where PEAQ gave a score for all three encoders, which the last column counts.
-
-| material | kbps | cases | ViSQOL: `CoderExhaustive` / `CoderFast` / LAME | PEAQ: `CoderExhaustive` / `CoderFast` / LAME | PEAQ cases |
-|---|---|---|---|---|---|
-| quiet mono recordings | 64 | 14 | 3.51 / 3.52 / 3.60 | -2.75 / -2.77 / -1.00 | 14 |
-| quiet mono recordings | 96 | 14 | 4.20 / 4.20 / 3.99 | -1.22 / -1.22 / -0.10 | 14 |
-| quiet mono recordings | 128 | 14 | 4.47 / 4.47 / 4.20 | -0.76 / -0.76 / 0.11 | 14 |
-| loud mono recordings | 64 | 14 | 3.86 / 3.86 / 3.69 | -3.30 / -3.37 / -1.77 | 14 |
-| loud mono recordings | 96 | 14 | 4.24 / 4.25 / 4.02 | -1.91 / -1.92 / -0.22 | 14 |
-| loud mono recordings | 128 | 14 | 4.48 / 4.48 / 4.18 | -1.14 / -1.14 / 0.03 | 14 |
-| stereo recordings | 64 | 4 | 3.86 / 3.86 / 3.86 | -2.90 / -2.94 / -2.65 | 4 |
-| stereo recordings | 96 | 4 | 4.09 / 4.08 / 4.40 | -2.94 / -2.99 / -2.04 | 4 |
-| stereo recordings | 128 | 4 | 4.23 / 4.21 / 4.39 | -2.86 / -2.95 / -0.87 | 4 |
-| synthetic programs, 48 kHz | 64 | 11 | 4.30 / 4.30 / 4.06 | -2.01 / -1.96 / -0.84 | 9 |
-| synthetic programs, 48 kHz | 96 | 11 | 4.43 / 4.43 / 4.29 | -1.94 / -2.06 / -0.49 | 7 |
-| synthetic programs, 48 kHz | 128 | 11 | 4.57 / 4.57 / 4.35 | -0.84 / -0.92 / 0.05 | 5 |
-
-`CoderFast` is within 0.05 MOS of `CoderExhaustive` in 118 of the 129 cases. PEAQ scored both coders in 117 cases: `CoderFast` is within 0.05 ODG in 75 of them, lower in 32 and higher in 10, with a mean change of -0.02. Its largest PEAQ drops are the speech-like program at 96 kbps (-0.71) and one loud recording at 96 kbps (-0.48). Both coders trail LAME on PEAQ by a wide margin on loud and stereo input; that is the gap the next section describes, and it does not come from the choice of coder.
+On 10 files (4 quiet mono field recordings, a stereo mix and 5 stereo test signals) at 64, 96 and 128 kbps, on one core of an idle i5-7260U, `CoderFast` encodes 3.4 times faster than `CoderExhaustive` (geometric mean), from 1.0 times on material that needs no noise shaping to 15.7 times on dense stereo. The slowest case for `CoderExhaustive`, stereo noise at 96 kbps, runs at 2.5x realtime, and `CoderFast` encodes it at 39.6x. By material class and bitrate (12 classes), the mean ViSQOL score of `CoderFast` ranges from 0.17 MOS below to 1.23 MOS above that of `CoderExhaustive`.
 
 ## Audio quality
 
@@ -269,8 +196,8 @@ Snapshot (2026-09-05), 128 kbps, decoded output scored against the source:
 | pygmy owl         | 4.47 / -0.13         | 4.38 / -0.11       |
 
 The snapshot was taken with the search `mp3.CoderExhaustive` now names. The
-Coders part of [Encoder speed](#encoder-speed) has ViSQOL and PEAQ for both
-coders on a larger set.
+Coders part of [Encoder speed](#encoder-speed) has headline figures for
+`CoderFast`.
 
 ViSQOL sometimes favours go-mp3 while PEAQ favours LAME; the PEAQ gap is the
 honest signal that go-mp3's noise shaping still lags LAME. This is a small

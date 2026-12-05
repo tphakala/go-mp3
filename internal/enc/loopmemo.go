@@ -9,9 +9,10 @@ package enc
 // noise from here instead of running the rate loop and the noise measurement
 // again.
 //
-// An entry holds no coding. An outer loop needs the granuleCoding of a
-// revisited state only when that pass becomes its best pass or ends the loop,
-// and then recode codes it again.
+// An entry holds the noise and the global gain the state's coding chose, not
+// the coding. An outer loop needs the granuleCoding of a revisited state only
+// when that pass becomes its best pass or ends the loop, and then recode codes
+// it again.
 //
 // Lifetime: one outer-loop call, like quantCache. begin runs on entry to each
 // outer loop and drops every entry; codeOrRecall panics if the memo is not
@@ -27,6 +28,11 @@ type codingMemo struct {
 	n     int // entries in use
 	key   [outerLoopMaxIters]scfKey
 	noise [outerLoopMaxIters][39]float64
+
+	// gain is the global gain each state's coding chose. outerLoopFast's
+	// exact step needs the judged pass's own gain, and after a recall gc still
+	// holds the last coded state's.
+	gain [outerLoopMaxIters]uint8
 
 	// codings counts the codeGranule calls made through the memo since
 	// begin: one per state coded, plus one per recode. Nothing in the encoder
@@ -74,51 +80,54 @@ func (m *codingMemo) check(xr *[576]float64, lay *bandLayout) {
 }
 
 // codeOrRecall produces the per-band noise of gc.sf's coding for one
-// outer-loop iteration. A state the memo holds is recalled: noise is copied out,
-// gc is left as it was, and the result is true. Any other state is coded into
-// gc with codeGranule, measured with quantCache.noiseFor (the cache's per-band
-// noise where it can serve it, else noiseGranule) and recorded. A scalefactor
-// state packScf cannot pack is coded and not recorded, and so is every state
-// when m is nil.
-func (m *codingMemo) codeOrRecall(xr *[576]float64, huffBudget int, lay *bandLayout, gc *granuleCoding, qc *quantCache, noise *[39]float64) (recalled bool) {
+// outer-loop iteration, and the global gain of that coding. A state the memo
+// holds is recalled: noise and the gain are copied out, gc is left as it was,
+// and recalled is true. Any other state is coded into gc with codeGranule,
+// measured with quantCache.noiseFor (the cache's per-band noise where it can
+// serve it, else noiseGranule) and recorded, and the gain is gc.globalGain. A
+// scalefactor state packScf cannot pack is coded and not recorded, and so is
+// every state when m is nil.
+func (m *codingMemo) codeOrRecall(xr *[576]float64, huffBudget int, lay *bandLayout, gc *granuleCoding, qc *quantCache, noise *[39]float64) (gain int, recalled bool) {
 	var key scfKey
 	keyOK := false
 	if m != nil {
 		m.check(xr, lay)
-		if key, keyOK = packScf(&gc.sf); keyOK && m.get(&key, noise) {
-			return true
+		if key, keyOK = packScf(&gc.sf); keyOK {
+			if g, ok := m.get(&key, noise); ok {
+				return g, true
+			}
 		}
 		m.codings++
 	}
 	codeGranule(xr, huffBudget, lay, gc, qc)
 	qc.noiseFor(xr, gc, lay, noise)
 	if keyOK {
-		m.put(&key, noise)
+		m.put(&key, noise, gc.globalGain)
 	}
-	return false
+	return gc.globalGain, false
 }
 
 // get looks up k and, when the memo holds it, copies its per-band noise into
-// noise.
-func (m *codingMemo) get(k *scfKey, noise *[39]float64) bool {
+// noise and returns its gain.
+func (m *codingMemo) get(k *scfKey, noise *[39]float64) (gain int, ok bool) {
 	for i := range m.n {
 		if m.key[i] == *k {
 			*noise = m.noise[i]
-			return true
+			return int(m.gain[i]), true
 		}
 	}
-	return false
+	return 0, false
 }
 
-// put records noise for k. The table has one slot per outer-loop iteration and
+// put records noise and gain for k. The table has one slot per outer-loop iteration and
 // each outer loop makes at most one put per iteration, so none of its puts finds the
 // table full (it can be full after the last one). The guard keeps put safe for
 // any other caller; a dropped entry only costs a later hit.
-func (m *codingMemo) put(k *scfKey, noise *[39]float64) {
+func (m *codingMemo) put(k *scfKey, noise *[39]float64, gain int) {
 	if m.n == len(m.key) {
 		return
 	}
-	m.key[m.n], m.noise[m.n] = *k, *noise
+	m.key[m.n], m.noise[m.n], m.gain[m.n] = *k, *noise, uint8(gain)
 	m.n++
 }
 

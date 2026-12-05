@@ -277,7 +277,7 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		// then says that gc is not a coding of sf: its lines, regions and gain
 		// are still those of the last state that was coded.
 		var noise [39]float64
-		fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
+		_, fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
 
 		if pendingBand >= 0 {
 			target := pendingBand

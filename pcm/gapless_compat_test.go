@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,8 +128,8 @@ func TestGaplessCompatFfmpegMpg123(t *testing.T) {
 	}
 }
 
-// writeEncoded encodes pcm with cfg and writes the MP3 to path.
-func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) {
+// writeEncoded encodes pcm with cfg, writes the MP3 to path and returns it.
+func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := EncodeInterleaved(&buf, cfg, pcm); err != nil {
@@ -136,6 +138,7 @@ func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) {
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatalf("WriteFile %s: %v", path, err)
 	}
+	return buf.Bytes()
 }
 
 // ffmpegDecodeArgs returns the arguments that make ffmpeg write path's decoded
@@ -212,6 +215,85 @@ func TestGaplessCompatFfmpegLavcTag(t *testing.T) {
 			}
 			if uint64(goN) != info.TotalSamples {
 				t.Errorf("go-mp3 decoded %d samples/ch, Info().TotalSamples = %d", goN, info.TotalSamples)
+			}
+		})
+	}
+}
+
+// chirpBurstS16 returns nPerCh interleaved stereo S16 samples of two chirps,
+// a slowly modulated tone, decaying 2.5 kHz bursts on the left channel and a
+// little shared noise. At 48 kHz stereo 64 kbps the encoder leaves frames whose
+// main data is used to the last bit, with a short Huffman code ending on it.
+// testdata/fixtures/fill48s_64.mp3 is cut from that encode (recipe in
+// scripts/gen-fixtures.sh), so the signal must not change, and its chirp
+// slopes do not scale with nPerCh.
+func chirpBurstS16(nPerCh, sampleRate int) []byte {
+	out := make([]byte, 4*nPerCh)
+	seed := uint32(1)
+	for i := range nPerCh {
+		t := float64(i) / float64(sampleRate)
+		seed = seed*1664525 + 1013904223
+		noise := (float64(seed>>16)/32768 - 1) * 0.04
+		l := 0.35*math.Sin(2*math.Pi*(100*t+395*t*t)) +
+			0.15*math.Sin(2*math.Pi*440*t)*math.Sin(2*math.Pi*0.5*t) + noise
+		if int(t*4)%2 == 1 {
+			l += 0.3 * math.Sin(2*math.Pi*2500*t) * math.Exp(-30*math.Mod(t, 0.25))
+		}
+		r := 0.3*math.Sin(2*math.Pi*(150*t+292*t*t)) + 0.12*math.Sin(2*math.Pi*660*t) + noise
+		binary.LittleEndian.PutUint16(out[4*i:], uint16(int16(l*32767)))
+		binary.LittleEndian.PutUint16(out[4*i+2:], uint16(int16(r*32767)))
+	}
+	return out
+}
+
+// TestGaplessCompatFfmpegSampleMatch: go-mp3's decode of its own gapless-tagged
+// stream must match ffmpeg's sample by sample, here at 48 kHz stereo 64 kbps,
+// where (when this test was added) both coders leave frames whose main data is
+// used to the last bit. The frozen pin for that case is
+// testdata/fixtures/fill48s_64.mp3; this test covers what the current encoder
+// writes.
+func TestGaplessCompatFfmpegSampleMatch(t *testing.T) {
+	ffmpeg := requirePCMCompatBinary(t, "ffmpeg")
+
+	// maxSampleDiff allows for the two decoders' different float paths.
+	const (
+		sampleRate    = 48000
+		n             = 2 * sampleRate
+		maxSampleDiff = 4
+	)
+	src := chirpBurstS16(n, sampleRate)
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name  string
+		coder mp3.Coder
+	}{
+		{"exhaustive", mp3.CoderExhaustive},
+		{"fast", mp3.CoderFast},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".mp3")
+			raw := writeEncoded(t, path, Config{SampleRate: sampleRate, Channels: 2, Bitrate: 64000, Coder: tc.coder}, src)
+			out, _, err := DecodeInterleaved(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("DecodeInterleaved: %v", err)
+			}
+			goS := bytesToS16(out)
+			ffN, ffS := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2)
+			if len(goS) != 2*n || ffN != n {
+				t.Fatalf("decoded %d (go-mp3) and %d (ffmpeg) samples/ch, want %d", len(goS)/2, ffN, n)
+			}
+			maxDiff, first := 0, -1
+			for i := range goS {
+				d := int(goS[i]) - int(ffS[i])
+				d = max(d, -d)
+				if d > maxSampleDiff && first < 0 {
+					first = i
+				}
+				maxDiff = max(maxDiff, d)
+			}
+			if first >= 0 {
+				t.Errorf("max |go-mp3 - ffmpeg| = %d LSB, want <= %d; first over at sample %d (frame %d)",
+					maxDiff, maxSampleDiff, first, first/2/mp3.FrameSize)
 			}
 		})
 	}

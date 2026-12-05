@@ -156,7 +156,7 @@ func TestDecodeFixturesPCMHash(t *testing.T) {
 		h.Write([]byte(filepath.Base(p)))
 		hashFloats(h, pcm)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != "3c2d806bb858b9e1d428f5822bf3d6ae912a127ea24215fefb92b44d5da2c8c6" {
+	if got := hex.EncodeToString(h.Sum(nil)); got != "e7e7d58c22c788d7a3693b2302cc434512e9e7f0a9549eb3335fad3848357172" {
 		t.Errorf("fixture PCM hash = %s; it changes when a file in testdata/fixtures is added, replaced or renamed, or when the port's output on one changes; re-freeze it only after the oracle and conformance tests, run with MP3_REQUIRE_DUMPS=1 so they cannot skip, agree with the new output", got)
 	}
 }

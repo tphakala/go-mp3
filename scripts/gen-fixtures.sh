@@ -39,3 +39,10 @@ for i in range(500, len(data), 977):
     data[i] ^= 0x55
 open('testdata/fixtures/corrupt_bitflip.mp3', 'wb').write(bytes(data))
 PY
+# fill48s_64.mp3 is not generated here: it is go-mp3's own encoder output, the
+# 24 frames after the Info frame (bytes 192 to 4800) of
+# pcm.EncodeInterleaved(Config{SampleRate: 48000, Channels: 2, Bitrate: 64000,
+# Coder: mp3.CoderExhaustive}) over chirpBurstS16(n, 48000) in
+# pcm/gapless_compat_test.go, for any n of at least 48000. It is kept as
+# committed because a later encoder need not use its frames' main data to the
+# last bit, which is what the fixture covers.

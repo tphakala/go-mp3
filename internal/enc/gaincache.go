@@ -22,11 +22,14 @@ const (
 // iteration's usual step amplifies one band under outerLoop, or a batch of
 // bands under outerLoopFast, and leaves the others where they were, and a
 // band's quantization depends only on its lines and q), so serving them from
-// here replaces repeated quantizer work with copies.
+// here replaces repeated quantizer work with copies. outerLoopFast's exact
+// step (exactSteps) also probes a band's rows and noise at exponents above the
+// coded one.
 //
 // It also holds each band's largest |xr|, a memo of each band's minimum gain
-// per amplification (minGain), each band's quantization noise per exponent
-// (noiseOf), a count of the codings made since reset, and the answer of an
+// per amplification (bandMinGainAt, which minGain reads for every band), each
+// band's quantization noise per exponent (bandNoiseAt, which noiseOf reads for
+// every band), a count of the codings made since reset, and the answer of an
 // earlier bound search (hint). The first four depend only on xr and lay (and
 // the codings made with them), so reset refills and clears them with the rows;
 // the hint is not one of the entries and survives reset.
@@ -102,20 +105,23 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 func (c *quantCache) minGain(sf *scfState, lay *bandLayout) int {
 	gg := 0
 	for b := range lay.nBands {
-		e := sf.bandExtraQuarters(b, lay)
-		if uint(e) > maxExtraQuarters {
-			// Outside what the outer loops produce: no memo slot.
-			gg = max(gg, bandMinGain(c.bandMax[b], e))
-			continue
-		}
-		word, bit := e>>6, uint64(1)<<(e&63)
-		if c.minGainValid[b][word]&bit == 0 {
-			c.minGainOf[b][e] = uint8(bandMinGain(c.bandMax[b], e))
-			c.minGainValid[b][word] |= bit
-		}
-		gg = max(gg, int(c.minGainOf[b][e]))
+		gg = max(gg, c.bandMinGainAt(b, sf.bandExtraQuarters(b, lay)))
 	}
 	return gg
+}
+
+// bandMinGainAt is bandMinGain(c.bandMax[b], e), remembered per (band, e).
+func (c *quantCache) bandMinGainAt(b, e int) int {
+	if uint(e) > maxExtraQuarters {
+		// Outside what the outer loops produce: no memo slot.
+		return bandMinGain(c.bandMax[b], e)
+	}
+	word, bit := e>>6, uint64(1)<<(e&63)
+	if c.minGainValid[b][word]&bit == 0 {
+		c.minGainOf[b][e] = uint8(bandMinGain(c.bandMax[b], e))
+		c.minGainValid[b][word] |= bit
+	}
+	return int(c.minGainOf[b][e])
 }
 
 // check panics if the cache is not bound to xr and lay. codeGranule calls it
@@ -194,17 +200,24 @@ func (c *quantCache) noiseOf(gc *granuleCoding, lay *bandLayout, noise *[39]floa
 	off := 0
 	for b := range lay.nBands {
 		w := lay.width[b]
-		q := quantGainBase + gc.sf.bandExtraQuarters(b, lay) - gg
-		k := q - qMin
-		word, bit := k>>6, uint64(1)<<(k&63)
-		if c.noiseValid[b][word]&bit == 0 {
-			c.noise[b][k] = bandNoise(c.xr[off:off+w], c.ix[k][off:off+w], stepQ(-q))
-			c.noiseValid[b][word] |= bit
-		}
-		noise[b] = c.noise[b][k]
+		noise[b] = c.bandNoiseAt(b, off, w, quantGainBase+gc.sf.bandExtraQuarters(b, lay)-gg-qMin)
 		off += w
 	}
 	return true
+}
+
+// bandNoiseAt returns the quantization noise of band b (lines [off, off+w)) at
+// exponent index k = q - qMin, filling the band's row (ensure) and its noise
+// entry if they are not cached yet. It needs no coding: the row and its noise
+// are functions of (band, k) within one reset.
+func (c *quantCache) bandNoiseAt(b, off, w, k int) float64 {
+	c.ensure(b, off, w, k)
+	word, bit := k>>6, uint64(1)<<(k&63)
+	if c.noiseValid[b][word]&bit == 0 {
+		c.noise[b][k] = bandNoise(c.xr[off:off+w], c.ix[k][off:off+w], stepQ(-(k + qMin)))
+		c.noiseValid[b][word] |= bit
+	}
+	return c.noise[b][k]
 }
 
 // noiseFor writes into noise the per-band noise of gc's coding of xr: noiseOf's

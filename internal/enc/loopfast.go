@@ -215,7 +215,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 		gc.scfCompress, gc.part2Bits = idx, part2
 
 		var noise [39]float64
-		fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
+		_, fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
 
 		futile := checkPending(&noise, &pending, &pendingNoise, lastBatch == 1, &unfixable, lay)
 

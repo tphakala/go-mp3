@@ -94,8 +94,9 @@ type CoderKind int
 const (
 	// CoderExhaustive runs outerLoop: one scalefactor band per iteration.
 	CoderExhaustive CoderKind = iota
-	// CoderFast runs outerLoopFast: a batch of bands per iteration and a
-	// patience stop (loopfast.go).
+	// CoderFast runs outerLoopFast: every fixable violator at once, each by
+	// the scalefactor steps its cached noise needs, and a patience stop
+	// (loopfast.go).
 	CoderFast
 )
 

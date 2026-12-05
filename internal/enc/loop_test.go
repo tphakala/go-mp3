@@ -405,11 +405,16 @@ func TestOuterLoopAllocs(t *testing.T) {
 			}
 
 			// The memo's paths: a granule that revisits scalefactor states and codes
-			// one of them again.
+			// one of them again. outerLoopFast reaches the recode only at a
+			// longer patience than fastLoopPatience.
+			run := l.run
+			if l.name == nameFast {
+				run = fastLongPatience
+			}
 			var c memoCase
 			for _, seed := range memoRecodeSeeds {
 				c = memoCapCase(seed)
-				l.run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+				run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
 				if memo.codings != memo.n {
 					break
 				}
@@ -418,7 +423,7 @@ func TestOuterLoopAllocs(t *testing.T) {
 				t.Fatal("test setup: no cap case codes a memoized state again")
 			}
 			n = testing.AllocsPerRun(20, func() {
-				l.run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
+				run(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo)
 			})
 			if n != 0 {
 				t.Fatalf("the loop allocates on the memo paths: %v allocs per run, want 0", n)

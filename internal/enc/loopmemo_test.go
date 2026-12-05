@@ -191,9 +191,9 @@ func memoCapCase(seed uint64) (c memoCase) {
 }
 
 // memoMatchesRecompute runs loop on c with memo and without one and fails
-// unless both return the same coding and iteration count. memo keeps the first
-// run's counters.
-func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) {
+// unless both return the same coding and iteration count, which it returns.
+// memo keeps the first run's counters.
+func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed uint64, c *memoCase, qc *quantCache, memo *codingMemo) int {
 	t.Helper()
 	var got, gotBest, want, wantBest granuleCoding
 	got.blockType, want.blockType = c.blockType, c.blockType
@@ -203,6 +203,7 @@ func memoMatchesRecompute(t *testing.T, loop outerLoopFunc, name string, seed ui
 		t.Fatalf("%s seed %d: with the memo iters=%d gain=%d part23=%d, without iters=%d gain=%d part23=%d (ix equal: %v, sf equal: %v)",
 			name, seed, gotIters, got.globalGain, got.part23Length, wantIters, want.globalGain, want.part23Length, got.ix == want.ix, got.sf == want.sf)
 	}
+	return gotIters
 }
 
 // TestOuterLoopMemoMatchesRecompute requires each outer loop with a coding
@@ -234,9 +235,15 @@ var memoRecodeSeeds = []uint64{46920, 58386, 63553, 63824, 68783, 76137, 116283}
 // returns to be the coding of the winning scalefactor state when that state
 // was served from the memo on the iteration that accepted it. outerLoop codes
 // a state again on every memoRecodeSeeds case; outerLoopFast takes other
-// paths through the same cases, so it must do so on at least one.
+// paths through the same cases, so it must do so on at least one. The fast
+// leg runs fastLongPatience: at fastLoopPatience no recalled pass is ever
+// accepted, so the recode is unreachable there.
 func TestOuterLoopMemoRecodesAcceptedState(t *testing.T) {
-	for _, l := range testLoops {
+	loops := []struct {
+		name string
+		run  outerLoopFunc
+	}{{nameExhaustive, outerLoop}, {nameFast, fastLongPatience}}
+	for _, l := range loops {
 		t.Run(l.name, func(t *testing.T) {
 			memo, qc := new(codingMemo), new(quantCache)
 			need := 1 // outerLoopFast takes its own paths through these cases

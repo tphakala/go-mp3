@@ -1,6 +1,10 @@
 package enc
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/tphakala/go-mp3/internal/testsignal"
+)
 
 // The coders' test names, as the public coders are named by the tools.
 const (
@@ -22,6 +26,14 @@ var testLoops = []struct {
 	{nameFast, func(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int {
 		return outerLoopFast(xr, xmin, budgetBits, lay, gc, best, qc, memo, fastLoopPatience)
 	}},
+}
+
+// fastLongPatience runs outerLoopFast with a patience as long as the loop. At
+// fastLoopPatience nothing is coded after a rollback, so the steps taken from
+// a recalled pass and the recode of an accepted recalled pass need a longer
+// patience to be reached.
+func fastLongPatience(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo) int {
+	return outerLoopFast(xr, xmin, budgetBits, lay, gc, best, qc, memo, outerLoopMaxIters)
 }
 
 // testCoders are the rate-control coders as internal coder kinds, named as the
@@ -112,43 +124,183 @@ func bandsOf(take *[39]bool) []int {
 	return out
 }
 
-// scfDiffNibbles counts the 4-bit fields in which two packed scalefactor
-// states differ.
-func scfDiffNibbles(a, b *scfKey) int {
-	n := 0
-	for w := range a {
-		for i := range 16 {
-			if (a[w]>>(4*i))&15 != (b[w]>>(4*i))&15 {
-				n++
+// exactStepsOracle is exactSteps computed without the quantization cache:
+// each step d below the band's cap rebuilds the state, takes its
+// amplification from bandExtraQuarters, stops at the first step whose row
+// would clip at gg (bandMinGain, not the cache's memo), and measures the
+// band's noise with the pure-Go quantizer.
+func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
+	lim := slenCap(b, lay) - sf.scf[b]
+	if gg >= 255 {
+		return 1
+	}
+	row := make([]int32, w)
+	for d := 1; d < lim; d++ {
+		sf2 := *sf
+		sf2.scf[b] += d
+		q := quantGainBase + sf2.bandExtraQuarters(b, lay) - gg
+		if bandMinGain(bandMax, sf2.bandExtraQuarters(b, lay)) > gg {
+			break
+		}
+		quantizeBandGo(row, xr[off:off+w], stepQ(q))
+		if bandNoise(xr[off:off+w], row, stepQ(-q)) <= xmin {
+			return d
+		}
+	}
+	return lim
+}
+
+// TestExactSteps requires exactSteps to return the smallest number of
+// scalefactor steps d whose noise at the judged gain meets the band's
+// threshold, the cap's distance when none below the cap does or a probe would
+// clip, and one step at gain 255, on long, short and long-over-short layouts
+// with either scalefac_scale, preflag and subblock_gain.
+func TestExactSteps(t *testing.T) {
+	qc := new(quantCache)
+	var one, mid, toCap, scale1, shortMulti int
+	for seed := uint64(1); seed <= 60; seed++ {
+		c := memoDenseCase(seed)
+		lay := c.lay
+		qc.reset(&c.xr, lay)
+		var bandMax [39]float64
+		bandMaxima(&c.xr, lay, &bandMax)
+		s := seed*0xD1B54A32D192ED03 + 3
+		r := func(n int) int { return int(testsignal.LCG(&s) * float64(n)) }
+		for range 8 {
+			sf := randomScfState(&s, lay)
+			gmin := qc.minGain(&sf, lay)
+			if gmin > 254 {
+				continue
+			}
+			gg := gmin + r(255-gmin)
+			off := 0
+			for b := range lay.nScf {
+				w := lay.width[b]
+				lim := slenCap(b, lay) - sf.scf[b]
+				if lim < 1 {
+					off += w
+					continue // exactSteps' precondition: the band is below its cap
+				}
+				got := exactSteps(qc, b, off, w, &sf, lay, gg, c.xmin[b])
+				want := exactStepsOracle(&c.xr, bandMax[b], b, off, w, &sf, lay, gg, c.xmin[b])
+				if got != want || got < 1 || got > lim {
+					t.Fatalf("seed %d band %d (short=%v scale=%d preflag=%d sbg=%v scf=%d gg=%d): exactSteps = %d, want %d (1 to %d)",
+						seed, b, lay.short, sf.scalefacScale, sf.preflag, sf.subblockGain, sf.scf[b], gg, got, want, lim)
+				}
+				switch got {
+				case lim:
+					toCap++
+				case 1:
+					one++
+				default:
+					mid++
+					if sf.scalefacScale == 1 {
+						scale1++
+					}
+				}
+				if got > 1 && lay.short {
+					shortMulti++
+				}
+				off += w
 			}
 		}
 	}
-	return n
+	if one == 0 || mid == 0 || toCap == 0 || scale1 == 0 || shortMulti == 0 {
+		t.Fatalf("coverage: d == 1 %d times, 1 < d < cap %d, d == cap %d, scale 1 with 1 < d < cap %d, short with d > 1 %d: want each at least once",
+			one, mid, toCap, scale1, shortMulti)
+	}
+	checkExactStepsEdges(t, qc)
 }
 
-// TestOuterLoopFastOpensWithOneBand requires the loop's second coded state to
-// differ from the first (the all-zero state) in exactly one scalefactor: the
-// batch starts at one band, so the loop opens as outerLoop does. Opening with
-// every violator amplifies before the effect on the other bands has been
-// measured (see outerLoopFast's doc comment).
-func TestOuterLoopFastOpensWithOneBand(t *testing.T) {
-	qc, memo := new(quantCache), new(codingMemo)
-	checked := 0
+// checkExactStepsEdges is TestExactSteps' gain-255 and clip cases.
+func checkExactStepsEdges(t *testing.T, qc *quantCache) {
+	t.Helper()
+	// At gain 255 there is no probe: one step, whatever the threshold.
+	c := memoDenseCase(1)
+	qc.reset(&c.xr, c.lay)
+	var sf scfState
+	if got := exactSteps(qc, 0, 0, c.lay.width[0], &sf, c.lay, 255, 0); got != 1 {
+		t.Errorf("gain 255: exactSteps = %d, want 1", got)
+	}
+
+	// A probe whose row clips at gg never counts as meeting the threshold,
+	// even one any finite noise meets: the band goes to its cap.
+	lay := &layoutLong[0]
+	var bandMax [39]float64
+	bandMaxima(&c.xr, lay, &bandMax)
+	qc.reset(&c.xr, lay)
+	clipped := false
+	off := 0
+	for b := range lay.nScf {
+		w := lay.width[b]
+		gg := bandMinGain(bandMax[b], 2) - 1
+		if gg >= bandMinGain(bandMax[b], 0) && gg < 255 && slenCap(b, lay) > 1 {
+			if got := exactSteps(qc, b, off, w, &sf, lay, gg, 1e300); got != slenCap(b, lay) {
+				t.Errorf("band %d at gg %d: exactSteps = %d past a clipping probe, want the cap %d", b, gg, got, slenCap(b, lay))
+			}
+			// At the step's own minimum gain the row does not clip.
+			if got := exactSteps(qc, b, off, w, &sf, lay, gg+1, 1e300); got != 1 {
+				t.Errorf("band %d at gg %d: exactSteps = %d at the step's minimum gain, want 1", b, gg+1, got)
+			}
+			clipped = true
+		}
+		off += w
+	}
+	if !clipped {
+		t.Fatal("test setup: no band clips one step above a gain its zero state codes at")
+	}
+}
+
+// TestOuterLoopFastOpensWithEveryViolator requires the loop's second coded
+// state to be the first (all-zero) state with every band over its threshold
+// raised by exactSteps at the first pass's gain, then re-expressed with
+// preflag where the long layout allows it: the batch opens with every
+// violator, each by the steps its own noise needs.
+func TestOuterLoopFastOpensWithEveryViolator(t *testing.T) {
+	qc, memo, ref := new(quantCache), new(codingMemo), new(quantCache)
+	checked, multi, deep := 0, 0, 0
 	for seed := uint64(1); seed <= 200; seed++ {
 		c := memoDenseCase(seed)
+		lay := c.lay
 		var gc, best granuleCoding
 		gc.blockType = c.blockType
-		outerLoopFast(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, fastLoopPatience)
+		outerLoopFast(&c.xr, &c.xmin, c.budget, lay, &gc, &best, qc, memo, fastLoopPatience)
 		if memo.n < 2 {
 			continue
 		}
 		checked++
-		if d := scfDiffNibbles(&memo.key[0], &memo.key[1]); d != 1 {
-			t.Fatalf("seed %d: the second state differs from the first in %d scalefactors, want 1", seed, d)
+		ref.reset(&c.xr, lay)
+		var sf scfState
+		violators := 0
+		off := 0
+		for b := range lay.nScf {
+			w := lay.width[b]
+			if memo.noise[0][b] > c.xmin[b] {
+				violators++
+				d := exactSteps(ref, b, off, w, &scfState{}, lay, int(memo.gain[0]), c.xmin[b])
+				sf.scf[b] = d
+				if d >= 2 {
+					deep++
+				}
+			}
+			off += w
+		}
+		if violators >= 2 {
+			multi++
+		}
+		if !lay.short && preflagReady(&sf) {
+			sf.preflag = 1
+			for sfb := 11; sfb < 21; sfb++ {
+				sf.scf[sfb] -= pretabLong[sfb]
+			}
+		}
+		if want, _ := packScf(&sf); memo.key[1] != want {
+			t.Fatalf("seed %d: the second state differs from the zero state with its %d violators raised by their exact steps", seed, violators)
 		}
 	}
-	if checked < 100 {
-		t.Fatalf("only %d of 200 seeds coded a second state: the cases no longer exercise the opening step", checked)
+	if checked < 100 || multi == 0 || deep == 0 {
+		t.Fatalf("%d of 200 seeds coded a second state, %d opened with two or more violators, %d bands stepped by two or more: want at least 100, 1 and 1",
+			checked, multi, deep)
 	}
 }
 
@@ -157,18 +309,19 @@ func TestOuterLoopFastOpensWithOneBand(t *testing.T) {
 // loop that never keeps one (global gain, part23Length, iterations) at
 // fastLoopPatience. A futile pass trades the coded detail of bands below their
 // threshold for less excess in the amplified ones, which betterPass does not
-// count against it. They were found by keeping futile passes and listing the
-// seeds whose result then changed; a change to the amplification rule needs
-// them found again the same way.
+// count against it; kept, it becomes the best pass and the loop continues from
+// it instead of stopping. They were found by keeping futile passes and listing
+// the seeds whose result then changed; a change to the amplification rule
+// needs them found again the same way.
 var fastFutileSeeds = []struct {
 	seed                uint64
 	gain, part23, iters int
 }{
-	{7, 247, 3052, 27},
-	{16, 255, 1465, 26},
-	{21, 244, 3593, 20},
-	{26, 242, 1662, 8},
-	{64, 255, 799, 54},
+	{15, 250, 1310, 4},
+	{21, 244, 3561, 4},
+	{38, 240, 2560, 4},
+	{152, 240, 3255, 4},
+	{205, 246, 617, 4},
 }
 
 // TestOuterLoopFastKeepsNoFutilePass pins the results of the seeds above.
@@ -183,6 +336,28 @@ func TestOuterLoopFastKeepsNoFutilePass(t *testing.T) {
 			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
 		}
 	}
+}
+
+// TestOuterLoopFastMemoMatchesRecomputeLongPatience requires outerLoopFast at
+// a patience as long as the loop to return the same coding and iteration
+// count with a memo as without one. There the loop amplifies from recalled
+// passes, whose gain must be their own coding's, not the gain gc was left at
+// by the last coded state.
+func TestOuterLoopFastMemoMatchesRecomputeLongPatience(t *testing.T) {
+	memo, qc := new(codingMemo), new(quantCache)
+	recalled := 0
+	for seed := uint64(1); seed <= 600; seed++ {
+		c := memoDenseCase(seed)
+		// Iterations 1 to iters-1 each made one codeOrRecall call, so fewer
+		// entries than that means a state was recalled.
+		if iters := memoMatchesRecompute(t, fastLongPatience, "dense", seed, &c, qc, memo); memo.n < iters-1 {
+			recalled++
+		}
+	}
+	if recalled < 190 {
+		t.Fatalf("%d of 600 seeds recalled a state, want at least 190: the cases no longer reach the recalled amplification", recalled)
+	}
+	t.Logf("%d of 600 seeds recalled a state", recalled)
 }
 
 // TestOuterLoopFastBounds requires every coding outerLoopFast returns to be a
@@ -348,7 +523,7 @@ func TestAmplifyBatchShortWindowStep(t *testing.T) {
 	sf, take, noise := setup(0)
 	var unfixable, pending [39]bool
 	var pendingNoise [39]float64
-	if !amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay) {
+	if !amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
 		t.Fatal("amplifyBatch did not report its subblock_gain step")
 	}
 	if sf.subblockGain != [3]int{1, 0, 0} {
@@ -368,7 +543,7 @@ func TestAmplifyBatchShortWindowStep(t *testing.T) {
 
 	sf, take, noise = setup(7)
 	unfixable, pending = [39]bool{}, [39]bool{}
-	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay) {
+	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
 		t.Error("amplifyBatch reported a subblock_gain step in a window at 7")
 	}
 	if sf.subblockGain[0] != 7 {
@@ -397,7 +572,7 @@ func TestAmplifyBatchScaleSwitch(t *testing.T) {
 	}
 	var unfixable, pending [39]bool
 	var pendingNoise [39]float64
-	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay) {
+	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
 		t.Error("the scale switch reported a subblock_gain step")
 	}
 	if sf.scalefacScale != 1 || sf.scf[0] != 8 || sf.scf[1] != 2 || sf.scf[2] != 3 {
@@ -418,7 +593,7 @@ func TestAmplifyBatchScaleSwitch(t *testing.T) {
 	var pendingNoise2 [39]float64
 	sf2.scf[0], sf2.scf[1] = sfMaxLo, 4
 	take2[1] = true
-	amplifyBatch(&sf2, &take2, &noise, &unfixable2, &pending2, &pendingNoise2, lay)
+	amplifyBatch(&sf2, &take2, &noise, &unfixable2, &pending2, &pendingNoise2, lay, nil, 255, &noise)
 	if sf2.scalefacScale != 0 || sf2.scf[0] != sfMaxLo || sf2.scf[1] != 5 || !pending2[1] {
 		t.Errorf("capped band outside the batch: scale=%d scf=%v pending[1]=%v, want no switch and band 1 stepped to 5", sf2.scalefacScale, sf2.scf[:2], pending2[1])
 	}

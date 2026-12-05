@@ -1,22 +1,26 @@
 package enc
 
 // loopfast.go: CoderFast's outer loop. It shares everything with outerLoop
-// (loop.go) except how it amplifies: outerLoop raises one scalefactor band per
-// iteration, outerLoopFast raises a batch of the worst violators at once and
-// sizes the batch from what the previous batch achieved, and it stops once
-// fastLoopPatience iterations in a row found no better pass.
+// (loop.go) except how it amplifies: outerLoop raises one scalefactor band by
+// one step per iteration, outerLoopFast raises a batch of the worst violators
+// at once, each by the scalefactor steps its quantization noise at the judged
+// pass's global gain needs, sizes the batch from what the previous batch
+// achieved, and stops once fastLoopPatience iterations in a row found no
+// better pass.
 //
 // Adjusting every scalefactor band whose noise exceeds its allowed distortion
 // and then repeating the rate loop is the distortion control (outer) loop
 // Brandenburg describes ("MP3 and AAC Explained", AES 17th International
 // Conference, 1999). Sizing the batch by halving it after a futile step and
-// doubling it after an improving one, and the patience stop, are this
-// project's own.
+// doubling it after an improving one, the exact step, and the patience stop
+// are this project's own.
 
 // fastLoopPatience is how many iterations outerLoopFast runs past its best
 // pass before it gives up looking for a better one; the Encoder passes it as
-// outerLoopFast's patience.
-const fastLoopPatience = 16
+// outerLoopFast's patience. At 2 nothing is coded after a futile pass: the
+// rollback revisit of the best pass is the second iteration past it, so a
+// futile pass ends the loop at its best pass.
+const fastLoopPatience = 2
 
 // slenCap returns the largest scalefactor band b can carry: sfMaxLo in the
 // slen1 bands, sfMaxHi above them.
@@ -79,12 +83,14 @@ func checkPending(noise *[39]float64, pending *[39]bool, pendingNoise *[39]float
 // amplifyBatch applies one iteration's amplification to sf for the bands in
 // take, whose noise is noise: the scalefac_scale switch when a batch band sits
 // at its slen cap with the scale still 0, otherwise a subblock_gain step for
-// each short-granule window holding a batch band at its cap and a scalefactor
-// step for every other batch band below its cap. A batch band at its cap with
-// no rung left becomes unfixable. It marks the bands whose noise the next
-// iteration must check in pending (with that noise in pendingNoise), and
-// reports whether it took a subblock_gain step.
-func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout) (ssg bool) {
+// each short-granule window holding a batch band at its cap and, for every
+// other batch band below its cap, the scalefactor steps exactSteps finds at
+// gg, the judged pass's global gain, against the band's xmin (one step at gain
+// 255, where qc is not read). A batch band at its cap with no rung left
+// becomes unfixable. It marks the bands whose noise the next iteration must
+// check in pending (with that noise in pendingNoise), and reports whether it
+// took a subblock_gain step.
+func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout, qc *quantCache, gg int, xmin *[39]float64) (ssg bool) {
 	switchScale := false
 	if sf.scalefacScale == 0 {
 		for b := range lay.nScf {
@@ -121,11 +127,14 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 			}
 		}
 	}
+	next := 0
 	for b := range lay.nScf {
+		off, w := next, lay.width[b]
+		next += w
 		switch {
 		case !take[b], lay.short && winDone[lay.win[b]]:
 		case sf.scf[b] < slenCap(b, lay):
-			sf.scf[b]++
+			sf.scf[b] += exactSteps(qc, b, off, w, sf, lay, gg, xmin[b])
 			pending[b], pendingNoise[b] = true, noise[b]
 		default:
 			unfixable[b] = true
@@ -134,18 +143,58 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 	return ssg
 }
 
+// exactSteps returns how many scalefactor steps d to raise band b (lines
+// [off, off+w)) by, for a state sf with the band below its slen cap: the
+// smallest d >= 1 whose quantization noise at gg, the global gain of the pass
+// just judged, is at most xmin, read and filled through qc (bandNoiseAt). The
+// step d = cap - scf[b] is never probed: the band reaches its cap whether or
+// not it meets xmin there, so the result is that distance when no smaller step
+// meets it.
+//
+// A probe whose row would clip at gg (gg below the band's minimum gain at that
+// amplification, bandMinGainAt) ends the search at the cap: such a row
+// measures clipping error, not quantization noise, codeGranule never codes it
+// (it starts at minGain), and every larger step clips too, since the minimum
+// gain never falls as the amplification rises. At gain 255 there is nothing to
+// probe and the band takes one step.
+//
+// The raised bands cost bits, so the next pass usually codes at a higher gain
+// than gg and a band can still miss its threshold; the next iteration
+// continues from there.
+func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
+	lim := slenCap(b, lay) - sf.scf[b]
+	if gg >= 255 {
+		return 1
+	}
+	step := 2 * (sf.scalefacScale + 1)
+	e := sf.bandExtraQuarters(b, lay)
+	for d := 1; d < lim; d++ {
+		ed := e + d*step
+		if qc.bandMinGainAt(b, ed) > gg {
+			break
+		}
+		if qc.bandNoiseAt(b, off, w, quantGainBase+ed-gg-qMin) <= xmin {
+			return d
+		}
+	}
+	return lim
+}
+
 // outerLoopFast is CoderFast's distortion-control loop for one
 // granule-channel. Its inputs, outputs, caller-owned scratch and memo use are
-// outerLoop's (see its doc comment); it differs in four rules.
+// outerLoop's (see its doc comment); it differs in five rules.
 //
 // Batch: every iteration amplifies the batch worst fixable violators
-// (worstViolators) instead of one. The batch starts at 1, so the loop opens
-// exactly as outerLoop does, doubles (up to lay.nScf) after a pass that beats
-// the best pass so far, and halves (down to 1) after a futile pass. Starting
-// with every violator at once amplifies before the effect on the other bands
-// has been measured: the global gain rises, and bands that were below their
-// threshold can lose nonzero lines, which betterPass (it counts only noise
-// above xmin) does not count against a pass.
+// (worstViolators) instead of one. The batch starts at lay.nScf, so the first
+// amplification takes every fixable violator, doubles (up to lay.nScf) after a
+// pass that beats the best pass so far, and halves (down to 1) after a futile
+// pass.
+//
+// Exact step: a batch band below its slen cap rises by the smallest number of
+// scalefactor steps whose cached quantization noise, at the global gain of
+// the pass just judged, meets its threshold, or to its cap when none does
+// (exactSteps). That gain comes from codeOrRecall, so a pass recalled from the
+// memo steps from its own coding's gain, not from the gain gc was left at.
 //
 // Futility: a pass is futile when any band the previous iteration amplified
 // did not strictly lower its noise. A futile pass is never kept as the best
@@ -166,8 +215,11 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // cap with no rung left becomes unfixable.
 //
 // Patience: the loop stops once patience iterations in a row found no new
-// best pass, on top of outerLoop's exits. The Encoder passes
-// fastLoopPatience; tests pass other values.
+// best pass, on top of outerLoop's exits. The Encoder passes fastLoopPatience
+// (2). At that value nothing is coded after a futile pass, so every coded
+// amplification takes every fixable violator, and the batch halving and the
+// marking of a band amplified alone as unfixable only act at the longer
+// patience values tests pass.
 func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache, memo *codingMemo, patience int) (iters int) {
 	qc.reset(xr, lay)
 	memo.begin(xr, lay)
@@ -188,7 +240,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 	// their noise just before; this iteration checks them.
 	var pending [39]bool
 	var pendingNoise [39]float64
-	batch := 1
+	batch := lay.nScf
 	lastBatch := 0
 	ssgJustApplied := false
 
@@ -215,7 +267,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 		gc.scfCompress, gc.part2Bits = idx, part2
 
 		var noise [39]float64
-		_, fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
+		gain, fromMemo := memo.codeOrRecall(xr, huffBudget, lay, gc, qc, &noise)
 
 		futile := checkPending(&noise, &pending, &pendingNoise, lastBatch == 1, &unfixable, lay)
 
@@ -261,7 +313,7 @@ func outerLoopFast(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *ban
 		}
 		lastBatch = n
 
-		ssgJustApplied = amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay)
+		ssgJustApplied = amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, qc, gain, xmin)
 
 		if !lay.short && sf.preflag == 0 && preflagReady(&sf) {
 			sf.preflag = 1

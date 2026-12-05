@@ -22,14 +22,14 @@ import (
 // stays the human-facing reference in `task quality` and the smoke test, not
 // this gate's oracle, so the gate needs no external binary.
 //
-// The committed baseline is generated on amd64, except its CoderFast rows,
-// which were generated on arm64 (re-measured there, the CoderExhaustive rows
-// differ from the amd64 ones by at most 2e-12). The metrics are deterministic
-// per architecture and differ across architectures only at the ~1e-12 level
-// (the encoder and pcm decoder are bit-exact cross-arch; only float64 FMA
-// reassociation in the FFT/SNR math varies), far under the dB tolerances here,
-// so the amd64 baseline gates both the amd64 and arm64 CI legs. The test is
-// guarded by MP3_QUALITY_BASELINE=1 so a bare local `go test ./...` skips this
+// The committed baseline is generated on amd64 (re-measured on arm64, the
+// CoderExhaustive rows differ from the amd64 ones by at most 2e-12). The
+// metrics are deterministic per architecture and differ across architectures
+// only at the ~1e-12 level (the encoder and pcm decoder are bit-exact
+// cross-arch; only float64 FMA reassociation in the FFT/SNR math varies), far
+// under the dB tolerances here, so the amd64 baseline gates both the amd64 and
+// arm64 CI legs. The test is guarded by MP3_QUALITY_BASELINE=1 so a bare local
+// `go test ./...` skips this
 // lame-free but non-trivial run unless opted in; CI's test job sets it on both
 // arches. UPDATE_QUALITY_BASELINE=1 rewrites the baseline; refreshing it is a
 // deliberate, reviewed action, the same model as the encoder's golden gate.

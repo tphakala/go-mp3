@@ -35,13 +35,9 @@ func TestHufReaderPeekZerosPastLimit(t *testing.T) {
 			if limit < 0 || limit > 8*size {
 				continue
 			}
-			positions := make([]int, 0, 8*size+10)
 			for pos := 0; pos <= 8*size+8; pos++ {
-				positions = append(positions, pos)
-			}
-			positions = append(positions, 8*size+1000)
-			for _, pos := range positions {
-				for _, skip := range []int{0, 4} {
+				// skip 1000 peeks far past the limit.
+				for _, skip := range []int{0, 4, 1000} {
 					for n := 0; n <= 24; n++ {
 						src := bits.NewReaderBits(buf, pos, limit)
 						h := newHufReader(&src)

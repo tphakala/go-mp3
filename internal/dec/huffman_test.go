@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/bits"
@@ -169,10 +170,7 @@ func TestL3HuffmanCodeEndingAtLimit(t *testing.T) {
 		// read as zero (+).
 		{"escape cut by limit, linbits table 16", 16, 0x95, 2, []float32{0, 0, p43(3), 1}},
 	}
-	scf := make([]float32, 40)
-	for i := range scf {
-		scf[i] = 1
-	}
+	scf := slices.Repeat([]float32{1}, 40)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			bs := bits.NewReader([]byte{tc.b})
@@ -185,14 +183,10 @@ func TestL3HuffmanCodeEndingAtLimit(t *testing.T) {
 			}
 			var dst [576]float32
 			l3Huffman(dst[:], &bs, &gr, scf, 8)
-			for i, got := range dst {
-				var want float32
-				if i < len(tc.want) {
-					want = tc.want[i]
-				}
-				if got != want {
-					t.Fatalf("dst[%d] = %v, want %v (dst[:%d] = %v)", i, got, want, len(tc.want), dst[:len(tc.want)])
-				}
+			var want [576]float32
+			copy(want[:], tc.want)
+			if dst != want {
+				t.Fatalf("dst[:%d] = %v, want %v and zeros after", len(tc.want), dst[:len(tc.want)], tc.want)
 			}
 		})
 	}

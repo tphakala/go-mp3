@@ -128,8 +128,8 @@ func TestGaplessCompatFfmpegMpg123(t *testing.T) {
 	}
 }
 
-// writeEncoded encodes pcm with cfg and writes the MP3 to path.
-func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) {
+// writeEncoded encodes pcm with cfg, writes the MP3 to path and returns it.
+func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := EncodeInterleaved(&buf, cfg, pcm); err != nil {
@@ -138,6 +138,7 @@ func writeEncoded(t *testing.T, path string, cfg Config, pcm []byte) {
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatalf("WriteFile %s: %v", path, err)
 	}
+	return buf.Bytes()
 }
 
 // ffmpegDecodeArgs returns the arguments that make ffmpeg write path's decoded
@@ -223,9 +224,9 @@ func TestGaplessCompatFfmpegLavcTag(t *testing.T) {
 // a slowly modulated tone, decaying 2.5 kHz bursts on the left channel and a
 // little shared noise. At 48 kHz stereo 64 kbps the encoder leaves frames whose
 // main data is used to the last bit, with a short Huffman code ending on it.
-// testdata/fixtures/fill48s_64.mp3 is cut from that encode (see
-// scripts/gen-fixtures.sh), so the signal must not change: the chirp slopes
-// are the integers 395 and 292 for any length.
+// testdata/fixtures/fill48s_64.mp3 is cut from that encode (recipe in
+// scripts/gen-fixtures.sh), so the signal must not change, and its chirp
+// slopes do not scale with nPerCh.
 func chirpBurstS16(nPerCh, sampleRate int) []byte {
 	out := make([]byte, 4*nPerCh)
 	seed := uint32(1)
@@ -271,11 +272,7 @@ func TestGaplessCompatFfmpegSampleMatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(dir, tc.name+".mp3")
-			writeEncoded(t, path, Config{SampleRate: sampleRate, Channels: 2, Bitrate: 64000, Coder: tc.coder}, src)
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			raw := writeEncoded(t, path, Config{SampleRate: sampleRate, Channels: 2, Bitrate: 64000, Coder: tc.coder}, src)
 			out, _, err := DecodeInterleaved(bytes.NewReader(raw))
 			if err != nil {
 				t.Fatalf("DecodeInterleaved: %v", err)

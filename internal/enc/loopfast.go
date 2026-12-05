@@ -17,9 +17,10 @@ package enc
 
 // fastLoopPatience is how many iterations outerLoopFast runs past its best
 // pass before it gives up looking for a better one; the Encoder passes it as
-// outerLoopFast's patience. At 2 nothing is coded after a futile pass: the
-// rollback revisit of the best pass is the second iteration past it, so a
-// futile pass ends the loop at its best pass.
+// outerLoopFast's patience. At 2 no amplification follows a futile pass: the
+// loop stops at the latest on the second iteration past its best pass, which
+// is the rollback revisit when the futile pass came right after the best one,
+// so a futile pass ends the loop at its best pass.
 const fastLoopPatience = 2
 
 // slenCap returns the largest scalefactor band b can carry: sfMaxLo in the
@@ -217,7 +218,7 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // Patience: the loop stops once patience iterations in a row found no new
 // best pass, on top of outerLoop's exits, and does not amplify for a pass
 // that check would stop before coding it. The Encoder passes fastLoopPatience
-// (2). At that value nothing is coded after a futile pass, so every coded
+// (2). At that value no amplification follows a futile pass, so every
 // amplification takes every fixable violator, and the batch halving and the
 // marking of a band amplified alone as unfixable only act at the longer
 // patience values tests pass.

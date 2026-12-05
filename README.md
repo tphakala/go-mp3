@@ -91,11 +91,13 @@ if err != nil {
 
 `EncoderConfig.Coder` (and `pcm.Config.Coder`) selects the rate-control search.
 `mp3.CoderExhaustive` is the search every release up to v0.4.0 used.
-`mp3.CoderFast` raises every band over its masking threshold in one pass, each by
-the scalefactor steps its measured noise needs, stops after two passes without
-an improvement, and re-offers a frame's spare bits in at most two attempts; it
-produces different bytes, and the Coders part of
-[Encoder speed](#encoder-speed) below has headline figures. A zero `Coder` selects `mp3.DefaultCoder`, which is
+`mp3.CoderFast` raises the bands over their masking threshold together, each by
+the scalefactor steps its measured noise needs (a band at its limit takes a
+scale or subblock gain step instead, which can take the whole pass or its short
+window, or stops), stops after two passes without an improvement, and
+re-offers a frame's spare bits in at most two attempts; it produces different
+bytes, and the Coders part of [Encoder speed](#encoder-speed) below has
+headline figures. A zero `Coder` selects `mp3.DefaultCoder`, which is
 `mp3.CoderFast` and is allowed to change between releases, so name a coder to
 keep a particular search: `mp3.CoderExhaustive` keeps the bytes of v0.4.0.
 
@@ -160,7 +162,7 @@ any of its programs below a realtime floor, so a slowdown cannot land unnoticed.
 
 ### Coders
 
-The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. In each pass it raises every band over its masking threshold, each by the scalefactor steps its measured quantization noise needs (up to the band's limit), stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
+The table above is for `CoderExhaustive`, the only coder when it was measured; the default coder is now `CoderFast`. `CoderFast` searches less. In each pass it raises the bands over their masking threshold together, each by the scalefactor steps its measured quantization noise needs (a band at its limit takes a scale or subblock gain step instead, which can take the whole pass or its short window, or stops), stops two passes after its last improvement, and re-offers a frame's spare bits in at most two attempts where `CoderExhaustive` caps them at 64 calls. The gain depends on the material: audio that the rate loop settles in one or two passes (quiet or sparse recordings, tonal audio) costs about the same under both coders, and the gap opens on loud and dense audio.
 
 On [PLACEHOLDER corpus: N files x 64/96/128 kbps, one core of an idle i5-7260U], `CoderFast` encodes [PLACEHOLDER geomean speedup over CoderExhaustive] faster than `CoderExhaustive` (geometric mean). Its slowest case runs at [PLACEHOLDER slowest case realtime factor: CoderExhaustive Xx, CoderFast Yx] realtime. Its ViSQOL class means are [PLACEHOLDER ViSQOL class-mean range: A to B MOS over C classes].
 

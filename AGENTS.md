@@ -101,7 +101,8 @@ internal/enc/          Clean-room encoder: filterbank, mdct, psymodel (model 2),
                        band's noise per exponent), loopmemo.go (the outer loop's per-call memo of
                        scalefactor states already coded), and the monotone bit bound in
                        part3bound.go
-internal/quality/      Harness metrics: alignment, SNR family, log-spectral distance, pre-echo,
+internal/quality/      Harness metrics: alignment, SNR family (including gain-compensated SNR
+                       with one fit across channels), log-spectral distance, pre-echo,
                        synthetic programs, WAV I/O
 internal/testsignal/   Deterministic test signals shared by tests
 internal/tag/          Tag recognition from public format descriptions: ID3v1, ID3v2, APEv2,

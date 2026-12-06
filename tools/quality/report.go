@@ -16,6 +16,8 @@ import (
 // win-direction table.
 const (
 	mSNR       = "SNR"
+	mGain      = "Gain"
+	mCompSNR   = "CompensatedSNR"
 	mBandSNR   = "BandSNR"
 	mSegSNR    = "SegSNR"
 	mLSD       = "LSD"
@@ -42,6 +44,8 @@ type metric struct {
 
 var metrics = []metric{
 	{mSNR, func(r *encoderResult) float64 { return r.Metrics.SNR }, +1, true},
+	{mGain, func(r *encoderResult) float64 { return r.Metrics.Gain }, +1, false},
+	{mCompSNR, func(r *encoderResult) float64 { return r.Metrics.CompensatedSNR }, +1, true},
 	{mBandSNR, func(r *encoderResult) float64 { return r.Metrics.BandSNR }, +1, true},
 	{mSegSNR, func(r *encoderResult) float64 { return r.Metrics.SegSNR }, +1, true},
 	{mLSD, func(r *encoderResult) float64 { return r.Metrics.LSD }, -1, true},
@@ -162,6 +166,14 @@ func fmtMetric(v float64) string {
 	return fmt.Sprintf("%.2f", v)
 }
 
+// format keeps small gain differences visible around unity.
+func (m metric) format(v float64) string {
+	if m.name == mGain && finite(v) {
+		return fmt.Sprintf("%.4f", v)
+	}
+	return fmtMetric(v)
+}
+
 // cell escapes a value for a Markdown table cell. Program names can come from
 // a corpus file name, and a pipe or a newline there would split the cell or
 // forge a whole row.
@@ -180,7 +192,7 @@ func writeMarkdown(w io.Writer, r *report) error {
 		fmt.Fprintf(&b, "- Score cache hits: %d\n", *r.scoreCacheHits)
 	}
 	b.WriteByte('\n')
-	fmt.Fprintf(&b, "Metrics: SNR, BandSNR (bins at or below %.0f kHz), SegSNR, MOS (ViSQOL MOS-LQO), ODG (PEAQ basic): higher is better. LSD, PreEcho: lower is better. Bandwidth (kHz) is informational and is not scored. delta is go-mp3 minus LAME. Lag is the measured alignment in samples: %d for this project's tagless streams, 0 for a gapless-trimmed reference stream. n/a means the figure was not measured (the external tool was absent) or is undefined for that program (no attack detected, no active frame).\n\n",
+	fmt.Fprintf(&b, "Metrics: SNR, CompensatedSNR, BandSNR (bins at or below %.0f kHz), SegSNR, MOS (ViSQOL MOS-LQO), ODG (PEAQ basic): higher is better. LSD, PreEcho: lower is better. Gain is the fitted decoded-to-input amplitude ratio, shared across channels. CompensatedSNR measures SNR against the input scaled by Gain. Gain and Bandwidth (kHz) are informational. delta is go-mp3 minus LAME. Lag is the measured alignment in samples: %d for this project's tagless streams, 0 for a gapless-trimmed reference stream. n/a means the figure was not measured (the external tool was absent) or is undefined for that program (no attack detected, no active frame).\n\n",
 		quality.BandLimitHz/1000, mp3TotalDelay)
 
 	rates := map[int]bool{}
@@ -201,7 +213,7 @@ func writeMarkdown(w io.Writer, r *report) error {
 			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |", cell(c.Program), c.Kbps, c.Channels, c.GoMP3.Lag, c.LAME.Lag)
 			for _, m := range metrics {
 				g, l := m.get(&c.GoMP3), m.get(&c.LAME)
-				fmt.Fprintf(&b, " %s | %s | %s |", fmtMetric(g), fmtMetric(l), fmtMetric(g-l))
+				fmt.Fprintf(&b, " %s | %s | %s |", m.format(g), m.format(l), m.format(g-l))
 			}
 			b.WriteString("\n")
 		}
@@ -217,7 +229,7 @@ func writeMarkdown(w io.Writer, r *report) error {
 			if n := row.Compared[m.name]; n > 0 && m.scored {
 				wins = fmt.Sprintf("%d/%d", row.Wins[m.name], n)
 			}
-			fmt.Fprintf(&b, " %s | %s |", fmtMetric(row.MeanDelta[m.name]), wins)
+			fmt.Fprintf(&b, " %s | %s |", m.format(row.MeanDelta[m.name]), wins)
 		}
 		b.WriteString("\n")
 	}
@@ -258,22 +270,24 @@ func orNone(s []string) string {
 // jsonEncoderResult mirrors encoderResult with nullable floats, because
 // encoding/json rejects NaN.
 type jsonEncoderResult struct {
-	Name      string   `json:"name"`
-	Lag       int      `json:"lag"`
-	Bytes     int      `json:"bytes"`
-	SNR       *float64 `json:"snr"`
-	BandSNR   *float64 `json:"band_snr"`
-	SegSNR    *float64 `json:"seg_snr"`
-	LSD       *float64 `json:"lsd"`
-	PreEcho   *float64 `json:"pre_echo"`
-	PreEchoN  int      `json:"pre_echo_events"`
-	Bandwidth *float64 `json:"bandwidth_hz"`
-	MOS       *float64 `json:"mos"`
-	ODG       *float64 `json:"odg"`
+	Name           string   `json:"name"`
+	Lag            int      `json:"lag"`
+	Bytes          int      `json:"bytes"`
+	SNR            *float64 `json:"snr"`
+	Gain           *float64 `json:"gain"`
+	CompensatedSNR *float64 `json:"compensated_snr"`
+	BandSNR        *float64 `json:"band_snr"`
+	SegSNR         *float64 `json:"seg_snr"`
+	LSD            *float64 `json:"lsd"`
+	PreEcho        *float64 `json:"pre_echo"`
+	PreEchoN       int      `json:"pre_echo_events"`
+	Bandwidth      *float64 `json:"bandwidth_hz"`
+	MOS            *float64 `json:"mos"`
+	ODG            *float64 `json:"odg"`
 }
 
 // nullable renders a non-finite measurement as JSON null, matching what
-// fmtMetric renders as n/a.
+// the Markdown report renders as n/a.
 func nullable(v float64) *float64 {
 	if !finite(v) {
 		return nil
@@ -286,7 +300,8 @@ func toJSONResult(r *encoderResult) jsonEncoderResult {
 	m := &r.Metrics
 	return jsonEncoderResult{
 		Name: r.Name, Lag: r.Lag, Bytes: r.Bytes,
-		SNR: nullable(m.SNR), BandSNR: nullable(m.BandSNR), SegSNR: nullable(m.SegSNR), LSD: nullable(m.LSD),
+		SNR: nullable(m.SNR), Gain: nullable(m.Gain), CompensatedSNR: nullable(m.CompensatedSNR),
+		BandSNR: nullable(m.BandSNR), SegSNR: nullable(m.SegSNR), LSD: nullable(m.LSD),
 		PreEcho: nullable(m.PreEcho), PreEchoN: m.PreEchoN, Bandwidth: nullable(m.Bandwidth),
 		MOS: nullable(r.MOS), ODG: nullable(r.ODG),
 	}

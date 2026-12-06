@@ -19,7 +19,8 @@ import (
 func mkResult(snr, lsd, mos float64) encoderResult {
 	return encoderResult{
 		Lag: 0, Bytes: 1000, MOS: mos, ODG: math.NaN(),
-		Metrics: quality.Metrics{SNR: snr, BandSNR: snr, SegSNR: snr, LSD: lsd, PreEcho: math.NaN(), Bandwidth: 16000},
+		Metrics: quality.Metrics{SNR: snr, Gain: 1, CompensatedSNR: snr + 2,
+			BandSNR: snr, SegSNR: snr, LSD: lsd, PreEcho: math.NaN(), Bandwidth: 16000},
 	}
 }
 
@@ -89,6 +90,7 @@ func TestSummarize(t *testing.T) {
 func TestWriteMarkdownAndJSON(t *testing.T) {
 	rep := &report{SchemaVersion: reportSchemaVersion, GeneratedUTC: "2026-09-02T00:00:00Z", GoMP3Rev: "abc1234",
 		LAMEVersion: "LAME 64bits version 3.100", Seconds: 6, Attempted: 6, Failed: 1, Cases: sampleCases()}
+	rep.Cases[0].LAME.Metrics.Gain = 0.9502
 	var md bytes.Buffer
 	if err := writeMarkdown(&md, rep); err != nil {
 		t.Fatal(err)
@@ -106,7 +108,7 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	// One fully rendered numeric row: this is what pins the delta's SIGN, the
 	// go/LAME column order, and the kHz conversion of Bandwidth. A substring
 	// check on the header alone catches none of the three.
-	const wantRow = "| a | 128 | 1 | 0 | 0 | 30.00 | 28.00 | 2.00 |"
+	const wantRow = "| a | 128 | 1 | 0 | 0 | 30.00 | 28.00 | 2.00 | 1.0000 | 0.9502 | 0.0498 | 32.00 | 30.00 | 2.00 |"
 	if !strings.Contains(s, wantRow) {
 		t.Fatalf("row a not rendered as %q:\n%s", wantRow, s)
 	}
@@ -114,6 +116,7 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 		t.Fatalf("Bandwidth must render in kHz:\n%s", s)
 	}
 	for _, want := range []string{"LAME 64bits version 3.100", "abc1234", "## 44100 Hz", "## 48000 Hz",
+		"Gain go | Gain LAME | Gain delta | CompensatedSNR go | CompensatedSNR LAME | CompensatedSNR delta",
 		"## Summary", notMeasured, "External metrics: none", "6 attempted, 1 failed", "2/3"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("markdown missing %q:\n%s", want, s)
@@ -145,6 +148,10 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 				PreEcho *float64 `json:"pre_echo"`
 				MOS     *float64 `json:"mos"`
 			} `json:"gomp3"`
+			LAME struct {
+				Gain           float64 `json:"gain"`
+				CompensatedSNR float64 `json:"compensated_snr"`
+			} `json:"lame"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(js.Bytes(), &back); err != nil {
@@ -162,6 +169,9 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	c := back.Cases[0].GoMP3
 	if c.SNR == nil || *c.SNR != 30 || c.PreEcho != nil || c.MOS == nil || *c.MOS != 4.5 {
 		t.Fatalf("json nullable floats: snr=%v pre_echo=%v mos=%v", c.SNR, c.PreEcho, c.MOS)
+	}
+	if l := back.Cases[0].LAME; l.Gain != 0.9502 || l.CompensatedSNR != 30 {
+		t.Fatalf("json LAME gain %g, compensated SNR %g, want 0.9502 and 30", l.Gain, l.CompensatedSNR)
 	}
 }
 
@@ -223,8 +233,8 @@ func TestMetricsTableComplete(t *testing.T) {
 			t.Fatalf("metric %q reads NaN from a fully populated result", m.name)
 		}
 	}
-	if len(metrics) != 8 {
-		t.Fatalf("%d metrics, want 8", len(metrics))
+	if len(metrics) != 10 {
+		t.Fatalf("%d metrics, want 10", len(metrics))
 	}
 }
 

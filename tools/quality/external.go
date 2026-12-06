@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,8 +21,16 @@ import (
 // and the reference producer run() resolved from them. The zero ref (refNone)
 // makes every reference encode fail rather than guess.
 type tools struct {
-	ffmpeg, visqol, peaq string
-	ref                  refEncoder
+	ffmpeg string
+	ref    refEncoder
+	*scorers
+}
+
+type scorers struct {
+	visqol, peaq string
+	cacheDir     string
+	identity     map[string]string
+	hits         atomic.Int64
 }
 
 // detectTools resolves each binary: an explicit non-empty flag is looked up
@@ -32,16 +44,16 @@ func detectTools(lameFlag, visqolFlag, peaqFlag string) (tl tools, lame string) 
 		if flag != "" {
 			name = flag
 		}
-		p, err := exec.LookPath(name)
-		if err != nil {
-			return ""
+		if p, err := exec.LookPath(name); err == nil {
+			// Version probes and case commands run in different directories.
+			abs, _ := filepath.Abs(p)
+			return abs
 		}
-		return p
+		return ""
 	}
 	return tools{
-		ffmpeg: look("", "ffmpeg"),
-		visqol: look(visqolFlag, "visqol"),
-		peaq:   look(peaqFlag, "peaq-odg"),
+		ffmpeg:  look("", "ffmpeg"),
+		scorers: &scorers{visqol: look(visqolFlag, "visqol"), peaq: look(peaqFlag, "peaq-odg")},
 	}, look(lameFlag, "lame")
 }
 
@@ -177,6 +189,71 @@ type perceptualTool struct {
 	re   *regexp.Regexp
 }
 
+func (s *scorers) enableCache(ctx context.Context, dir string) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	s.cacheDir = dir
+	s.identity = make(map[string]string)
+	for _, bin := range []string{s.visqol, s.peaq} {
+		if bin == "" {
+			continue
+		}
+		// The executable's digest identifies the build. ViSQOL prints only
+		// its program name for --version, so the version line alone cannot.
+		version := firstVersionLine(ctx, bin, "--version")
+		if sum := fileDigest(bin); sum != nil {
+			s.identity[bin] = fmt.Sprintf("%q %x", version, sum)
+		}
+	}
+}
+
+func fileDigest(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := f.WriteTo(h); err != nil {
+		return nil
+	}
+	return h.Sum(nil)
+}
+
+func (s *scorers) cacheEntry(pt perceptualTool, dir, ref, deg string, args []string) string {
+	if s == nil || s.identity[pt.bin] == "" {
+		return ""
+	}
+	key := fmt.Appendf(nil, "%q %q %q", pt.name, pt.bin, s.identity[pt.bin])
+	// Identify file arguments by their contents so the work directory and
+	// encoder-specific file names do not prevent reuse.
+	for _, arg := range args {
+		if arg != ref && arg != deg {
+			key = fmt.Appendf(key, " %q", arg)
+			continue
+		}
+		sum := fileDigest(filepath.Join(dir, arg))
+		if sum == nil {
+			return ""
+		}
+		key = fmt.Appendf(key, " %x", sum)
+	}
+	return filepath.Join(s.cacheDir, fmt.Sprintf("%x", sha256.Sum256(key)))
+}
+
+func storeScore(path string, score float64) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".score-*")
+	if err != nil {
+		return
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = fmt.Fprint(f, score)
+	if closeErr := f.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(f.Name(), path)
+	}
+}
+
 // runPerceptual resamples both WAVs to 48 kHz when needed, runs the tool
 // inside dir with relative file names (the visqol wrapper mounts the working
 // directory into its container), and parses the last result line.
@@ -189,11 +266,25 @@ func runPerceptual(ctx context.Context, tl tools, dir, refWav, degWav string, sa
 	if err != nil {
 		return 0, err
 	}
-	out, err := runTool(ctx, dir, pt.bin, pt.args(ref48, deg48)...)
+	args := pt.args(ref48, deg48)
+	entry := tl.cacheEntry(pt, dir, ref48, deg48, args)
+	if entry != "" {
+		if data, err := os.ReadFile(entry); err == nil {
+			if score, err := strconv.ParseFloat(string(data), 64); err == nil && finite(score) {
+				tl.hits.Add(1)
+				return score, nil
+			}
+		}
+	}
+	out, err := runTool(ctx, dir, pt.bin, args...)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w: %s", pt.name, err, strings.TrimSpace(out))
 	}
-	return parseLast(pt.re, out, pt.name)
+	score, err := parseLast(pt.re, out, pt.name)
+	if entry != "" && err == nil && finite(score) {
+		storeScore(entry, score)
+	}
+	return score, err
 }
 
 // runVisqol scores degWav against refWav with ViSQOL in audio mode and

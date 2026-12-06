@@ -5,11 +5,44 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
 )
+
+func TestPerceptualScoreCache(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	bin := writeFakeBin(t, dir, "visqol", `if [ "$1" = --version ]; then echo "$VERSION"; exit 0; fi
+echo x >> calls
+echo "MOS-LQO: $(wc -l < calls).375"`)
+	for _, step := range []struct {
+		version, ref, deg string
+		calls             int
+	}{
+		{"v1", "a", "b", 1},
+		{"v1", "a", "b", 1}, // same score, no process
+		{"v1", "a", "c", 2},
+		{"v1", "d", "c", 3},
+		{"v2", "d", "c", 4},
+		{"visqol", "d", "c", 5},
+		{"visqol", "d", "c", 5}, // the digest identifies a build that prints only its name
+	} {
+		t.Setenv("VERSION", step.version)
+		for wav, contents := range map[string]string{"ref.wav": step.ref, "deg.wav": step.deg} {
+			if err := os.WriteFile(filepath.Join(dir, wav), []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tl := tools{scorers: &scorers{visqol: bin}}
+		tl.enableCache(t.Context(), cacheDir)
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		if want := float64(step.calls) + 0.375; err != nil || score != want {
+			t.Fatalf("%+v: score %v, want %v, err %v", step, score, want, err)
+		}
+	}
+}
 
 // requireLame skips (or, under MP3_REQUIRE_LAME=1, fails) when the lame
 // binary is missing: the MP3_REQUIRE_COMPAT convention of the compat gate.

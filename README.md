@@ -224,6 +224,13 @@ run twice (`-reference lame` and `-reference ffmpeg`) with distinct `-out` and
 128/192/256/320 kbps, 6 seconds each. `task quality:smoke` runs the same
 end-to-end check CI runs.
 
+`-score-cache DIR` reuses ViSQOL and PEAQ scores across runs. A hit needs
+the same scorer executable (by content digest and `--version` line), arguments
+and 48 kHz WAV contents, and only finite scores are stored. A wrapper script is
+identified by its own contents, so clear the cache after rebuilding the tool it
+calls. Encoding, decoding, alignment and the Go-native metrics run on every
+case. The Markdown header counts cache hits when the flag is set.
+
 ## Streaming decoder (package pcm)
 
 The `pcm` package wraps the frame API above into a plain `io.Reader`: give

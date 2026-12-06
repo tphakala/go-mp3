@@ -149,7 +149,7 @@ func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]floa
 	}
 	r := encoderResult{Name: name, Lag: lag, Bytes: len(stream), MOS: math.NaN(), ODG: math.NaN()}
 	r.Metrics = quality.Compare(refA, degA, sampleRate)
-	if tl.visqol == "" && tl.peaq == "" {
+	if tl.scorers == nil || (tl.visqol == "" && tl.peaq == "") {
 		return r, nil
 	}
 	// The reference is aligned per encoder (the lags differ), so its file name

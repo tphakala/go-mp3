@@ -189,9 +189,11 @@ type perceptualTool struct {
 	re   *regexp.Regexp
 }
 
-func (s *scorers) enableCache(ctx context.Context, dir string) {
+// enableCache fails when the directory cannot be created or a scorer cannot
+// be fingerprinted, so a requested cache is never silently off.
+func (s *scorers) enableCache(ctx context.Context, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+		return fmt.Errorf("score cache: %w", err)
 	}
 	s.cacheDir = dir
 	s.identity = make(map[string]string)
@@ -202,10 +204,13 @@ func (s *scorers) enableCache(ctx context.Context, dir string) {
 		// The executable's digest identifies the build. ViSQOL prints only
 		// its program name for --version, so the version line alone cannot.
 		version := firstVersionLine(ctx, bin, "--version")
-		if sum := fileDigest(bin); sum != nil {
-			s.identity[bin] = fmt.Sprintf("%q %x", version, sum)
+		sum := fileDigest(bin)
+		if sum == nil {
+			return fmt.Errorf("score cache: cannot read %s", bin)
 		}
+		s.identity[bin] = fmt.Sprintf("%q %x", version, sum)
 	}
+	return nil
 }
 
 func fileDigest(path string) []byte {

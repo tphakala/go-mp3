@@ -198,7 +198,9 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		rep.Tools = append(rep.Tools, "peaq-odg")
 	}
 	if o.scoreCache != "" {
-		tl.enableCache(ctx, o.scoreCache)
+		if err := tl.enableCache(ctx, o.scoreCache); err != nil {
+			return fail(errw, err)
+		}
 		rep.scoreCacheHits = &tl.hits
 	}
 

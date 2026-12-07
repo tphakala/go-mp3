@@ -36,11 +36,23 @@ echo "MOS-LQO: $(wc -l < calls).375"`)
 			}
 		}
 		tl := tools{scorers: &scorers{visqol: bin}}
-		tl.enableCache(t.Context(), cacheDir)
+		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
+			t.Fatal(err)
+		}
 		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
 		if want := float64(step.calls) + 0.375; err != nil || score != want {
 			t.Fatalf("%+v: score %v, want %v, err %v", step, score, want, err)
 		}
+	}
+}
+
+func TestScoreCacheUnusableDir(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&scorers{}).enableCache(t.Context(), filepath.Join(file, "cache")); err == nil {
+		t.Fatal("enableCache under a regular file: want an error")
 	}
 }
 

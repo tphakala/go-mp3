@@ -46,7 +46,7 @@ const (
 type Metrics struct {
 	SNR            float64 // dB, full band, capped at SNRCap
 	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; reference content deg lacks (a lowpass) lowers it as a level drop does
-	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR; clamped to [-SNRCap, SNRCap]; with Gain 0 each channel whose reference has energy scores -SNRCap and a silent one NaN
+	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR; clamped to [-SNRCap, SNRCap], -SNRCap for a decode with no component along the reference
 	BandSNR        float64 // dB, STFT bins at or below BandLimitHz
 	SegSNR         float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
 	LSD            float64 // dB, mean log-spectral distance over active frames; NaN when no active frame
@@ -150,72 +150,38 @@ func SNR(ref, deg []float64) float64 {
 	return snrFrom(sig, errE)
 }
 
-// peakAbs is the largest magnitude in x; NaN when x holds a NaN.
-func peakAbs(x []float64) float64 {
-	var p float64
-	for _, v := range x {
-		p = max(p, math.Abs(v))
-	}
-	return p
-}
-
 // fittedGain minimizes the squared error between deg and gain*ref. Pooling
 // the sample products across channels keeps stereo balance errors measurable.
-// The sums run in units of each signal's peak, so no product leaves float64's
-// range whatever the absolute levels. The gain is 0 for a decode with no
-// component along the reference; a level ratio beyond float64's range can
-// also make it 0 or infinite.
 func fittedGain(ref, deg [][]float64) float64 {
-	var refPeak, degPeak float64
-	for c, ch := range ref {
-		n := min(len(ch), len(deg[c]))
-		refPeak = max(refPeak, peakAbs(ch[:n]))
-		degPeak = max(degPeak, peakAbs(deg[c][:n]))
-	}
-	switch {
-	case refPeak == 0:
-		return math.NaN()
-	case degPeak == 0:
-		return 0
-	}
 	var sig, cross float64
 	for c, ch := range ref {
 		for i, x := range ch[:min(len(ch), len(deg[c]))] {
-			u, v := x/refPeak, deg[c][i]/degPeak
-			sig += float64(u * u)
-			cross += float64(u * v)
+			sig += float64(x * x)
+			cross += float64(x * deg[c][i])
 		}
 	}
-	return cross / sig * (degPeak / refPeak)
+	if sig == 0 {
+		return math.NaN()
+	}
+	return cross / sig
 }
 
-// compensatedSNR is the SNR of one channel's deg against gain*ref, clamped to
-// [-SNRCap, SNRCap], where gain is the fit pooled over every channel. It is
-// computed as the SNR of deg/(gain*peak) against ref/peak, the same ratio in
-// units of the channel's reference peak, so no square leaves float64's range
-// whatever the level. A silent ref reports NaN, as SNR does. A gain of 0, the
-// fit of a decode with no component along the reference, is the worst case:
-// every channel whose ref has energy reports the floor. An infinite gain
-// reports NaN.
+// compensatedSNR is the SNR of deg against gain*ref, clamped to
+// [-SNRCap, SNRCap]. It falls without bound as deg loses its component along
+// ref, so a deg with none (gain 0, a silent decode) against a ref with energy
+// is the floor, not NaN: NaN stays reserved for a silent ref, where there is
+// nothing to measure.
 func compensatedSNR(ref, deg []float64, gain float64) float64 {
 	n := min(len(ref), len(deg))
-	peak := peakAbs(ref[:n])
-	if peak == 0 {
-		return math.NaN()
-	}
-	scale := gain * peak
-	switch {
-	case math.IsInf(scale, 0):
-		return math.NaN()
-	case scale == 0:
-		return -SNRCap
-	}
 	var sig, errE float64
 	for i, x := range ref[:n] {
-		u := x / peak
-		d := u - deg[i]/scale
-		sig += float64(u * u)
+		scaled := float64(gain * x)
+		d := scaled - deg[i]
+		sig += float64(scaled * scaled)
 		errE += float64(d * d)
+	}
+	if sig == 0 && energy(ref, 0, n) > 0 {
+		return -SNRCap
 	}
 	return max(-SNRCap, snrFrom(sig, errE))
 }

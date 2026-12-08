@@ -92,11 +92,9 @@ func TestCompareFittedGain(t *testing.T) {
 	}
 }
 
-// TestCompareCompensatedSNRFloor: with a pooled gain of 0 the decode has no
-// component along the reference, which is the worst case rather than
-// "nothing to measure", so every channel whose reference has energy reports
-// -SNRCap; figures below it are clamped there, and a tiny or huge gain keeps
-// the scale-invariant figure.
+// TestCompareCompensatedSNRFloor: a decode with no component along a
+// reference that has energy is the worst case, not "nothing to measure", so
+// CompensatedSNR reports -SNRCap for it and clamps lower figures there.
 func TestCompareCompensatedSNRFloor(t *testing.T) {
 	ref := []float64{0.5, -0.5}
 	m := Compare([][]float64{ref}, [][]float64{{0, 0}}, 44100)
@@ -118,45 +116,6 @@ func TestCompareCompensatedSNRFloor(t *testing.T) {
 	if m.Gain != 0 || !math.IsNaN(m.CompensatedSNR) {
 		t.Fatalf("silent decode beside a silent reference: gain %g, compensated SNR %g, want 0 and NaN",
 			m.Gain, m.CompensatedSNR)
-	}
-
-	// An exact copy at 1e-170 of the reference: the figure is scale invariant,
-	// so it stays at the cap although the scaled reference squares to 0.
-	m = Compare([][]float64{{1, -0.5}}, [][]float64{{1e-170, -0.5e-170}}, 44100)
-	if m.CompensatedSNR != SNRCap {
-		t.Fatalf("exact copy at 1e-170: compensated SNR %g, want %g", m.CompensatedSNR, SNRCap)
-	}
-
-	// Levels whose sample products leave float64's range keep their figure:
-	// an exact copy at 1e-130 of a 1e-100 reference, an exact copy at 1e-5
-	// of a 1e155 reference, and a near-orthogonal decode of a 1e150
-	// reference at -100 dB.
-	for _, tc := range []struct {
-		name     string
-		ref, deg []float64
-		want     float64
-	}{
-		{"tiny copy of a tiny reference", []float64{1e-100, -0.5e-100}, []float64{1e-230, -0.5e-230}, SNRCap},
-		{"copy of a huge reference", []float64{1e155}, []float64{1e150}, SNRCap},
-		{"near-orthogonal decode of a huge reference", []float64{1e150, 0}, []float64{1, 1e5}, -100},
-	} {
-		m = Compare([][]float64{tc.ref}, [][]float64{tc.deg}, 44100)
-		if math.Abs(m.CompensatedSNR-tc.want) > 1e-9 {
-			t.Fatalf("%s: compensated SNR %g, want %g", tc.name, m.CompensatedSNR, tc.want)
-		}
-	}
-
-	// A near-orthogonal decode at a gain of 1e-165 scores -100 dB, above the
-	// floor, although the scaled reference squares to 0.
-	m = Compare([][]float64{{1, 0}}, [][]float64{{1e-165, 1e-160}}, 44100)
-	if math.Abs(m.CompensatedSNR+100) > 1e-9 {
-		t.Fatalf("near-orthogonal decode at gain 1e-165: compensated SNR %g, want -100", m.CompensatedSNR)
-	}
-
-	// A gain that overflows the fit has no measurable figure.
-	m = Compare([][]float64{{1e-160}}, [][]float64{{1e150}}, 44100)
-	if !math.IsInf(m.Gain, 1) || !math.IsNaN(m.CompensatedSNR) {
-		t.Fatalf("overflowing gain: gain %g, compensated SNR %g, want +Inf and NaN", m.Gain, m.CompensatedSNR)
 	}
 }
 

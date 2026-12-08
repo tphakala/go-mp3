@@ -263,6 +263,30 @@ func TestFirstVersionLineLeakedChild(t *testing.T) {
 	}
 }
 
+// TestKilledToolStillFails: a probe or tool run killed at its deadline
+// reports an error even though it printed output, so a partial result is
+// never taken for a finished one. Its leaked child holds the pipe past the
+// kill, as in the exit-0 test below.
+func TestKilledToolStillFails(t *testing.T) {
+	bin := writeFakeBin(t, t.TempDir(), "tool", "echo v1\n(while echo; do sleep 1; done) &\nexec sleep 300")
+	runDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	errs := make(chan error, 2)
+	go func() { _, err := probeOutput(ctx, bin); errs <- err }()
+	go func() { _, err := runTool(ctx, runDir, bin); errs <- err }()
+	for range 2 {
+		select {
+		case err := <-errs:
+			if err == nil {
+				t.Fatal("a killed probe or tool run returned no error")
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("a killed probe or tool run did not return")
+		}
+	}
+}
+
 // TestProbeOutputLeakedChildAfterExit: a setup probe or a tool run whose
 // binary prints its answer and exits 0, leaving a child that still holds
 // stdout, keeps that answer. The child writes in a loop, so it dies of

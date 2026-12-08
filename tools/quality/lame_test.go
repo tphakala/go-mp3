@@ -67,7 +67,7 @@ func TestPerceptualScoreCachePEAQ(t *testing.T) {
 	dir, cacheDir := t.TempDir(), t.TempDir()
 	bin := writeFakeBin(t, dir, "peaq-odg", `if [ "$1" = --version ]; then echo peaq; exit 0; fi
 echo x >> calls
-echo "Objective Difference Grade: -$(wc -l < calls).25"`)
+echo "Objective Difference Grade: -$(($(wc -l < calls))).25"`)
 	writeWAVs(t, dir, "a", "b")
 	for i, wantHits := range []int64{0, 1} {
 		tl := tools{scorers: &scorers{peaq: bin}}

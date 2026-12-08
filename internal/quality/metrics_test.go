@@ -77,6 +77,19 @@ func TestCompareFittedGain(t *testing.T) {
 	if !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
 		t.Fatalf("silent reference: gain %g, compensated SNR %g, want NaN", m.Gain, m.CompensatedSNR)
 	}
+
+	// One silent reference channel: the gain is fitted on the other one, and
+	// CompensatedSNR is NaN because it is a mean of per-channel figures, as
+	// SNR is. A figure pooled across channels would be finite here.
+	m = Compare([][]float64{left, {0, 0}}, [][]float64{right, right}, 44100)
+	if m.Gain != 0.5 || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("one silent channel: gain %g, compensated SNR %g, want 0.5 and NaN", m.Gain, m.CompensatedSNR)
+	}
+
+	m = Compare([][]float64{left}, nil, 44100)
+	if !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("mismatched channels: gain %g, compensated SNR %g, want NaN", m.Gain, m.CompensatedSNR)
+	}
 }
 
 // TestSegmentalSNRClampsAndSkipsSilence: segments 0..4 silent (skipped),

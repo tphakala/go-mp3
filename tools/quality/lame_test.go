@@ -62,6 +62,29 @@ func TestPerceptualScoreCache(t *testing.T) {
 	}
 }
 
+// TestPerceptualScoreCachePEAQ: the PEAQ scorer is fingerprinted and cached
+// like ViSQOL, so a second run on the same inputs reuses its grade.
+func TestPerceptualScoreCachePEAQ(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	bin := writeFakeBin(t, dir, "peaq-odg", `if [ "$1" = --version ]; then echo peaq; exit 0; fi
+echo x >> calls
+echo "Objective Difference Grade: -$(wc -l < calls).25"`)
+	writeWAVs(t, dir, "a", "b")
+	for i, wantHits := range []int64{0, 1} {
+		tl := tools{scorers: &scorers{peaq: bin}}
+		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
+			t.Fatal(err)
+		}
+		score, err := runPEAQ(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		if err != nil || score != -1.25 {
+			t.Fatalf("run %d: grade %v, err %v; want -1.25 from the first scorer call", i, score, err)
+		}
+		if got := tl.hits.Load(); got != wantHits {
+			t.Fatalf("run %d: hits %d, want %d", i, got, wantHits)
+		}
+	}
+}
+
 // writeWAVs writes ref.wav and deg.wav into dir. The scorers here are fakes,
 // so the contents only need to differ when the inputs should.
 func writeWAVs(t *testing.T, dir, ref, deg string) {

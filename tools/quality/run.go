@@ -28,6 +28,10 @@ import (
 // cmdTimeout bounds every external binary invocation.
 const cmdTimeout = 5 * time.Minute
 
+// toolWaitDelay bounds how long an external binary's output pipe may stay
+// open after the binary is killed, for a child it leaked that still holds it.
+const toolWaitDelay = 3 * time.Second
+
 // mp3TotalDelay is this project's own encoder-plus-decoder algorithmic delay,
 // the lag a correctly aligned tagless stream measures at. Named here so the
 // report's legend can state it without importing the root package twice.

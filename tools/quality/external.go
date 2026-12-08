@@ -58,15 +58,17 @@ func detectTools(lameFlag, visqolFlag, peaqFlag string) (tl tools, lame string) 
 }
 
 // firstVersionLine returns the first line of `bin flag`, or unknownVersion when
-// bin is empty, cannot be run, or prints nothing. Shared by lameVersion and
-// ffmpegVersion, which differ only in the version flag.
+// bin is empty, cannot be run, or prints nothing. Shared by lameVersion,
+// ffmpegVersion and the score cache's scorer fingerprint.
 func firstVersionLine(ctx context.Context, bin, flag string) string {
 	if bin == "" {
 		return unknownVersion
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, flag).Output()
+	cmd := exec.CommandContext(ctx, bin, flag)
+	cmd.WaitDelay = toolWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return unknownVersion
 	}
@@ -158,7 +160,7 @@ func runTool(ctx context.Context, dir, bin string, args ...string) (string, erro
 	// still holding the output pipe cannot wedge cmd.Run forever: after the
 	// delay Go closes the pipe and returns. Without it a Ctrl-C during a
 	// wedged external tool could not free the worker.
-	cmd.WaitDelay = 3 * time.Second
+	cmd.WaitDelay = toolWaitDelay
 	err := cmd.Run()
 	return out.String(), err
 }

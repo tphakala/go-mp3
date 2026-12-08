@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
@@ -53,6 +55,25 @@ func TestScoreCacheUnusableDir(t *testing.T) {
 	}
 	if err := (&scorers{}).enableCache(t.Context(), filepath.Join(file, "cache")); err == nil {
 		t.Fatal("enableCache under a regular file: want an error")
+	}
+}
+
+// TestFirstVersionLineLeakedChild: a --version probe that times out while a
+// child it spawned still holds stdout must return, not wait for the child.
+// The score cache probes user-supplied scorer wrappers this way at setup.
+func TestFirstVersionLineLeakedChild(t *testing.T) {
+	bin := writeFakeBin(t, t.TempDir(), "scorer", "sleep 60 &\nexec sleep 60")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan string, 1)
+	go func() { done <- firstVersionLine(ctx, bin, "--version") }()
+	select {
+	case got := <-done:
+		if got != unknownVersion {
+			t.Fatalf("version %q, want %q", got, unknownVersion)
+		}
+	case <-time.After(toolWaitDelay + 10*time.Second):
+		t.Fatal("firstVersionLine blocked on a child holding stdout")
 	}
 }
 

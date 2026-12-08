@@ -56,6 +56,42 @@ func TestSNRKnownNoise(t *testing.T) {
 	}
 }
 
+func TestCompareFittedGain(t *testing.T) {
+	left := []float64{0.5, -0.5}
+	right := []float64{0.25, -0.25}
+	m := Compare([][]float64{left}, [][]float64{right}, 44100)
+	if m.Gain != 0.5 || m.CompensatedSNR != SNRCap || m.SNR != 10*math.Log10(4) {
+		t.Fatalf("half level: gain %g, compensated SNR %g, raw SNR %g", m.Gain, m.CompensatedSNR, m.SNR)
+	}
+
+	// Attenuate only the louder channel. Its fourfold energy weights the
+	// common gain to (4*0.5 + 1)/5. The channel SNRs use amplitude ratios
+	// 0.6/0.1 and 0.6/0.4, with a geometric mean of 3.
+	m = Compare([][]float64{left, right}, [][]float64{right, right}, 44100)
+	want := 20 * math.Log10(3)
+	if m.Gain != 0.6 || !(math.Abs(m.CompensatedSNR-want) < 1e-12) {
+		t.Fatalf("stereo: gain %g, compensated SNR %g, want 0.6 and %g", m.Gain, m.CompensatedSNR, want)
+	}
+
+	m = Compare([][]float64{{0, 0}}, [][]float64{right}, 44100)
+	if !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("silent reference: gain %g, compensated SNR %g, want NaN", m.Gain, m.CompensatedSNR)
+	}
+
+	// One silent reference channel: the gain is fitted on the other one, and
+	// CompensatedSNR is NaN because it is a mean of per-channel figures, as
+	// SNR is. A figure pooled across channels would be finite here.
+	m = Compare([][]float64{left, {0, 0}}, [][]float64{right, right}, 44100)
+	if m.Gain != 0.5 || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("one silent channel: gain %g, compensated SNR %g, want 0.5 and NaN", m.Gain, m.CompensatedSNR)
+	}
+
+	m = Compare([][]float64{left}, nil, 44100)
+	if !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("mismatched channels: gain %g, compensated SNR %g, want NaN", m.Gain, m.CompensatedSNR)
+	}
+}
+
 // TestSegmentalSNRClampsAndSkipsSilence: segments 0..4 silent (skipped),
 // 5, 6, 8 identical (clamped to SegSNRMax), 7 zeroed (error equals signal,
 // exactly 0 dB, inside the clamp), 9 destroyed (clamped to SegSNRMin).

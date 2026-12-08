@@ -41,24 +41,26 @@ const (
 )
 
 // Metrics is one channel-averaged measurement of a decoded signal against
-// its reference. Directions: SNR, BandSNR, SegSNR higher is better; LSD and
-// PreEcho lower is better; Bandwidth is informational.
+// its reference. Higher SNRs and lower LSD and PreEcho are better.
+// Gain and Bandwidth are informational.
 type Metrics struct {
-	SNR       float64 // dB, full band, capped at SNRCap
-	BandSNR   float64 // dB, STFT bins at or below BandLimitHz
-	SegSNR    float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
-	LSD       float64 // dB, mean log-spectral distance over active frames; NaN when no active frame
-	PreEcho   float64 // dB, pre-attack error energy relative to attack energy; NaN when no channel had an attack
-	PreEchoN  int     // total attacks over the attack-bearing channels (a count, not PreEcho's channel-averaging denominator); >0 iff PreEcho is finite
-	Bandwidth float64 // Hz, highest long-term PSD bin within BandwidthFloorDB of the peak
+	SNR            float64 // dB, full band, capped at SNRCap
+	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; reference content deg lacks (a lowpass) lowers it as a level drop does
+	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR
+	BandSNR        float64 // dB, STFT bins at or below BandLimitHz
+	SegSNR         float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
+	LSD            float64 // dB, mean log-spectral distance over active frames; NaN when no active frame
+	PreEcho        float64 // dB, pre-attack error energy relative to attack energy; NaN when no channel had an attack
+	PreEchoN       int     // total attacks over the attack-bearing channels (a count, not PreEcho's channel-averaging denominator); >0 iff PreEcho is finite
+	Bandwidth      float64 // Hz, highest long-term PSD bin within BandwidthFloorDB of the peak
 }
 
 // Compare measures deg against ref (planar channels of equal length, already
-// aligned) and averages every metric over channels, except Bandwidth, which
-// is the maximum over channels, and PreEchoN, which is the total. For SNR,
-// BandSNR, SegSNR, and LSD a NaN channel value propagates: those NaNs mark a
-// silent (no-data) reference channel, so a metric undefined on one channel is
-// undefined for the pair. PreEcho is the exception: a channel with no detected
+// aligned). Gain is fitted across channels, Bandwidth is the maximum over
+// channels, PreEchoN is the total, and the other metrics are channel means.
+// For SNR, CompensatedSNR, BandSNR, SegSNR, and LSD a NaN channel value
+// propagates, so a metric undefined on one channel is undefined for the
+// pair. PreEcho is the exception: a channel with no detected
 // attack (its NaN means "no transient here", not "no data") is skipped rather
 // than propagated, so PreEcho is the mean over the channels that had attacks
 // and PreEchoN is the total over those same channels. PreEcho is NaN with
@@ -67,10 +69,11 @@ type Metrics struct {
 func Compare(ref, deg [][]float64, sampleRate int) Metrics {
 	var m Metrics
 	if len(ref) == 0 || len(deg) != len(ref) {
-		return Metrics{SNR: math.NaN(), BandSNR: math.NaN(), SegSNR: math.NaN(),
-			LSD: math.NaN(), PreEcho: math.NaN()}
+		return Metrics{SNR: math.NaN(), Gain: math.NaN(), CompensatedSNR: math.NaN(),
+			BandSNR: math.NaN(), SegSNR: math.NaN(), LSD: math.NaN(), PreEcho: math.NaN()}
 	}
 	nch := float64(len(ref))
+	m.Gain = fittedGain(ref, deg)
 	// PreEcho is averaged only over the channels that actually had a detected
 	// attack, not poisoned to NaN by a channel that had none: see the field
 	// comment and preSum/preChans below.
@@ -78,6 +81,7 @@ func Compare(ref, deg [][]float64, sampleRate int) Metrics {
 	var preChans int
 	for c := range ref {
 		m.SNR += SNR(ref[c], deg[c]) / nch
+		m.CompensatedSNR += compensatedSNR(ref[c], deg[c], m.Gain) / nch
 		m.SegSNR += SegmentalSNR(ref[c], deg[c], SegSNRSegment) / nch
 		// compareSpectra yields band-limited SNR, LSD, and bandwidth from a
 		// single STFT pass; its results are bit-identical to SpectralMetrics
@@ -143,6 +147,33 @@ func snrFrom(sig, errE float64) float64 {
 func SNR(ref, deg []float64) float64 {
 	n := min(len(ref), len(deg))
 	sig, errE := energies(ref, deg, 0, n)
+	return snrFrom(sig, errE)
+}
+
+// fittedGain minimizes the squared error between deg and gain*ref. Pooling
+// the sample products across channels keeps stereo balance errors measurable.
+func fittedGain(ref, deg [][]float64) float64 {
+	var sig, cross float64
+	for c, ch := range ref {
+		for i, x := range ch[:min(len(ch), len(deg[c]))] {
+			sig += float64(x * x)
+			cross += float64(x * deg[c][i])
+		}
+	}
+	if sig == 0 {
+		return math.NaN()
+	}
+	return cross / sig
+}
+
+func compensatedSNR(ref, deg []float64, gain float64) float64 {
+	var sig, errE float64
+	for i, x := range ref[:min(len(ref), len(deg))] {
+		scaled := float64(gain * x)
+		d := scaled - deg[i]
+		sig += float64(scaled * scaled)
+		errE += float64(d * d)
+	}
 	return snrFrom(sig, errE)
 }
 

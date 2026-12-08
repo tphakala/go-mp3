@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"math"
@@ -8,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,29 +18,31 @@ import (
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
-func TestPerceptualScoreCache(t *testing.T) {
-	dir, cacheDir := t.TempDir(), t.TempDir()
-	bin := writeFakeBin(t, dir, "visqol", `if [ "$1" = --version ]; then echo "$VERSION"; exit 0; fi
+const fakeCountingVisqol = `if [ "$1" = --version ]; then echo "$VERSION"; exit 0; fi
 echo x >> calls
-echo "MOS-LQO: $(wc -l < calls).375"`)
+echo "MOS-LQO: $(wc -l < calls).375"`
+
+func TestPerceptualScoreCache(t *testing.T) {
+	const nameOnly = "visqol" // the version line of a build that prints only its name
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	prevCalls := 0
 	for _, step := range []struct {
-		version, ref, deg string
-		calls             int
+		version, ref, deg, build string
+		calls                    int
 	}{
-		{"v1", "a", "b", 1},
-		{"v1", "a", "b", 1}, // same score, no process
-		{"v1", "a", "c", 2},
-		{"v1", "d", "c", 3},
-		{"v2", "d", "c", 4},
-		{"visqol", "d", "c", 5},
-		{"visqol", "d", "c", 5}, // the digest identifies a build that prints only its name
+		{"v1", "a", "b", "1", 1},
+		{"v1", "a", "b", "1", 1}, // same score, no process
+		{"v1", "a", "c", "1", 2},
+		{"v1", "d", "c", "1", 3},
+		{"v2", "d", "c", "1", 4},
+		{nameOnly, "d", "c", "1", 5},
+		{nameOnly, "d", "c", "1", 5}, // same build and inputs, no process
+		{nameOnly, "d", "c", "2", 6}, // the digest tells apart builds that print only their name
+		{nameOnly, "d", "c", "2", 6},
 	} {
 		t.Setenv("VERSION", step.version)
-		for wav, contents := range map[string]string{"ref.wav": step.ref, "deg.wav": step.deg} {
-			if err := os.WriteFile(filepath.Join(dir, wav), []byte(contents), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		bin := writeFakeBin(t, dir, "visqol", fakeCountingVisqol+"\n# build "+step.build)
+		writeWAVs(t, dir, step.ref, step.deg)
 		tl := tools{scorers: &scorers{visqol: bin}}
 		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 			t.Fatal(err)
@@ -46,6 +51,125 @@ echo "MOS-LQO: $(wc -l < calls).375"`)
 		if want := float64(step.calls) + 0.375; err != nil || score != want {
 			t.Fatalf("%+v: score %v, want %v, err %v", step, score, want, err)
 		}
+		wantHits := int64(0)
+		if step.calls == prevCalls {
+			wantHits = 1
+		}
+		if got := tl.hits.Load(); got != wantHits {
+			t.Fatalf("%+v: hits %d, want %d", step, got, wantHits)
+		}
+		prevCalls = step.calls
+	}
+}
+
+// writeWAVs writes ref.wav and deg.wav into dir. The scorers here are fakes,
+// so the contents only need to differ when the inputs should.
+func writeWAVs(t *testing.T, dir, ref, deg string) {
+	t.Helper()
+	for wav, contents := range map[string]string{"ref.wav": ref, "deg.wav": deg} {
+		if err := os.WriteFile(filepath.Join(dir, wav), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// cacheEntries lists every file in a cache directory, temp files included.
+func cacheEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(des))
+	for _, de := range des {
+		names = append(names, de.Name())
+	}
+	return names
+}
+
+// TestScoreCacheBadEntries: an entry that does not hold a finite score is a
+// miss, and the scorer's new score replaces it.
+func TestScoreCacheBadEntries(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	t.Setenv("VERSION", "v1")
+	bin := writeFakeBin(t, dir, "visqol", fakeCountingVisqol)
+	writeWAVs(t, dir, "a", "b")
+	tl := tools{scorers: &scorers{visqol: bin}}
+	if err := tl.enableCache(t.Context(), cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000); err != nil {
+		t.Fatal(err)
+	}
+	names := cacheEntries(t, cacheDir)
+	if len(names) != 1 {
+		t.Fatalf("cache entries %v, want one", names)
+	}
+	entry := filepath.Join(cacheDir, names[0])
+	for i, bad := range []string{"garbage", "", "NaN", "+Inf"} {
+		if err := os.WriteFile(entry, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := float64(i+2) + 0.375
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		if err != nil || score != want {
+			t.Fatalf("entry %q: score %v, want %v from the scorer, err %v", bad, score, want, err)
+		}
+		wantText := strconv.FormatFloat(want, 'g', -1, 64)
+		if got, err := os.ReadFile(entry); err != nil || string(got) != wantText {
+			t.Fatalf("entry %q: rewritten as %q, want %q, err %v", bad, got, wantText, err)
+		}
+	}
+	if hits := tl.hits.Load(); hits != 0 {
+		t.Fatalf("hits %d, want 0", hits)
+	}
+}
+
+// TestScoreCacheSkipsNonScores: a scorer that prints nan, or no result line
+// at all, has nothing to cache, so the cache directory stays empty and the
+// next run asks again.
+func TestScoreCacheSkipsNonScores(t *testing.T) {
+	for _, c := range []struct {
+		name, output string
+		wantErr      bool
+	}{
+		{"nan", "MOS-LQO: nan", false},
+		{"no result line", "no score here", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, cacheDir := t.TempDir(), t.TempDir()
+			bin := writeFakeBin(t, dir, "visqol", `if [ "$1" = --version ]; then echo v1; exit 0; fi
+echo "`+c.output+`"`)
+			writeWAVs(t, dir, "a", "b")
+			tl := tools{scorers: &scorers{visqol: bin}}
+			if err := tl.enableCache(t.Context(), cacheDir); err != nil {
+				t.Fatal(err)
+			}
+			score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+			if c.wantErr != (err != nil) || (!c.wantErr && !math.IsNaN(score)) {
+				t.Fatalf("score %v, err %v; want an error %v, else NaN", score, err, c.wantErr)
+			}
+			if names := cacheEntries(t, cacheDir); len(names) != 0 {
+				t.Fatalf("cache holds %v, want nothing", names)
+			}
+		})
+	}
+}
+
+// TestRunScoreCacheSetupError: a -score-cache directory that cannot be used
+// fails setup with exit 2 before any case runs, instead of a run without the
+// cache.
+func TestRunScoreCacheSetupError(t *testing.T) {
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "echo FAKE-LAME >&2; exit 1")
+	t.Setenv("PATH", t.TempDir()) // no host scorers
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errbuf bytes.Buffer
+	args := gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame, "-score-cache="+filepath.Join(file, "cache"))
+	if code := run(t.Context(), args, &errbuf); code != exitSetup || !strings.Contains(errbuf.String(), "score cache") {
+		t.Fatalf("run() exit %d, want exitSetup %d with a score cache error; stderr:\n%s", code, exitSetup, errbuf.String())
 	}
 }
 
@@ -56,6 +180,43 @@ func TestScoreCacheUnusableDir(t *testing.T) {
 	}
 	if err := (&scorers{}).enableCache(t.Context(), filepath.Join(file, "cache")); err == nil {
 		t.Fatal("enableCache under a regular file: want an error")
+	}
+	missing := filepath.Join(t.TempDir(), "visqol")
+	if err := (&scorers{visqol: missing}).enableCache(t.Context(), t.TempDir()); err == nil {
+		t.Fatal("enableCache with an unreadable scorer binary: want an error")
+	}
+}
+
+// TestQualityHarnessScoreCache drives run() twice with -score-cache and a
+// fake ViSQOL: the second run reuses the score of both encoders and its
+// report header counts them. Named TestQualityHarness* so the compat job
+// runs it.
+func TestQualityHarnessScoreCache(t *testing.T) {
+	lame, ffmpeg := requireLame(t), requireFFmpeg(t)
+	binDir := t.TempDir()
+	for name, bin := range map[string]string{"lame": lame, "ffmpeg": ffmpeg} {
+		if err := os.Symlink(bin, filepath.Join(binDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir) // no host peaq-odg or visqol
+	visqol := writeFakeBin(t, t.TempDir(), "visqol", `if [ "$1" = --version ]; then echo v1; exit 0; fi
+echo "MOS-LQO: 4.25"`)
+	cacheDir := t.TempDir()
+	for i, want := range []string{"- Score cache hits: 0\n", "- Score cache hits: 2\n"} {
+		outDir := t.TempDir()
+		var errbuf bytes.Buffer
+		args := gridArgs("1", outDir, "-reference=lame", "-visqol="+visqol, "-score-cache="+cacheDir)
+		if code := run(t.Context(), args, &errbuf); code != exitOK {
+			t.Fatalf("run %d: exit %d, want exitOK; stderr:\n%s", i, code, errbuf.String())
+		}
+		md, err := os.ReadFile(filepath.Join(outDir, "report.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(md), want) {
+			t.Fatalf("run %d: report header lacks %q", i, want)
+		}
 	}
 }
 
@@ -244,6 +405,26 @@ func TestQualityHarnessLameKeepsRate(t *testing.T) {
 	}
 	if snr := res.LAME.Metrics.SNR; res.LAME.Lag != 0 || math.IsNaN(snr) || snr < 5 {
 		t.Fatalf("lame lag %d, SNR %v, want lag 0 and an SNR of at least 5 dB", res.LAME.Lag, snr)
+	}
+}
+
+// TestDetectToolsAbsolute: a relative tool path is resolved once, so the
+// version probe (run in the working directory) and each case command (run in
+// the case directory) start the same binary.
+func TestDetectToolsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakeBin(t, dir, "visqol", "exit 0")
+	t.Chdir(dir)
+	tl, _ := detectTools("", "./visqol", "")
+	if !filepath.IsAbs(tl.visqol) {
+		t.Fatalf("visqol path %q, want absolute", tl.visqol)
+	}
+	want, err := os.Stat(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat(tl.visqol); err != nil || !os.SameFile(want, got) {
+		t.Fatalf("visqol path %q does not name %s (err %v)", tl.visqol, bin, err)
 	}
 }
 

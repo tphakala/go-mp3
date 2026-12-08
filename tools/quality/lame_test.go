@@ -213,6 +213,8 @@ func TestScoreCacheUnusableDir(t *testing.T) {
 // report header counts them. Named TestQualityHarness* so the compat job
 // runs it.
 func TestQualityHarnessScoreCache(t *testing.T) {
+	visqol := writeFakeBin(t, t.TempDir(), "visqol", `if [ "$1" = --version ]; then echo v1; exit 0; fi
+echo "MOS-LQO: 4.25"`) // first, so its Windows skip comes before the symlinks
 	lame, ffmpeg := requireLame(t), requireFFmpeg(t)
 	binDir := t.TempDir()
 	for name, bin := range map[string]string{"lame": lame, "ffmpeg": ffmpeg} {
@@ -221,8 +223,6 @@ func TestQualityHarnessScoreCache(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", binDir) // no host peaq-odg or visqol
-	visqol := writeFakeBin(t, t.TempDir(), "visqol", `if [ "$1" = --version ]; then echo v1; exit 0; fi
-echo "MOS-LQO: 4.25"`)
 	cacheDir := t.TempDir()
 	for i, want := range []string{"- Score cache hits: 0\n", "- Score cache hits: 2\n"} {
 		outDir := t.TempDir()

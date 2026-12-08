@@ -92,6 +92,33 @@ func TestCompareFittedGain(t *testing.T) {
 	}
 }
 
+// TestCompareCompensatedSNRFloor: a decode with no component along a
+// reference that has energy is the worst case, not "nothing to measure", so
+// CompensatedSNR reports -SNRCap for it and clamps lower figures there.
+func TestCompareCompensatedSNRFloor(t *testing.T) {
+	ref := []float64{0.5, -0.5}
+	m := Compare([][]float64{ref}, [][]float64{{0, 0}}, 44100)
+	if m.Gain != 0 || m.CompensatedSNR != -SNRCap {
+		t.Fatalf("silent decode: gain %g, compensated SNR %g, want 0 and %g", m.Gain, m.CompensatedSNR, -SNRCap)
+	}
+
+	// A decode almost orthogonal to the reference: a gain of 1e-7 puts the
+	// figure at -140 dB, below the floor.
+	m = Compare([][]float64{{1, 0}}, [][]float64{{1e-7, 1}}, 44100)
+	if m.CompensatedSNR != -SNRCap {
+		t.Fatalf("near-orthogonal decode: compensated SNR %g, want %g", m.CompensatedSNR, -SNRCap)
+	}
+
+	// The floor applies only to a reference with energy: with a silent decode
+	// on one channel and a silent reference on the other, the pooled gain is
+	// 0 and the silent reference channel still makes the mean NaN.
+	m = Compare([][]float64{ref, {0, 0}}, [][]float64{{0, 0}, ref}, 44100)
+	if m.Gain != 0 || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("silent decode beside a silent reference: gain %g, compensated SNR %g, want 0 and NaN",
+			m.Gain, m.CompensatedSNR)
+	}
+}
+
 // TestSegmentalSNRClampsAndSkipsSilence: segments 0..4 silent (skipped),
 // 5, 6, 8 identical (clamped to SegSNRMax), 7 zeroed (error equals signal,
 // exactly 0 dB, inside the clamp), 9 destroyed (clamped to SegSNRMin).

@@ -45,8 +45,8 @@ const (
 // Gain and Bandwidth are informational.
 type Metrics struct {
 	SNR            float64 // dB, full band, capped at SNRCap
-	Gain           float64 // least-squares decoded-to-reference amplitude ratio across all channels
-	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain
+	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; reference content deg lacks (a lowpass) lowers it as a level drop does
+	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR
 	BandSNR        float64 // dB, STFT bins at or below BandLimitHz
 	SegSNR         float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
 	LSD            float64 // dB, mean log-spectral distance over active frames; NaN when no active frame

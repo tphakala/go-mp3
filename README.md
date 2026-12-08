@@ -198,12 +198,10 @@ PROVENANCE.md). The Go-native metrics are SNR,
 band-limited SNR (bins at or below 16 kHz, so LAME's bitrate-dependent
 lowpass is not counted as noise there), segmental SNR, log-spectral
 distance, a pre-echo measure around detected attacks, and effective
-bandwidth. Beside raw SNR, the report gives each encoder's fitted gain and
-gain-compensated SNR. A uniform 5% attenuation alone gives about 26 dB raw
-SNR. The least-squares fit uses all aligned samples and shares one gain
-across stereo channels, so channel balance errors still count. Compensated
-SNR compares the decode with the input scaled by that gain. The regression
-gate uses raw SNR.
+bandwidth. Beside raw SNR, the report gives each encoder's least-squares
+gain against the input and the SNR after removing it, because LAME's decode
+sits about 5% below the input level, which alone caps its raw SNR near 26 dB.
+The regression gate uses raw SNR.
 
 When `visqol` (Google ViSQOL v3) and `peaq-odg` (a GstPEAQ front
 end) are on PATH, ViSQOL MOS-LQO and PEAQ ODG columns are added; both are

@@ -10,7 +10,7 @@ import (
 const (
 	// SNRCap is the SNR reported when the error energy is zero or below
 	// epsilon times the signal energy (identical or numerically identical
-	// signals).
+	// signals). Its negative is CompensatedSNR's floor.
 	SNRCap = 120.0
 	// BandLimitHz bounds the STFT bins BandSNR and LSD are computed over, so
 	// LAME's deliberate high-frequency lowpass at lower bitrates is not
@@ -172,15 +172,15 @@ func fittedGain(ref, deg [][]float64) float64 {
 // is the floor, not NaN: NaN stays reserved for a silent ref, where there is
 // nothing to measure.
 func compensatedSNR(ref, deg []float64, gain float64) float64 {
-	var refE, sig, errE float64
-	for i, x := range ref[:min(len(ref), len(deg))] {
-		refE += float64(x * x)
+	n := min(len(ref), len(deg))
+	var sig, errE float64
+	for i, x := range ref[:n] {
 		scaled := float64(gain * x)
 		d := scaled - deg[i]
 		sig += float64(scaled * scaled)
 		errE += float64(d * d)
 	}
-	if sig == 0 && refE > 0 {
+	if sig == 0 && energy(ref, 0, n) > 0 {
 		return -SNRCap
 	}
 	return max(-SNRCap, snrFrom(sig, errE))

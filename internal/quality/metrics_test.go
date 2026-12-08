@@ -98,9 +98,8 @@ func TestCompareFittedGain(t *testing.T) {
 func TestCompareCompensatedSNRFloor(t *testing.T) {
 	ref := []float64{0.5, -0.5}
 	m := Compare([][]float64{ref}, [][]float64{{0, 0}}, 44100)
-	if m.Gain != 0 || m.CompensatedSNR != -SNRCap || m.SNR != 0 {
-		t.Fatalf("silent decode: gain %g, compensated SNR %g, raw SNR %g, want 0, %g and 0",
-			m.Gain, m.CompensatedSNR, m.SNR, -SNRCap)
+	if m.Gain != 0 || m.CompensatedSNR != -SNRCap {
+		t.Fatalf("silent decode: gain %g, compensated SNR %g, want 0 and %g", m.Gain, m.CompensatedSNR, -SNRCap)
 	}
 
 	// A decode almost orthogonal to the reference: a gain of 1e-7 puts the

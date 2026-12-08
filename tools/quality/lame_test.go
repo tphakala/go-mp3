@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,9 +137,8 @@ func TestScoreCacheBadEntries(t *testing.T) {
 		if err != nil || score != want {
 			t.Fatalf("entry %q: score %v, want %v from the scorer, err %v", bad, score, want, err)
 		}
-		wantText := strconv.FormatFloat(want, 'g', -1, 64)
-		if got, err := os.ReadFile(entry); err != nil || string(got) != wantText {
-			t.Fatalf("entry %q: rewritten as %q, want %q, err %v", bad, got, wantText, err)
+		if got, ok := loadScore(entry); !ok || got != want {
+			t.Fatalf("entry %q: rewritten entry loads as %v (ok %v), want %v", bad, got, ok, want)
 		}
 	}
 	if hits := tl.hits.Load(); hits != 0 {

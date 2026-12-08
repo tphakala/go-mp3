@@ -119,15 +119,20 @@ func ffmpegHasLibmp3lame(ctx context.Context, ffmpeg string) bool {
 	return bytes.Contains(out, []byte("libmp3lame"))
 }
 
-// probeOutput runs a short setup probe and returns its stdout, bounded by a
-// 10 s timeout. WaitDelay keeps a leaked child that still holds stdout from
-// blocking the probe past that timeout.
+// probeOutput runs a short setup probe and returns its stdout. The probe is
+// killed after 10 s, and WaitDelay closes its pipes toolWaitDelay after it
+// exits or is killed, so a child it leaked cannot hold the probe open. A
+// binary that exited 0 keeps its output even when its pipes had to be closed.
 func probeOutput(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = toolWaitDelay
-	return cmd.Output()
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // exited 0; only a leaked child still held the pipe
+	}
+	return out, err
 }
 
 // referenceVersion describes the resolved reference producer for the report's
@@ -164,9 +169,13 @@ func runTool(ctx context.Context, dir, bin string, args ...string) (string, erro
 	// WaitDelay so a tool that is killed on cancellation but leaks a child
 	// still holding the output pipe cannot wedge cmd.Run forever: after the
 	// delay Go closes the pipe and returns. Without it a Ctrl-C during a
-	// wedged external tool could not free the worker.
+	// wedged external tool could not free the worker. A tool that exited 0
+	// before the pipe was closed has finished its work, so that is no error.
 	cmd.WaitDelay = toolWaitDelay
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // exited 0; only a leaked child still held the pipe
+	}
 	return out.String(), err
 }
 

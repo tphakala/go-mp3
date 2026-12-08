@@ -77,6 +77,36 @@ func TestFirstVersionLineLeakedChild(t *testing.T) {
 	}
 }
 
+// TestProbeOutputLeakedChildAfterExit: a setup probe or a tool run whose
+// binary prints its answer and exits 0, leaving a child that still holds
+// stdout, keeps that answer. The child writes in a loop, so it dies of
+// SIGPIPE within about a second of the pipe closing.
+func TestProbeOutputLeakedChildAfterExit(t *testing.T) {
+	bin := writeFakeBin(t, t.TempDir(), "tool", "echo v1\n(while echo; do sleep 1; done) &")
+	runDir := t.TempDir()
+	type result struct {
+		version, out string
+		err          error
+	}
+	done := make(chan result, 1)
+	go func() {
+		version := firstVersionLine(t.Context(), bin, "--version")
+		out, err := runTool(t.Context(), runDir, bin)
+		done <- result{version, out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.version != "v1" {
+			t.Fatalf("version %q, want v1", r.version)
+		}
+		if r.err != nil || len(r.out) < 3 || r.out[:3] != "v1\n" {
+			t.Fatalf("runTool output %q, err %v; want v1 and no error", r.out, r.err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("a leaked child holding stdout blocked the probe or the tool run")
+	}
+}
+
 // requireLame skips (or, under MP3_REQUIRE_LAME=1, fails) when the lame
 // binary is missing: the MP3_REQUIRE_COMPAT convention of the compat gate.
 func requireLame(t *testing.T) string {

@@ -67,7 +67,7 @@ type options struct {
 	lame, visqol, peaq, work string
 	keep                     bool
 	crosscheck               bool
-	out, jsonOut             string
+	out, jsonOut, scoreCache string
 	reference                refMode
 }
 
@@ -84,6 +84,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.StringVar(&o.lame, "lame", "", "lame binary (default: lame on PATH; used by -reference auto and lame)")
 	reference := fs.String("reference", string(refModeAuto), "reference encoder: auto (the lame binary when found, else ffmpeg's libmp3lame), lame, or ffmpeg")
 	fs.StringVar(&o.visqol, "visqol", "", "visqol binary (default: visqol on PATH; skipped when absent)")
+	fs.StringVar(&o.scoreCache, "score-cache", "", "directory for reusing external perceptual scores (default: off)")
 	fs.StringVar(&o.peaq, "peaq", "", "PEAQ binary printing 'Objective Difference Grade:' (default: peaq-odg on PATH; skipped when absent)")
 	fs.StringVar(&o.work, "work", "", "work directory for intermediate files (default: a temp dir next to -out)")
 	fs.BoolVar(&o.keep, "keep", false, "keep the work directory")
@@ -196,10 +197,19 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 	if tl.peaq != "" {
 		rep.Tools = append(rep.Tools, "peaq-odg")
 	}
+	if o.scoreCache != "" {
+		if err := tl.enableCache(ctx, o.scoreCache); err != nil {
+			return fail(errw, err)
+		}
+	}
 
 	failed, err := runGrid(ctx, tl, o, workDir, rep, errw)
 	if err != nil {
 		return fail(errw, err)
+	}
+	if o.scoreCache != "" {
+		hits := tl.hits.Load()
+		rep.scoreCacheHits = &hits
 	}
 	// A cancelled run (Ctrl-C) is not a result. Leaving the previous report in
 	// place and returning non-zero is safer than overwriting it with a

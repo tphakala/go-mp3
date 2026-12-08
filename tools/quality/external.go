@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,8 +21,16 @@ import (
 // and the reference producer run() resolved from them. The zero ref (refNone)
 // makes every reference encode fail rather than guess.
 type tools struct {
-	ffmpeg, visqol, peaq string
-	ref                  refEncoder
+	ffmpeg string
+	ref    refEncoder
+	*scorers
+}
+
+type scorers struct {
+	visqol, peaq string
+	cacheDir     string
+	identity     map[string]string
+	hits         atomic.Int64
 }
 
 // detectTools resolves each binary: an explicit non-empty flag is looked up
@@ -32,29 +44,27 @@ func detectTools(lameFlag, visqolFlag, peaqFlag string) (tl tools, lame string) 
 		if flag != "" {
 			name = flag
 		}
-		p, err := exec.LookPath(name)
-		if err != nil {
-			return ""
+		if p, err := exec.LookPath(name); err == nil {
+			// Version probes and case commands run in different directories.
+			abs, _ := filepath.Abs(p)
+			return abs
 		}
-		return p
+		return ""
 	}
 	return tools{
-		ffmpeg: look("", "ffmpeg"),
-		visqol: look(visqolFlag, "visqol"),
-		peaq:   look(peaqFlag, "peaq-odg"),
+		ffmpeg:  look("", "ffmpeg"),
+		scorers: &scorers{visqol: look(visqolFlag, "visqol"), peaq: look(peaqFlag, "peaq-odg")},
 	}, look(lameFlag, "lame")
 }
 
 // firstVersionLine returns the first line of `bin flag`, or unknownVersion when
-// bin is empty, cannot be run, or prints nothing. Shared by lameVersion and
-// ffmpegVersion, which differ only in the version flag.
+// bin is empty, cannot be run, or prints nothing. Shared by lameVersion,
+// ffmpegVersion and the score cache's scorer fingerprint.
 func firstVersionLine(ctx context.Context, bin, flag string) string {
 	if bin == "" {
 		return unknownVersion
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, flag).Output()
+	out, err := probeOutput(ctx, bin, flag)
 	if err != nil {
 		return unknownVersion
 	}
@@ -102,13 +112,27 @@ func ffmpegHasLibmp3lame(ctx context.Context, ffmpeg string) bool {
 	if ffmpeg == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders").Output()
+	out, err := probeOutput(ctx, ffmpeg, "-hide_banner", "-encoders")
 	if err != nil {
 		return false
 	}
 	return bytes.Contains(out, []byte("libmp3lame"))
+}
+
+// probeOutput runs a short setup probe and returns its stdout. The probe is
+// killed after 10 s, and WaitDelay closes its pipes toolWaitDelay after it
+// exits or is killed, so a child it leaked cannot hold the probe open. A
+// binary that exited 0 keeps its output even when its pipes had to be closed.
+func probeOutput(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = toolWaitDelay
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // exited 0; only a leaked child still held the pipe
+	}
+	return out, err
 }
 
 // referenceVersion describes the resolved reference producer for the report's
@@ -145,9 +169,13 @@ func runTool(ctx context.Context, dir, bin string, args ...string) (string, erro
 	// WaitDelay so a tool that is killed on cancellation but leaks a child
 	// still holding the output pipe cannot wedge cmd.Run forever: after the
 	// delay Go closes the pipe and returns. Without it a Ctrl-C during a
-	// wedged external tool could not free the worker.
-	cmd.WaitDelay = 3 * time.Second
+	// wedged external tool could not free the worker. A tool that exited 0
+	// before the pipe was closed has finished its work, so that is no error.
+	cmd.WaitDelay = toolWaitDelay
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // exited 0; only a leaked child still held the pipe
+	}
 	return out.String(), err
 }
 
@@ -177,6 +205,94 @@ type perceptualTool struct {
 	re   *regexp.Regexp
 }
 
+// enableCache fails when the directory cannot be created or written, or a
+// scorer cannot be fingerprinted, so a requested cache is never silently off.
+func (s *scorers) enableCache(ctx context.Context, dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("score cache: %w", err)
+	}
+	// MkdirAll accepts an existing directory this process cannot write, and
+	// storeScore drops its errors, so check once here.
+	f, err := os.CreateTemp(dir, ".score-*")
+	if err != nil {
+		return fmt.Errorf("score cache: %w", err)
+	}
+	_ = f.Close()
+	_ = os.Remove(f.Name())
+	s.cacheDir = dir
+	s.identity = make(map[string]string)
+	for _, bin := range []string{s.visqol, s.peaq} {
+		if bin == "" {
+			continue
+		}
+		// The executable's digest identifies the build. ViSQOL prints only
+		// its program name for --version, so the version line alone cannot.
+		version := firstVersionLine(ctx, bin, "--version")
+		sum, err := fileDigest(bin)
+		if err != nil {
+			return fmt.Errorf("score cache: %w", err)
+		}
+		s.identity[bin] = fmt.Sprintf("%q %x", version, sum)
+	}
+	return nil
+}
+
+func fileDigest(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := f.WriteTo(h); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+func (s *scorers) cacheEntry(pt perceptualTool, dir, ref, deg string, args []string) string {
+	if s.identity[pt.bin] == "" {
+		return ""
+	}
+	key := fmt.Appendf(nil, "%q %q %q", pt.name, pt.bin, s.identity[pt.bin])
+	// Identify file arguments by their contents so the work directory and
+	// encoder-specific file names do not prevent reuse.
+	for _, arg := range args {
+		if arg != ref && arg != deg {
+			key = fmt.Appendf(key, " %q", arg)
+			continue
+		}
+		sum, err := fileDigest(filepath.Join(dir, arg))
+		if err != nil {
+			return ""
+		}
+		key = fmt.Appendf(key, " %x", sum)
+	}
+	return filepath.Join(s.cacheDir, fmt.Sprintf("%x", sha256.Sum256(key)))
+}
+
+// loadScore reads a cached score. An unreadable or malformed entry is a miss.
+func loadScore(path string) (float64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	score, err := strconv.ParseFloat(string(data), 64)
+	return score, err == nil && finite(score)
+}
+
+func storeScore(path string, score float64) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".score-*")
+	if err != nil {
+		return
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = fmt.Fprint(f, score)
+	if closeErr := f.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(f.Name(), path)
+	}
+}
+
 // runPerceptual resamples both WAVs to 48 kHz when needed, runs the tool
 // inside dir with relative file names (the visqol wrapper mounts the working
 // directory into its container), and parses the last result line.
@@ -189,11 +305,23 @@ func runPerceptual(ctx context.Context, tl tools, dir, refWav, degWav string, sa
 	if err != nil {
 		return 0, err
 	}
-	out, err := runTool(ctx, dir, pt.bin, pt.args(ref48, deg48)...)
+	args := pt.args(ref48, deg48)
+	entry := tl.cacheEntry(pt, dir, ref48, deg48, args)
+	if entry != "" {
+		if score, ok := loadScore(entry); ok {
+			tl.hits.Add(1)
+			return score, nil
+		}
+	}
+	out, err := runTool(ctx, dir, pt.bin, args...)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w: %s", pt.name, err, strings.TrimSpace(out))
 	}
-	return parseLast(pt.re, out, pt.name)
+	score, err := parseLast(pt.re, out, pt.name)
+	if entry != "" && err == nil && finite(score) {
+		storeScore(entry, score)
+	}
+	return score, err
 }
 
 // runVisqol scores degWav against refWav with ViSQOL in audio mode and

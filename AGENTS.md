@@ -113,7 +113,8 @@ pcm/                   Streaming decoder (Read, WriteTo, SeekToSample), one-shot
 
 tools/oracle/          Pinned minimp3.h (sha256 checked), hooks.patch, mp3dump.c, build and dump
                        scripts; build/, dumps/, mutated/ are generated and gitignored
-tools/quality/         `task quality` CLI, the CI regression gate and testdata/baseline.json
+tools/quality/         `task quality` CLI with optional -score-cache for external perceptual
+                       scores, the CI regression gate and testdata/baseline.json
 tools/speed/           `task speed` CLI: encoder realtime factor and output hashes on WAV files,
                        optional ffmpeg libmp3lame timing as a black box; testdata/output-hashes.txt
                        is the reference list its -check mode verifies against a local corpus

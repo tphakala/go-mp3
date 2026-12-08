@@ -200,8 +200,9 @@ lowpass is not counted as noise there), segmental SNR, log-spectral
 distance, a pre-echo measure around detected attacks, and effective
 bandwidth. Beside raw SNR, the report gives each encoder's least-squares
 gain against the input and the SNR after removing it, because LAME's decode
-sits about 5% below the input level, which alone caps its raw SNR near 26 dB.
-The regression gate uses raw SNR.
+sits about 5% below the input level at 64 to 160 kbps, which alone caps its
+raw SNR near 26 dB; the drop is smaller at 192 and 224 kbps and gone from
+256 kbps. The regression gate uses raw SNR.
 
 When `visqol` (Google ViSQOL v3) and `peaq-odg` (a GstPEAQ front
 end) are on PATH, ViSQOL MOS-LQO and PEAQ ODG columns are added; both are

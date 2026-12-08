@@ -165,8 +165,6 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 	}
 }
 
-// TestCellEscapes: a program name comes from a corpus file name, so a pipe or
-// a newline in it must not split a cell or forge a row.
 // TestMarkdownScoreCacheHits: the header counts cache hits only when
 // -score-cache is set, so a run without it reads as before.
 func TestMarkdownScoreCacheHits(t *testing.T) {
@@ -186,6 +184,8 @@ func TestMarkdownScoreCacheHits(t *testing.T) {
 	}
 }
 
+// TestCellEscapes: a program name comes from a corpus file name, so a pipe or
+// a newline in it must not split a cell or forge a row.
 func TestCellEscapes(t *testing.T) {
 	if got := cell("a|b"); got != `a\|b` {
 		t.Fatalf("cell(%q) = %q", "a|b", got)

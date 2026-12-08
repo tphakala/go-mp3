@@ -223,9 +223,12 @@ echo "MOS-LQO: 4.25"`)
 // TestFirstVersionLineLeakedChild: a --version probe that times out while a
 // child it spawned still holds stdout must return, not wait for the child.
 // The score cache probes user-supplied scorer wrappers this way at setup.
+// The child writes in a loop, so it dies of SIGPIPE within about a second of
+// the probe closing the pipe (or of the test binary exiting). The deadline
+// leaves the shell time to fork the child before the probe kills it.
 func TestFirstVersionLineLeakedChild(t *testing.T) {
-	bin := writeFakeBin(t, t.TempDir(), "scorer", "sleep 60 &\nexec sleep 60")
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	bin := writeFakeBin(t, t.TempDir(), "scorer", "(while echo; do sleep 1; done) &\nexec sleep 300")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	done := make(chan string, 1)
 	go func() { done <- firstVersionLine(ctx, bin, "--version") }()
@@ -234,7 +237,7 @@ func TestFirstVersionLineLeakedChild(t *testing.T) {
 		if got != unknownVersion {
 			t.Fatalf("version %q, want %q", got, unknownVersion)
 		}
-	case <-time.After(toolWaitDelay + 10*time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("firstVersionLine blocked on a child holding stdout")
 	}
 }

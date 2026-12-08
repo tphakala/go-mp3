@@ -46,7 +46,7 @@ const (
 type Metrics struct {
 	SNR            float64 // dB, full band, capped at SNRCap
 	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; reference content deg lacks (a lowpass) lowers it as a level drop does
-	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR
+	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR; clamped to [-SNRCap, SNRCap], -SNRCap for a decode with no component along the reference
 	BandSNR        float64 // dB, STFT bins at or below BandLimitHz
 	SegSNR         float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
 	LSD            float64 // dB, mean log-spectral distance over active frames; NaN when no active frame
@@ -166,15 +166,24 @@ func fittedGain(ref, deg [][]float64) float64 {
 	return cross / sig
 }
 
+// compensatedSNR is the SNR of deg against gain*ref, clamped to
+// [-SNRCap, SNRCap]. It falls without bound as deg loses its component along
+// ref, so a deg with none (gain 0, a silent decode) against a ref with energy
+// is the floor, not NaN: NaN stays reserved for a silent ref, where there is
+// nothing to measure.
 func compensatedSNR(ref, deg []float64, gain float64) float64 {
-	var sig, errE float64
+	var refE, sig, errE float64
 	for i, x := range ref[:min(len(ref), len(deg))] {
+		refE += float64(x * x)
 		scaled := float64(gain * x)
 		d := scaled - deg[i]
 		sig += float64(scaled * scaled)
 		errE += float64(d * d)
 	}
-	return snrFrom(sig, errE)
+	if sig == 0 && refE > 0 {
+		return -SNRCap
+	}
+	return max(-SNRCap, snrFrom(sig, errE))
 }
 
 // SegmentalSNR is the mean over active seg-sample segments (reference

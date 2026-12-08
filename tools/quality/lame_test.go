@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -104,6 +105,27 @@ func TestProbeOutputLeakedChildAfterExit(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("a leaked child holding stdout blocked the probe or the tool run")
+	}
+}
+
+// TestScoreCacheUnwritableDir: an existing cache directory the process
+// cannot write is a setup error, not a cache that silently stores nothing.
+func TestScoreCacheUnwritableDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory mode bits do not stop writes on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		t.Skip("mode bits do not stop this user writing (root)")
+	}
+	if err := (&scorers{}).enableCache(t.Context(), dir); err == nil {
+		t.Fatal("enableCache on an unwritable directory: want an error")
 	}
 }
 

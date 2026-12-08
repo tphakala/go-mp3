@@ -205,12 +205,20 @@ type perceptualTool struct {
 	re   *regexp.Regexp
 }
 
-// enableCache fails when the directory cannot be created or a scorer cannot
-// be fingerprinted, so a requested cache is never silently off.
+// enableCache fails when the directory cannot be created or written, or a
+// scorer cannot be fingerprinted, so a requested cache is never silently off.
 func (s *scorers) enableCache(ctx context.Context, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("score cache: %w", err)
 	}
+	// MkdirAll accepts an existing directory this process cannot write, and
+	// storeScore drops its errors, so check once here.
+	f, err := os.CreateTemp(dir, ".score-*")
+	if err != nil {
+		return fmt.Errorf("score cache: %w", err)
+	}
+	_ = f.Close()
+	_ = os.Remove(f.Name())
 	s.cacheDir = dir
 	s.identity = make(map[string]string)
 	for _, bin := range []string{s.visqol, s.peaq} {

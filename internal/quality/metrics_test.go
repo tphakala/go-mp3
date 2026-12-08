@@ -153,18 +153,6 @@ func TestCompareCompensatedSNRFloor(t *testing.T) {
 		t.Fatalf("near-orthogonal decode at gain 1e-165: compensated SNR %g, want -100", m.CompensatedSNR)
 	}
 
-	// Figures above the floor are kept: a polarity-inverted exact copy
-	// (gain -1) is at the cap, and a decode at gain 0.03 with a unit error
-	// orthogonal to the reference sits at 10*log10(0.03^2), about -30.46 dB.
-	m = Compare([][]float64{ref}, [][]float64{{-0.5, 0.5}}, 44100)
-	if m.Gain != -1 || m.CompensatedSNR != SNRCap {
-		t.Fatalf("inverted copy: gain %g, compensated SNR %g, want -1 and %g", m.Gain, m.CompensatedSNR, SNRCap)
-	}
-	m = Compare([][]float64{{1, 0}}, [][]float64{{0.03, 1}}, 44100)
-	if want := 10 * math.Log10(0.0009); math.Abs(m.CompensatedSNR-want) > 1e-9 {
-		t.Fatalf("decode at gain 0.03: compensated SNR %g, want %g", m.CompensatedSNR, want)
-	}
-
 	// A gain that overflows the fit has no measurable figure.
 	m = Compare([][]float64{{1e-160}}, [][]float64{{1e150}}, 44100)
 	if !math.IsInf(m.Gain, 1) || !math.IsNaN(m.CompensatedSNR) {

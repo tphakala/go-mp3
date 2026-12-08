@@ -167,6 +167,25 @@ func TestWriteMarkdownAndJSON(t *testing.T) {
 
 // TestCellEscapes: a program name comes from a corpus file name, so a pipe or
 // a newline in it must not split a cell or forge a row.
+// TestMarkdownScoreCacheHits: the header counts cache hits only when
+// -score-cache is set, so a run without it reads as before.
+func TestMarkdownScoreCacheHits(t *testing.T) {
+	const line = "- Score cache hits:"
+	for _, hits := range []*int64{nil, new(int64(7))} {
+		var md bytes.Buffer
+		if err := writeMarkdown(&md, &report{scoreCacheHits: hits}); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Contains(md.String(), line)
+		if hits == nil && got {
+			t.Fatalf("cache off: header has %q", line)
+		}
+		if hits != nil && !strings.Contains(md.String(), line+" 7\n") {
+			t.Fatalf("cache on: header lacks %q 7", line)
+		}
+	}
+}
+
 func TestCellEscapes(t *testing.T) {
 	if got := cell("a|b"); got != `a\|b` {
 		t.Fatalf("cell(%q) = %q", "a|b", got)

@@ -201,12 +201,15 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		if err := tl.enableCache(ctx, o.scoreCache); err != nil {
 			return fail(errw, err)
 		}
-		rep.scoreCacheHits = &tl.hits
 	}
 
 	failed, err := runGrid(ctx, tl, o, workDir, rep, errw)
 	if err != nil {
 		return fail(errw, err)
+	}
+	if o.scoreCache != "" {
+		hits := tl.hits.Load()
+		rep.scoreCacheHits = &hits
 	}
 	// A cancelled run (Ctrl-C) is not a result. Leaving the previous report in
 	// place and returning non-zero is safer than overwriting it with a

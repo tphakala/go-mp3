@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"github.com/tphakala/go-mp3/internal/quality"
 )
@@ -76,7 +75,7 @@ type report struct {
 	Failed      int          `json:"failed"`
 	Cases       []caseResult `json:"cases"`
 
-	scoreCacheHits *atomic.Int64
+	scoreCacheHits *int64 // nil unless -score-cache is set
 }
 
 // summaryKey groups the summary by BOTH sample rate and bitrate. Keying on
@@ -178,7 +177,7 @@ func writeMarkdown(w io.Writer, r *report) error {
 	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
 		r.GeneratedUTC, r.GoMP3Rev, r.LAMEVersion, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed)
 	if r.scoreCacheHits != nil {
-		fmt.Fprintf(&b, "- Score cache hits: %d\n", r.scoreCacheHits.Load())
+		fmt.Fprintf(&b, "- Score cache hits: %d\n", *r.scoreCacheHits)
 	}
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "Metrics: SNR, BandSNR (bins at or below %.0f kHz), SegSNR, MOS (ViSQOL MOS-LQO), ODG (PEAQ basic): higher is better. LSD, PreEcho: lower is better. Bandwidth (kHz) is informational and is not scored. delta is go-mp3 minus LAME. Lag is the measured alignment in samples: %d for this project's tagless streams, 0 for a gapless-trimmed reference stream. n/a means the figure was not measured (the external tool was absent) or is undefined for that program (no attack detected, no active frame).\n\n",

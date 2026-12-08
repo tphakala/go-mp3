@@ -64,11 +64,7 @@ func firstVersionLine(ctx context.Context, bin, flag string) string {
 	if bin == "" {
 		return unknownVersion
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, flag)
-	cmd.WaitDelay = toolWaitDelay
-	out, err := cmd.Output()
+	out, err := probeOutput(ctx, bin, flag)
 	if err != nil {
 		return unknownVersion
 	}
@@ -116,13 +112,22 @@ func ffmpegHasLibmp3lame(ctx context.Context, ffmpeg string) bool {
 	if ffmpeg == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders").Output()
+	out, err := probeOutput(ctx, ffmpeg, "-hide_banner", "-encoders")
 	if err != nil {
 		return false
 	}
 	return bytes.Contains(out, []byte("libmp3lame"))
+}
+
+// probeOutput runs a short setup probe and returns its stdout, bounded by a
+// 10 s timeout. WaitDelay keeps a leaked child that still holds stdout from
+// blocking the probe past that timeout.
+func probeOutput(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = toolWaitDelay
+	return cmd.Output()
 }
 
 // referenceVersion describes the resolved reference producer for the report's
@@ -206,30 +211,30 @@ func (s *scorers) enableCache(ctx context.Context, dir string) error {
 		// The executable's digest identifies the build. ViSQOL prints only
 		// its program name for --version, so the version line alone cannot.
 		version := firstVersionLine(ctx, bin, "--version")
-		sum := fileDigest(bin)
-		if sum == nil {
-			return fmt.Errorf("score cache: cannot read %s", bin)
+		sum, err := fileDigest(bin)
+		if err != nil {
+			return fmt.Errorf("score cache: %w", err)
 		}
 		s.identity[bin] = fmt.Sprintf("%q %x", version, sum)
 	}
 	return nil
 }
 
-func fileDigest(path string) []byte {
+func fileDigest(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := f.WriteTo(h); err != nil {
-		return nil
+		return nil, err
 	}
-	return h.Sum(nil)
+	return h.Sum(nil), nil
 }
 
 func (s *scorers) cacheEntry(pt perceptualTool, dir, ref, deg string, args []string) string {
-	if s == nil || s.identity[pt.bin] == "" {
+	if s.identity[pt.bin] == "" {
 		return ""
 	}
 	key := fmt.Appendf(nil, "%q %q %q", pt.name, pt.bin, s.identity[pt.bin])
@@ -240,13 +245,23 @@ func (s *scorers) cacheEntry(pt perceptualTool, dir, ref, deg string, args []str
 			key = fmt.Appendf(key, " %q", arg)
 			continue
 		}
-		sum := fileDigest(filepath.Join(dir, arg))
-		if sum == nil {
+		sum, err := fileDigest(filepath.Join(dir, arg))
+		if err != nil {
 			return ""
 		}
 		key = fmt.Appendf(key, " %x", sum)
 	}
 	return filepath.Join(s.cacheDir, fmt.Sprintf("%x", sha256.Sum256(key)))
+}
+
+// loadScore reads a cached score. An unreadable or malformed entry is a miss.
+func loadScore(path string) (float64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	score, err := strconv.ParseFloat(string(data), 64)
+	return score, err == nil && finite(score)
 }
 
 func storeScore(path string, score float64) {
@@ -276,11 +291,9 @@ func runPerceptual(ctx context.Context, tl tools, dir, refWav, degWav string, sa
 	args := pt.args(ref48, deg48)
 	entry := tl.cacheEntry(pt, dir, ref48, deg48, args)
 	if entry != "" {
-		if data, err := os.ReadFile(entry); err == nil {
-			if score, err := strconv.ParseFloat(string(data), 64); err == nil && finite(score) {
-				tl.hits.Add(1)
-				return score, nil
-			}
+		if score, ok := loadScore(entry); ok {
+			tl.hits.Add(1)
+			return score, nil
 		}
 	}
 	out, err := runTool(ctx, dir, pt.bin, args...)

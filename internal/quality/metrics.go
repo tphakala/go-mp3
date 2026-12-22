@@ -177,8 +177,8 @@ func fittedGain(ref, deg [][]float64) float64 {
 }
 
 // compensatedSNR is the SNR of deg against gain*ref, clamped to
-// [-SNRCap, SNRCap]. It falls without bound as gain shrinks, so gain 0 (the
-// channels together have no component along the reference, as in a silent
+// [-SNRCap, SNRCap]. It falls without bound as deg loses its component along
+// ref, so gain 0 (the channels together have no such component, as in a silent
 // decode) against a ref with energy is the floor, not NaN: NaN stays reserved
 // for a silent ref, where there is nothing to measure. gain is pooled, so a deg
 // silent on this channel alone meets a nonzero gain and reads 0 dB: its error is

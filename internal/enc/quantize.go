@@ -219,17 +219,43 @@ func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *b
 	}
 }
 
-// bandNoise is one band's term of noiseGranule: the summed squared difference
-// between |xr| and the dequantized magnitude pow43[|ix|]*inv, in line order.
-// The two float64 conversions are the FMA blocks described above.
-func bandNoise(xr []float64, ix []int32, inv float64) float64 {
-	sum := 0.0
-	for i, x := range xr {
-		dequant := float64(pow43[abs32(ix[i])] * inv)
-		diff := math.Abs(x) - dequant
-		sum += float64(diff * diff)
+// bandNoiseGo is one band's term of noiseGranule: the summed squared difference
+// between |xr| and the dequantized magnitude pow43[|ix|]*inv. No magnitude may
+// exceed maxQuant: the kernels, whose reference this is, look pow43 up without a
+// bounds check. Line i goes into partial sum i%4 and the four are added as
+// (0+2)+(1+3), the order the kernels' lanes produce. The two float64 conversions
+// are the FMA blocks described above.
+//
+// This order rounds differently from a sum in line order, which the encoder used
+// before, by about 1e-16 of the noise. The noise only steers comparisons in the
+// rate loop, so the output could change where one is that close. That it does not
+// is measured, not proven: the goldens, the hash list of tools/speed and 852
+// streams (712 on arm64) came out byte-identical in both orders.
+func bandNoiseGo(xr []float64, ix []int32, inv float64) float64 {
+	term := func(x float64, q int32) float64 {
+		diff := math.Abs(x) - float64(pow43[abs32(q)]*inv)
+		return float64(diff * diff)
 	}
-	return sum
+	ix = ix[:len(xr)]
+	var s0, s1, s2, s3 float64
+	i := 0
+	for ; i+4 <= len(xr); i += 4 {
+		x, q := (*[4]float64)(xr[i:]), (*[4]int32)(ix[i:])
+		s0 += term(x[0], q[0])
+		s1 += term(x[1], q[1])
+		s2 += term(x[2], q[2])
+		s3 += term(x[3], q[3])
+	}
+	if i < len(xr) {
+		s0 += term(xr[i], ix[i])
+	}
+	if i+1 < len(xr) {
+		s1 += term(xr[i+1], ix[i+1])
+	}
+	if i+2 < len(xr) {
+		s2 += term(xr[i+2], ix[i+2])
+	}
+	return (s0 + s2) + (s1 + s3)
 }
 
 // spectrumPartition is the rzero/count1/big-values split of a quantized
@@ -261,11 +287,9 @@ func partitionSpectrum(ix *[576]int32) spectrumPartition {
 	return spectrumPartition{bigValues: i / 2, count1: count1}
 }
 
-// abs32 is the int32 absolute value used by partitionSpectrum's quad scan
-// and noiseGranule's pow43 lookup.
+// abs32 is the int32 absolute value. It does not branch, since the signs of
+// quantized lines are as good as random.
 func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
+	sign := v >> 31
+	return (v ^ sign) - sign
 }

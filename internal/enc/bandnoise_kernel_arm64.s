@@ -1,0 +1,69 @@
+//go:build !noasm
+
+#include "textflag.h"
+
+// func bandNoiseNEON(xr *float64, ix *int32, n int, inv float64, pow *[8207]float64) float64
+TEXT ·bandNoiseNEON(SB), NOSPLIT, $0-48
+	MOVD xr+0(FP), R0
+	MOVD ix+8(FP), R1
+	MOVD n+16(FP), R2
+	FMOVD inv+24(FP), F31
+	VDUP V31.D[0], V31.D2
+	MOVD pow+32(FP), R3
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	SUBS $4, R2
+	BLT  ntail
+nloop:
+	VLD1.P 16(R1), [V2.S4]
+	VABS V2.S4, V2.S4
+	VLD1.P 32(R0), [V6.D2, V7.D2]
+	VMOV V2.D[0], R4
+	VMOV V2.D[1], R6
+	ORR  R4, R6, R8
+	CBZ  R8, nzero
+	LSR  $32, R4, R5
+	MOVWU R4, R4
+	LSR  $32, R6, R7
+	MOVWU R6, R6
+	FMOVD (R3)(R4<<3), F4
+	FMOVD (R3)(R5<<3), F16
+	FMOVD (R3)(R6<<3), F5
+	FMOVD (R3)(R7<<3), F17
+	VZIP1 V16.D2, V4.D2, V4.D2
+	VZIP1 V17.D2, V5.D2, V5.D2
+	VFMUL V31.D2, V4.D2, V4.D2
+	VFMUL V31.D2, V5.D2, V5.D2
+	VFABS V6.D2, V6.D2
+	VFABS V7.D2, V7.D2
+	VFSUB V4.D2, V6.D2, V6.D2
+	VFSUB V5.D2, V7.D2, V7.D2
+nzero:
+	VFMUL V6.D2, V6.D2, V6.D2
+	VFMUL V7.D2, V7.D2, V7.D2
+	VFADD V6.D2, V0.D2, V0.D2
+	VFADD V7.D2, V1.D2, V1.D2
+	SUBS $4, R2
+	BGE  nloop
+ntail:
+	ADDS $4, R2
+	BEQ  ndone
+	FMOVD (R1), F2
+	VABS V2.S4, V2.S4
+	VMOV V2.D[0], R4
+	LSR  $32, R4, R5
+	MOVWU R4, R4
+	FMOVD (R3)(R4<<3), F4
+	FMOVD (R3)(R5<<3), F16
+	VZIP1 V16.D2, V4.D2, V4.D2
+	VFMUL V31.D2, V4.D2, V4.D2
+	VLD1 (R0), [V6.D2]
+	VFABS V6.D2, V6.D2
+	VFSUB V4.D2, V6.D2, V6.D2
+	VFMUL V6.D2, V6.D2, V6.D2
+	VFADD V6.D2, V0.D2, V0.D2
+ndone:
+	VFADD V1.D2, V0.D2, V0.D2
+	VFADDP V0.D2, V0.D2, V0.D2
+	FMOVD F0, ret+40(FP)
+	RET

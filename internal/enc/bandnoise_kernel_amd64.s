@@ -1,0 +1,73 @@
+//go:build !noasm
+
+#include "textflag.h"
+
+// func bandNoiseAVX2(xr *float64, ix *int32, n int, inv float64, pow *[8207]float64) float64
+TEXT ·bandNoiseAVX2(SB), NOSPLIT, $0-48
+	MOVQ xr+0(FP), SI
+	MOVQ ix+8(FP), DX
+	MOVQ n+16(FP), CX
+	VBROADCASTSD inv+24(FP), Y15
+	MOVQ pow+32(FP), R8
+	VPCMPEQD Y14, Y14, Y14
+	VPSRLQ $1, Y14, Y14
+	VXORPD Y0, Y0, Y0
+	SUBQ $4, CX
+	JLT  bntail
+bnloop:
+	VPABSD (DX), X1
+	VPTEST X1, X1
+	JZ   bnzero
+	VMOVQ X1, AX
+	VPEXTRQ $1, X1, BX
+	MOVL AX, R9
+	SHRQ $32, AX
+	MOVL BX, R10
+	SHRQ $32, BX
+	VMOVSD (R8)(R9*8), X2
+	VMOVHPD (R8)(AX*8), X2, X2
+	VMOVSD (R8)(R10*8), X3
+	VMOVHPD (R8)(BX*8), X3, X3
+	VINSERTF128 $1, X3, Y2, Y2
+	VMULPD Y15, Y2, Y2
+	VANDPD (SI), Y14, Y3
+	VSUBPD Y2, Y3, Y3
+	VMULPD Y3, Y3, Y3
+	VADDPD Y3, Y0, Y0
+	ADDQ $32, SI
+	ADDQ $16, DX
+	SUBQ $4, CX
+	JGE  bnloop
+	JMP  bntail
+bnzero:
+	VMOVUPD (SI), Y3
+	VMULPD Y3, Y3, Y3
+	VADDPD Y3, Y0, Y0
+	ADDQ $32, SI
+	ADDQ $16, DX
+	SUBQ $4, CX
+	JGE  bnloop
+bntail:
+	ADDQ $4, CX
+	JZ   bndone
+	VMOVQ (DX), X1
+	VPABSD X1, X1
+	VMOVQ X1, AX
+	MOVL AX, R9
+	SHRQ $32, AX
+	VMOVSD (R8)(R9*8), X2
+	VMOVHPD (R8)(AX*8), X2, X2
+	VMULPD X15, X2, X2
+	VMOVUPD (SI), X3
+	VANDPD X14, X3, X3
+	VSUBPD X2, X3, X3
+	VMULPD X3, X3, X3
+	VADDPD Y3, Y0, Y0
+bndone:
+	VEXTRACTF128 $1, Y0, X1
+	VADDPD X1, X0, X0
+	VUNPCKHPD X0, X0, X1
+	VADDSD X1, X0, X0
+	VMOVSD X0, ret+40(FP)
+	VZEROUPPER
+	RET

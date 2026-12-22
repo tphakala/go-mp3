@@ -46,7 +46,7 @@ func TestPerceptualScoreCache(t *testing.T) {
 		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 			t.Fatal(err)
 		}
-		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if want := float64(step.calls) + 0.375; err != nil || score != want {
 			t.Fatalf("%+v: score %v, want %v, err %v", step, score, want, err)
 		}
@@ -74,7 +74,7 @@ echo "Objective Difference Grade: -$(($(wc -l < calls))).25"`)
 		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 			t.Fatal(err)
 		}
-		score, err := runPEAQ(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runPEAQ(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if err != nil || score != -1.25 {
 			t.Fatalf("run %d: grade %v, err %v; want -1.25 from the first scorer call", i, score, err)
 		}
@@ -120,7 +120,7 @@ func TestScoreCacheBadEntries(t *testing.T) {
 	if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000); err != nil {
+	if _, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav"); err != nil {
 		t.Fatal(err)
 	}
 	names := cacheEntries(t, cacheDir)
@@ -133,7 +133,7 @@ func TestScoreCacheBadEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := float64(i+2) + 0.375
-		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if err != nil || score != want {
 			t.Fatalf("entry %q: score %v, want %v from the scorer, err %v", bad, score, want, err)
 		}
@@ -166,7 +166,7 @@ echo "`+c.output+`"`)
 			if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 				t.Fatal(err)
 			}
-			score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+			score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 			if c.wantErr != (err != nil) || (!c.wantErr && !math.IsNaN(score)) {
 				t.Fatalf("score %v, err %v; want an error %v, else NaN", score, err, c.wantErr)
 			}

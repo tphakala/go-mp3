@@ -26,7 +26,7 @@ const (
 	fileA        = "a.wav"
 )
 
-// wavHeaderBytes is the canonical header WriteWAV16 emits (internal/quality/wav.go:18-20).
+// wavHeaderBytes is the canonical header quality.WriteWAV16 emits.
 const wavHeaderBytes = 44
 
 // writeTestWAV writes planar channels to dir/name as a 16-bit WAV and returns the path.

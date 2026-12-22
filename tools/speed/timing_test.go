@@ -3,14 +3,28 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// writeFFmpeg writes an executable shell script named ffmpeg into dir.
+func writeFFmpeg(t *testing.T, dir, script string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
 
 // fakeFFmpeg writes a shell script that appends one line to a call log and
 // exits 0 for its first okCalls calls and 1 after that. timeFile takes the
@@ -19,11 +33,7 @@ func fakeFFmpeg(t *testing.T, okCalls int) (bin, calls string) {
 	t.Helper()
 	dir := t.TempDir()
 	calls = filepath.Join(dir, "calls")
-	bin = filepath.Join(dir, "ffmpeg")
-	script := fmt.Sprintf("#!/bin/sh\necho x >> %q\n[ \"$(wc -l < %q)\" -le %d ] || exit 1\n", calls, calls, okCalls)
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin = writeFFmpeg(t, dir, fmt.Sprintf(`echo x >> %q; [ "$(wc -l < %q)" -le %d ] || exit 1`, calls, calls, okCalls))
 	return bin, calls
 }
 
@@ -90,5 +100,85 @@ func TestTimeFileCountsRejectedInput(t *testing.T) {
 	}
 	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("ffmpeg ran for an input the encoder rejected (call log: %v)", err)
+	}
+}
+
+// An interrupt that lands while -ref is still looking for its encoder ends
+// the run as interrupted, not as a setup error. A terminal signals ffmpeg too,
+// so here the probe has failed before ctx is cancelled.
+func TestInterruptedRefSetupIsInterrupted(t *testing.T) {
+	bin := writeFFmpeg(t, t.TempDir(), "exit 1")
+	path := sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(50*time.Millisecond, cancel) // well after the fake has exited
+	var out, errb bytes.Buffer
+	if code := run(ctx, []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", path}, &out, &errb); code != exitInterrupted {
+		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errb.String())
+	}
+}
+
+// cancelOnFailure is a stderr that cancels a run shortly after a reference
+// failed.
+type cancelOnFailure struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnFailure) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("reference:")) {
+		time.AfterFunc(20*time.Millisecond, w.cancel)
+	}
+	return w.Buffer.Write(p)
+}
+
+// An interrupt that kills the last case's reference encode leaves the previous
+// -json file in place. A terminal signals ffmpeg too, so here every case is
+// over before ctx is cancelled.
+func TestInterruptedLastCaseKeepsJSON(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFFmpeg(t, dir, `[ "$2" = -encoders ] || exit 1; echo libmp3lame`)
+	const old = "previous results"
+	jsonPath := filepath.Join(dir, "out.json")
+	if err := os.WriteFile(jsonPath, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := sineWAV(t, dir, fileA, 48000, 12000, 440, 0.5)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	errw := &cancelOnFailure{cancel: cancel}
+	args := []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", flagJSON, jsonPath, path}
+	if code := run(ctx, args, &out, errw); code != exitInterrupted {
+		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errw.String())
+	}
+	if b, err := os.ReadFile(jsonPath); err != nil || string(b) != old {
+		t.Errorf("JSON file holds %q (err %v), want the previous one", b, err)
+	}
+}
+
+// An ffmpeg wrapper that exits 0 but leaks a child holding its pipes does not
+// block either call. The encoder list is complete, so the probe accepts it. The
+// timed run waited for the child, so it is an error, not a slow measurement.
+// The child writes in a loop, so it dies of SIGPIPE once the pipe is closed.
+func TestFFmpegLeakedChild(t *testing.T) {
+	bin := writeFFmpeg(t, t.TempDir(), "echo libmp3lame; (while echo >&2; do sleep 1; done) &")
+	probe, timed := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := findFFmpeg(t.Context(), bin); probe <- err }()
+	go func() { _, _, err := runFFmpeg(t.Context(), bin, nil); timed <- err }()
+	timeout := time.After(time.Minute)
+	for range 2 {
+		select {
+		case err := <-probe:
+			if err != nil {
+				t.Errorf("encoder probe: %v, want no error", err)
+			}
+		case err := <-timed:
+			if !errors.Is(err, exec.ErrWaitDelay) {
+				t.Errorf("timed run: %v, want exec.ErrWaitDelay", err)
+			}
+		case <-timeout:
+			t.Fatal("a leaked child blocked ffmpeg's caller")
+		}
 	}
 }

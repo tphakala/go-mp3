@@ -74,8 +74,8 @@ func TestCompareFittedGain(t *testing.T) {
 	}
 
 	m = Compare([][]float64{{0, 0}}, [][]float64{right}, 44100)
-	if !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
-		t.Fatalf("silent reference: gain %g, compensated SNR %g, want NaN", m.Gain, m.CompensatedSNR)
+	if !math.IsNaN(m.SNR) || !math.IsNaN(m.Gain) || !math.IsNaN(m.CompensatedSNR) {
+		t.Fatalf("silent reference: SNR %g, gain %g, compensated SNR %g, want NaN", m.SNR, m.Gain, m.CompensatedSNR)
 	}
 
 	// One silent reference channel: the gain is fitted on the other one, and
@@ -107,6 +107,24 @@ func TestCompareCompensatedSNRFloor(t *testing.T) {
 	m = Compare([][]float64{{1, 0}}, [][]float64{{1e-7, 1}}, 44100)
 	if m.CompensatedSNR != -SNRCap {
 		t.Fatalf("near-orthogonal decode: compensated SNR %g, want %g", m.CompensatedSNR, -SNRCap)
+	}
+
+	// Figures above the floor are kept, negative ones and negative gains too.
+	for _, c := range []struct {
+		name       string
+		ref, deg   [][]float64
+		gain, want float64
+	}{
+		{"noisy", [][]float64{{1, 0}}, [][]float64{{0.5, 1}}, 0.5, 10 * math.Log10(0.25)},
+		{"inverted polarity", [][]float64{ref}, [][]float64{{-0.5, 0.5}}, -1, SNRCap},
+		// The pooled gain of 0.5 leaves each channel, the silent one too, an
+		// error as large as its scaled reference.
+		{"one silent decode channel", [][]float64{ref, ref}, [][]float64{ref, {0, 0}}, 0.5, 0},
+	} {
+		m = Compare(c.ref, c.deg, 44100)
+		if m.Gain != c.gain || m.CompensatedSNR != c.want {
+			t.Fatalf("%s: gain %g, compensated SNR %g, want %g and %g", c.name, m.Gain, m.CompensatedSNR, c.gain, c.want)
+		}
 	}
 
 	// The floor applies only to a reference with energy: with a silent decode

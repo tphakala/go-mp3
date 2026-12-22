@@ -234,8 +234,9 @@ end-to-end check CI runs.
 the same scorer executable (by content digest and `--version` line), arguments
 and 48 kHz WAV contents, and only finite scores are stored. A wrapper script is
 identified by its own contents, so clear the cache after rebuilding the tool it
-calls. Encoding, decoding, alignment and the Go-native metrics run on every
-case. The Markdown header counts cache hits when the flag is set.
+calls. Encoding, decoding, alignment, resampling to 48 kHz and the Go-native
+metrics run on every case. The Markdown header counts cache hits when the flag is
+set.
 
 ## Streaming decoder (package pcm)
 

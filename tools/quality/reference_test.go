@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
@@ -143,6 +145,22 @@ func TestRunReferenceSetupErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestInterruptedProbeIsInterrupted: a Ctrl-C during the encoder probe ends the
+// run as interrupted, not as an ffmpeg without libmp3lame. The terminal signals
+// ffmpeg too, so here the probe has failed before ctx is cancelled.
+func TestInterruptedProbeIsInterrupted(t *testing.T) {
+	binDir := t.TempDir()
+	writeFakeBin(t, binDir, "ffmpeg", "exit 1")
+	t.Setenv("PATH", binDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(50*time.Millisecond, cancel) // well after the fake has exited
+	var errbuf bytes.Buffer
+	if code := run(ctx, gridArgs("1", t.TempDir(), forceFFmpeg), &errbuf); code != exitInterrupted {
+		t.Fatalf("run() exit %d, want exitInterrupted %d; stderr:\n%s", code, exitInterrupted, errbuf.String())
 	}
 }
 

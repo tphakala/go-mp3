@@ -17,6 +17,10 @@ import (
 // 96 kbps took 1.14 s in one measured run.
 const ffmpegTimeout = 10 * time.Minute
 
+// ffmpegWaitDelay bounds how long a child leaked by an ffmpeg wrapper can hold
+// an output pipe open after the wrapper exits or is killed.
+const ffmpegWaitDelay = 3 * time.Second
+
 // findFFmpeg resolves the ffmpeg binary and checks that it was built with
 // libmp3lame. ffmpeg can be present without it, and the failure would then
 // surface as an "Unknown encoder" on every case instead of one setup error.
@@ -31,8 +35,12 @@ func findFFmpeg(ctx context.Context, flagValue string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "-hide_banner", "-encoders").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, bin, "-hide_banner", "-encoders")
+	cmd.WaitDelay = ffmpegWaitDelay
+	out, err := cmd.Output()
+	// ErrWaitDelay means it exited 0 and only a leaked child held the pipe, so
+	// the list is complete.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("ffmpeg -encoders: %w", err)
 	}
 	if !bytes.Contains(out, []byte("libmp3lame")) {
@@ -72,9 +80,10 @@ func runFFmpeg(ctx context.Context, bin string, args []string) (wall, cpu time.D
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	// WaitDelay so a killed ffmpeg that leaks a child holding the stderr pipe
-	// cannot wedge Run after a cancellation (same reason as runTool in
-	// tools/quality/external.go).
-	cmd.WaitDelay = 3 * time.Second
+	// cannot wedge Run after a cancellation. Unlike runTool in tools/quality,
+	// ErrWaitDelay after exit 0 stays an error here: Run waited the delay out,
+	// so accepting the run would put that wait into the timing.
+	cmd.WaitDelay = ffmpegWaitDelay
 	start := time.Now()
 	err = cmd.Run()
 	wall = time.Since(start)

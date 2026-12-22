@@ -488,7 +488,9 @@ func bandsOf(take *[39]bool) []int {
 	return out
 }
 
-// loopCase is one deterministic outerLoop input.
+// loopCase is one deterministic outerLoop input. Its builders convert every
+// product that feeds a sum, so the inputs are the same bits on every
+// architecture and a seed's frozen result holds on all of them.
 type loopCase struct {
 	xr        [576]float64
 	xmin      [39]float64
@@ -523,21 +525,21 @@ func denseCase(seed uint64) (c loopCase) {
 		layoutBT = blockShort // blockLong over the short layout: nBands 39
 	}
 	c.lay = layoutFor(layoutBT, int(r()*3))
-	amp := 100 * (1 + 400*r()*r())
+	amp := 100 * (1 + float64(400*r()*r()))
 	tilt := r() * 3
 	for i := range c.xr {
 		c.xr[i] = testsignal.LCGSigned(&s) * amp / (1 + tilt*float64(i)/576)
 	}
-	smr := 5 + 35*r()
+	smr := 5 + float64(35*r())
 	off := 0
 	for b := range c.lay.nBands {
 		e := 0.0
 		for i := off; i < off+c.lay.width[b]; i++ {
-			e += c.xr[i] * c.xr[i]
+			e += float64(c.xr[i] * c.xr[i])
 		}
 		off += c.lay.width[b]
 		c.xmin[b] = e
-		for range int((smr + 15*(r()-0.5)) / 3) {
+		for range int((smr + float64(15*(r()-0.5))) / 3) {
 			c.xmin[b] /= 2
 		}
 	}
@@ -555,13 +557,13 @@ func capCase(seed uint64) (c loopCase) {
 	s := seed*0x9E3779B97F4A7C15 + 7
 	r := func() float64 { return testsignal.LCG(&s) }
 	c.lay = &layoutLong[int(r()*3)]
-	amp := 20 * (1 + 20*r())
+	amp := 20 * (1 + float64(20*r()))
 	c.xr = flatSpectrum(&s, amp)
 	for b := range c.xmin {
 		c.xmin[b] = looseXmin
 	}
 	for range 3 + int(r()*5) {
-		c.xmin[11+int(r()*10)] = 1e-3 * (1 + 1000*r())
+		c.xmin[11+int(r()*10)] = 1e-3 * (1 + float64(1000*r()))
 	}
 	c.budget = 1500 + int(r()*2600)
 	return c
@@ -574,7 +576,7 @@ func windowCase(seed uint64) (c loopCase) {
 	s := seed*0x9E3779B97F4A7C15 + 11
 	r := func() float64 { return testsignal.LCG(&s) }
 	c.lay, c.blockType, c.budget = layoutFor(blockShort, int(r()*3)), blockShort, 2000+int(r()*2000)
-	amp, off := 1+500*r(), 0
+	amp, off := 1+float64(500*r()), 0
 	for b := range c.lay.nBands {
 		w := c.lay.width[b]
 		c.xmin[b] = looseXmin

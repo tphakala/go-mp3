@@ -2,13 +2,6 @@
 
 package enc
 
-import "github.com/tphakala/simd/cpu"
-
-// hasAVX2 selects the AVX2 kernels. simd's check also honours SIMD_DISABLE and
-// stays off on NetBSD, where a signal can lose the upper halves of the YMM
-// registers.
-var hasAVX2 = cpu.X86.AVX2
-
 // prefixCosts is prefixCostsGo through the AVX2 kernel when the CPU has it.
 func prefixCosts(idx *[288]uint16, pb *[40]int, class *[40]uint8, nBands int, cost *[40][16]uint16, floor *[40]int32) {
 	checkPrefixCostLayout(pb, nBands)

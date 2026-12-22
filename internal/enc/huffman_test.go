@@ -174,14 +174,14 @@ func TestChooseRegionsExhaustiveSmall(t *testing.T) {
 	part := spectrumPartition{bigValues: 10, count1: 0}
 	lay := &layoutLong[0]
 
-	got := chooseRegions(&ix, part, lay)
+	got := regionsFor(&ix, part, lay, blockLong)
 	want := bruteChooseRegions(&ix, part, lay)
 
 	if got.bits != want.bits {
-		t.Fatalf("chooseRegions.bits = %d, want independently brute-forced minimum %d", got.bits, want.bits)
+		t.Fatalf("regionsFor.bits = %d, want independently brute-forced minimum %d", got.bits, want.bits)
 	}
 	if got.region0Count != want.region0Count || got.region1Count != want.region1Count {
-		t.Fatalf("chooseRegions picked region0Count=%d region1Count=%d, want %d,%d (tie-break: smallest region0Count then region1Count)",
+		t.Fatalf("regionsFor picked region0Count=%d region1Count=%d, want %d,%d (tie-break: smallest region0Count then region1Count)",
 			got.region0Count, got.region1Count, want.region0Count, want.region1Count)
 	}
 }
@@ -206,10 +206,10 @@ func TestChooseRegionsExhaustiveDense(t *testing.T) {
 					// bands are empty or partial.
 					part = spectrumPartition{bigValues: int(testsignal.LCG(&seed) * 289)}
 				}
-				got := chooseRegions(&ix, part, lay)
+				got := regionsFor(&ix, part, lay, blockLong)
 				want := bruteChooseRegions(&ix, part, lay)
 				if got != want {
-					t.Fatalf("short=%v nBands=%d scale=%d trial=%d bigValues=%d: chooseRegions = %+v, brute force = %+v",
+					t.Fatalf("short=%v nBands=%d scale=%d trial=%d bigValues=%d: regionsFor = %+v, brute force = %+v",
 						lay.short, lay.nBands, scale, trial, part.bigValues, got, want)
 				}
 			}
@@ -326,8 +326,8 @@ func TestChooseRegionsCap(t *testing.T) {
 				want := bruteChooseRegions(&ix, part, lay)
 				c1Bits, c1Table := count1Cost(&ix, part)
 				m := want.bits - c1Bits
-				for _, capBits := range []int{m - 1, m, m + 1, impossibleCost - 1} {
-					got, ok := loadPairs(&ix, part, lay).chooseRegions(part, lay, c1Bits, c1Table, capBits)
+				for _, capBits := range []int{m - 1, m, m + 1, uncapped} {
+					got, ok := loadPairs(&ix, part, lay).regions(part, lay, blockLong, c1Bits, c1Table, capBits)
 					if wantOK := capBits >= m; ok != wantOK {
 						t.Fatalf("nBands=%d scale=%d trial=%d bigValues=%d cap=%d (m=%d): ok=%v, want %v",
 							lay.nBands, scale, trial, part.bigValues, capBits, m, ok, wantOK)
@@ -342,11 +342,11 @@ func TestChooseRegionsCap(t *testing.T) {
 	}
 }
 
-// TestWriteSpectrumBitsMatchCount runs the real partition -> chooseRegions
+// TestWriteSpectrumBitsMatchCount runs the real partition -> regionsFor
 // -> writeSpectrum pipeline (ix is built directly from the LCG, not via
 // the quantizer) over LCG-random granules across all three MPEG-1
 // rates, and requires writeSpectrum's returned bit count
-// always equals chooseRegions' predicted ri.bits: the two must never
+// always equals regionsFor's predicted ri.bits: the two must never
 // diverge, or a real encoder would either overrun its declared part23
 // length or under-fill it.
 func TestWriteSpectrumBitsMatchCount(t *testing.T) {
@@ -375,13 +375,13 @@ func TestWriteSpectrumBitsMatchCount(t *testing.T) {
 			}
 
 			part := partitionSpectrum(&ix)
-			ri := chooseRegions(&ix, part, lay)
+			ri := regionsFor(&ix, part, lay, blockLong)
 
 			var buf []byte
 			w := bits.NewWriter(buf)
 			got := writeSpectrum(&w, &ix, part, ri, lay)
 			if got != ri.bits {
-				t.Fatalf("rate %d trial %d: writeSpectrum returned %d bits, chooseRegions costed %d", rate, trial, got, ri.bits)
+				t.Fatalf("rate %d trial %d: writeSpectrum returned %d bits, regionsFor costed %d", rate, trial, got, ri.bits)
 			}
 		}
 	}
@@ -389,7 +389,7 @@ func TestWriteSpectrumBitsMatchCount(t *testing.T) {
 
 // TestHuffmanGolden freezes the coded bytes of a fixed, LCG-generated
 // granule against a golden SHA-256: a cross-arch determinism gate for the
-// partition -> chooseRegions -> writeSpectrum chain (ix is built directly
+// partition -> regionsFor -> writeSpectrum chain (ix is built directly
 // from the LCG, not via the quantizer), the same role
 // TestFBGolden/TestMdctGolden play for the DSP front end.
 func TestHuffmanGolden(t *testing.T) {
@@ -418,7 +418,7 @@ func TestHuffmanGolden(t *testing.T) {
 
 	part := partitionSpectrum(&ix)
 	lay := &layoutLong[1]
-	ri := chooseRegions(&ix, part, lay)
+	ri := regionsFor(&ix, part, lay, blockLong)
 
 	var buf []byte
 	w := bits.NewWriter(buf)
@@ -443,90 +443,58 @@ func sha256Sum(b []byte) []byte {
 	return sum[:]
 }
 
-// TestEscFamilyTablePartition asserts the hand-written big-value table
-// partitions in huffman.go stay in lockstep with the canonical bigTables /
-// validBigTables definitions in hufftables.go. nonEscBigTables, escFam16Tables/
-// escFam16Linbits, and escFam24Tables/escFam24Linbits are hand-maintained
-// copies with no compiler-enforced link to their sources, so a future reorder
-// or edit could silently desync them; TestRegionCosts covers that only
-// indirectly. This pins the link directly.
+// validBigTables lists every real (non-alias, non-invalid) big-values
+// codebook number: table 0 (the all-zero table) plus every populated
+// bigTables entry except the invalid slots 4 and 14. Tables 16-23 and
+// 24-31 are listed individually even though each family shares one
+// codes slice, because their linbits (hence their escape cost) differ.
+var validBigTables = [30]uint8{
+	0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15,
+	16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+}
+
+// TestEscFamilyTablePartition pins what the region costs assume of bigTables:
+// nonEscBigTables and the two escape families are together validBigTables, in its
+// order (which breaks cost ties), the non-escape members have codes and no
+// linbits, and a family shares its codewords and has ascending linbits up to 13.
 func TestEscFamilyTablePartition(t *testing.T) {
-	// The three partitions must sum to the ISO split: 14 non-escape + 8 + 8.
-	if got := len(nonEscBigTables) + len(escFam16Tables) + len(escFam24Tables); got != len(validBigTables) {
-		// Errorf, not Fatalf: the checks below iterate fixed-size arrays and
-		// cannot panic, so on a size desync they still surface which member
-		// dropped or duplicated instead of masking it behind the count.
-		t.Errorf("partition sizes sum to %d, want %d (len(validBigTables))", got, len(validBigTables))
+	all := nonEscBigTables[:]
+	for tbl := uint8(escFam16); tbl < 32; tbl++ {
+		all = append(all, tbl)
+	}
+	if !slices.Equal(all, validBigTables[:]) {
+		t.Errorf("the partition gives %v, validBigTables is %v", all, validBigTables)
 	}
 
-	// They must form a set-partition of validBigTables: every member appears
-	// exactly once, with no drops and no duplicates.
-	valid := make(map[uint8]bool, len(validBigTables))
-	for _, tbl := range validBigTables {
-		valid[tbl] = true
-	}
-	seen := make(map[uint8]bool, len(validBigTables))
-	add := func(tbl uint8) {
-		switch {
-		case !valid[tbl]:
-			t.Errorf("partition contains table %d not in validBigTables", tbl)
-		case seen[tbl]:
-			t.Errorf("partition contains duplicate table %d", tbl)
-		}
-		seen[tbl] = true
-	}
-	for _, tbl := range nonEscBigTables {
-		add(tbl)
-	}
-	for _, tbl := range escFam16Tables {
-		add(tbl)
-	}
-	for _, tbl := range escFam24Tables {
-		add(tbl)
-	}
-	for _, tbl := range validBigTables {
-		if !seen[tbl] {
-			t.Errorf("validBigTables member %d missing from the partition", tbl)
-		}
-	}
-
-	// Non-escape members must be genuine non-escape codebooks: zero linbits and
-	// a populated codes slice (which also rejects the invalid slots 4 and 14,
-	// whose codes are nil).
 	// pairRows holds one cost per pair for these tables, so a member that grew
-	// linbits would be mispriced silently.
+	// linbits would be mispriced silently. An empty codes slice also rejects the
+	// invalid slots 4 and 14.
 	for _, tbl := range nonEscBigTables {
-		bt := bigTables[tbl]
-		if bt.linbits != 0 {
-			t.Errorf("nonEscBigTables table %d: linbits=%d, want 0 (pairRows has no room for an escape)", tbl, bt.linbits)
-		}
-		if len(bt.codes) == 0 {
-			t.Errorf("nonEscBigTables table %d: empty codes slice", tbl)
-		}
-		if bt.dim < 1 {
-			t.Errorf("nonEscBigTables table %d: dim=%d, want >= 1", tbl, bt.dim)
+		if bt := bigTables[tbl]; bt.linbits != 0 || len(bt.codes) == 0 || bt.dim < 1 {
+			t.Errorf("nonEscBigTables table %d: linbits %d, %d codes, dim %d", tbl, bt.linbits, len(bt.codes), bt.dim)
 		}
 	}
 
-	// Escape families: each escFam*Linbits entry must equal the linbits of the
-	// matching bigTables entry, every member must share one backing codes array
-	// (table16Codes / table24Codes), and every escape table is dim escTableDim.
-	checkFamily := func(name string, tables *[8]uint8, linbits *[8]int, shared []codeEntry) {
-		for j, tbl := range tables {
-			bt := bigTables[tbl]
-			if bt.linbits != linbits[j] {
-				t.Errorf("%s[%d] (table %d): linbits=%d, want %d", name, j, tbl, bt.linbits, linbits[j])
+	checkFamily := func(first int, shared []codeEntry) {
+		for j, bt := range bigTables[first : first+8] {
+			if bt.dim != escTableDim || len(bt.codes) != len(shared) || &bt.codes[0] != &shared[0] {
+				t.Errorf("table %d: dim %d or its codes are not the family's", first+j, bt.dim)
 			}
-			if bt.dim != escTableDim {
-				t.Errorf("%s[%d] (table %d): dim=%d, want %d", name, j, tbl, bt.dim, escTableDim)
-			}
-			if len(bt.codes) != len(shared) || &bt.codes[0] != &shared[0] {
-				t.Errorf("%s[%d] (table %d): codes is not the shared backing array", name, j, tbl)
+			if bt.linbits < 1 || j > 0 && bt.linbits <= bigTables[first+j-1].linbits {
+				t.Errorf("table %d: linbits %d do not ascend", first+j, bt.linbits)
 			}
 		}
+		if last := bigTables[first+7].linbits; last != 13 {
+			t.Errorf("the family of table %d ends at %d linbits, want 13", first, last)
+		}
 	}
-	checkFamily("escFam16", &escFam16Tables, &escFam16Linbits, table16Codes)
-	checkFamily("escFam24", &escFam24Tables, &escFam24Linbits, table24Codes)
+	checkFamily(escFam16, table16Codes)
+	checkFamily(escFam24, table24Codes)
+}
+
+// tableTop is the largest magnitude bt can code.
+func tableTop(bt huffTable) int32 {
+	return int32(bt.dim-1) + int32(1)<<uint(bt.linbits) - 1
 }
 
 // pairCostSweep returns the magnitudes TestPairCostMatchesWritePair
@@ -556,8 +524,8 @@ func pairCostSweep() []int32 {
 		add(d - 2)
 		add(d - 1) // the escape marker / last direct index
 		add(d)
-		if l := bigTables[i].linbits; l > 0 {
-			maxVal := d - 1 + (int32(1)<<uint(l) - 1)
+		if bigTables[i].linbits > 0 {
+			maxVal := tableTop(bigTables[i])
 			add(maxVal - 1)
 			add(maxVal)
 			add(maxVal + 1)
@@ -573,7 +541,7 @@ func pairCostSweep() []int32 {
 func TestPairCostMatchesWritePair(t *testing.T) {
 	mags := pairCostSweep()
 	for ti, bt := range bigTables {
-		top := int32(bt.dim-1) + int32(1)<<uint(bt.linbits) - 1
+		top := tableTop(bt)
 		for _, ax := range mags {
 			for _, ay := range mags {
 				want := impossibleCost
@@ -670,7 +638,7 @@ func TestWritePairWideFields(t *testing.T) {
 func checkWritePairWide(t *testing.T, table int, bt huffTable, ix, iy int32) {
 	t.Helper()
 	maxDirect := int32(bt.dim - 1)
-	maxVal := maxDirect + int32(1)<<uint(bt.linbits) - 1
+	maxVal := tableTop(bt)
 	mags := func(idx int32) []int32 {
 		if idx < maxDirect {
 			return []int32{idx}

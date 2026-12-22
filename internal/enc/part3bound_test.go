@@ -101,8 +101,8 @@ func part3LowerBound(ix *[576]int32, part spectrumPartition) int {
 }
 
 // checkCoding requires the bound to stay at or below regionsFor's bits for the
-// quantized granule in gc.
-func (s *boundStats) checkCoding(t *testing.T, where string, gc *granuleCoding) {
+// quantized granule in gc, and returns those bits.
+func (s *boundStats) checkCoding(t *testing.T, where string, gc *granuleCoding) int {
 	t.Helper()
 	ri := regionsFor(&gc.ix, gc.part, gc.lay, gc.blockType)
 	lb := part3LowerBound(&gc.ix, gc.part)
@@ -113,6 +113,7 @@ func (s *boundStats) checkCoding(t *testing.T, where string, gc *granuleCoding) 
 		s.codings++
 		s.ratioSum += float64(lb) / float64(ri.bits)
 	}
+	return ri.bits
 }
 
 func (s *boundStats) requireUseful(t *testing.T) {
@@ -159,18 +160,18 @@ func TestPart3LowerBoundSound(t *testing.T) {
 				for gg := minGlobalGain(&xr, &gc.sf, lay); gg <= 255; gg++ {
 					quantizeGranuleGo(&xr, gg, &gc.sf, lay, &gc.ix)
 					gc.part = partitionSpectrum(&gc.ix)
-					stats.checkCoding(t, blk.name, &gc)
+					full := stats.checkCoding(t, blk.name, &gc)
 
 					mono := monoBoundOf(&gc.ix)
-					if full := regionsFor(&gc.ix, gc.part, lay, gc.blockType).bits; mono > full {
+					if mono > full {
 						t.Fatalf("%s gg=%d: monotone bound %d exceeds the region search's %d", blk.name, gg, mono, full)
 					}
 					if mono > prevMono {
 						t.Fatalf("%s gg=%d: monotone bound rose from %d to %d", blk.name, gg, prevMono, mono)
 					}
 					prevMono = mono
-					if ri := regionsFor(&gc.ix, gc.part, lay, gc.blockType); ri.bits > 0 {
-						stats.monoRatioSum += float64(mono) / float64(ri.bits)
+					if full > 0 {
+						stats.monoRatioSum += float64(mono) / float64(full)
 					}
 				}
 			}

@@ -218,12 +218,10 @@ func TestReportedLinesAreRedone(t *testing.T) {
 			}
 			off += w
 		}
-		var ix [576]int32
-		ls.quantizeAt(gg, &ix)
-		ls.pairs.load(&ix)
+		ls.pairs.load(&got)
 		part := ls.pairs.scan.partition()
 		ls.bandClasses(gg, part)
-		if !slices.Equal(ls.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]) {
+		if !slices.Equal(ls.pairs.class[:lay.nBands], loadPairs(&got, part, lay).class[:lay.nBands]) {
 			t.Fatalf("trial %d gain %d: bandClasses differs from the lines' classes", trial, gg)
 		}
 	}

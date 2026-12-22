@@ -3,7 +3,8 @@ package enc
 import mbits "math/bits"
 
 // lineScan is what the bit counting needs to know about a quantized granule
-// besides the pairs' magnitudes.
+// besides the pairs' magnitudes. The kernels write last at offset 0, big at 4 and
+// nz at 8.
 type lineScan struct {
 	last int32      // pairs up to and including the last nonzero one
 	big  int32      // lines up to and including the last one above 1

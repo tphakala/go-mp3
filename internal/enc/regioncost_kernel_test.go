@@ -52,26 +52,24 @@ func checkRegionCost(t *testing.T, ix *[576]int32, lay *bandLayout, bigValues in
 	if p.cost != want.cost || p.floor != want.floor {
 		t.Fatalf("%s bigValues=%d: prefixCosts differs from prefixCostsGo", ctx, bigValues)
 	}
+	var upTo [289][32]int // upTo[i][tab] is what pairs [0, i) cost under table tab
+	for i := range pb[lay.nBands] {
+		upTo[i+1] = upTo[i]
+		for _, tab := range validBigTables {
+			upTo[i+1][tab] += pairCost(bigTables[tab], abs32(ix[2*i]), abs32(ix[2*i+1]))
+		}
+	}
 	for a := range lay.nBands {
 		class := uint8(0)
-		var sums [32]int
 		for b := a + 1; b <= lay.nBands; b++ {
 			class = max(class, p.class[b-1])
-			for i := pb[b-1]; i < pb[b]; i++ {
-				for _, tab := range validBigTables {
-					sums[tab] += pairCost(bigTables[tab], abs32(ix[2*i]), abs32(ix[2*i+1]))
+			wantBits, wantTable := impossibleCost, uint8(0)
+			for _, tab := range validBigTables {
+				if c := upTo[pb[b]][tab] - upTo[pb[a]][tab]; c < wantBits {
+					wantBits, wantTable = c, tab
 				}
 			}
-			wantBits, wantTable := 0, uint8(0)
-			if pb[a] != pb[b] {
-				wantBits = impossibleCost
-				for _, tab := range validBigTables {
-					if sums[tab] < wantBits {
-						wantBits, wantTable = sums[tab], tab
-					}
-				}
-			}
-			if bits, table := p.rangeTable(&pb, a, b); bits != wantBits || table != wantTable {
+			if bits, table := p.rangeTable(a, b); bits != wantBits || table != wantTable {
 				t.Fatalf("%s bigValues=%d bands [%d,%d): rangeTable = (%d, %d), pair costs give (%d, %d)", ctx, bigValues, a, b, bits, table, wantBits, wantTable)
 			}
 			if got := p.rangeMin(a, b, class); got != wantBits {
@@ -114,7 +112,7 @@ func TestRegionCostsEscapeBounds(t *testing.T) {
 	edges := []int32{0, 1, 14, 15, 16}
 	for _, bt := range &bigTables {
 		if bt.linbits > 0 {
-			top := int32(bt.dim-1) + int32(1)<<uint(bt.linbits) - 1
+			top := tableTop(bt)
 			edges = append(edges, top-1, top, min(top+1, maxQuant))
 		}
 	}
@@ -181,7 +179,6 @@ func TestPrefixCostRejectsBadLayout(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-
 			var pb [40]int
 			if tc.nBands >= 0 && tc.nBands < len(pb) {
 				pb[tc.nBands] = tc.last

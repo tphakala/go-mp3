@@ -140,7 +140,7 @@ func bisectSweepSFStates() []sweepSF {
 
 // bisectBlockTypes lists the four block shapes codeGranule handles. blockLong
 // routes recode/regionsFor through chooseRegions; blockStart, blockShort, and
-// blockStop route through chooseRegionsWS, a different region-selection
+// blockStop route through fixedRegions, a different region-selection
 // primitive with its own bits(gg) shape. layoutFor pairs each with its coding
 // layout (layoutShort for blockShort, layoutLong otherwise), exactly as the
 // live encoder does.
@@ -161,7 +161,7 @@ var bisectBudgets = []int{0, 100, 120, 300, 800, 2000, 3500, 4095, 5676}
 // byte-identical granuleCoding to the frozen linear oracle across block type x
 // sample-rate layout x signal shape x scalefactor state x budget (tight,
 // forcing the truncation fallback, through generous). Unlike the earlier long-block-only sweep, this now also drives the
-// short/start/stop chooseRegionsWS path, so the exact path is guarded on every
+// short/start/stop fixedRegions path, so the exact path is guarded on every
 // block type the live encoder emits.
 func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 	spectra := bisectSweepSpectra()

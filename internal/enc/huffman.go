@@ -4,44 +4,41 @@ import (
 	"github.com/tphakala/go-mp3/internal/bits"
 )
 
-// impossibleCost marks a (table, magnitude) combination the table cannot
-// represent at all: a non-escape table asked for a value beyond its
-// dim-1, or an escape table asked for a magnitude beyond 15+2^linbits-1.
-// Large enough to always lose chooseRegions' minimization against any real
-// codeword cost, yet small enough that summing it across a full 288-pair
-// granule (worst case about 3*10^8) stays far inside int's range on both
-// amd64 and arm64.
+// impossibleCost is what pairCost returns for a pair the table cannot represent
+// at all: a non-escape table asked for a value beyond its dim-1, or an escape
+// table asked for a magnitude beyond 15+2^linbits-1. It is above the bits of any
+// granule, yet summing it over the 288 pairs of one, as the tests do, stays far
+// inside int's range on both amd64 and arm64.
 const impossibleCost = 1 << 20
 
-// validBigTables lists every real (non-alias, non-invalid) big-values
-// codebook number: table 0 (the all-zero table) plus every populated
-// bigTables entry except the invalid slots 4 and 14. Tables 16-23 and
-// 24-31 are listed individually even though each family shares one
-// codes slice, because their linbits (hence their escape cost) differ.
-var validBigTables = [30]uint8{
-	0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15,
-	16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-}
+// uncapped is the cap on a region search that never binds.
+const uncapped = impossibleCost
 
-// nonEscBigTables is validBigTables minus the two escape families (16-31):
-// the tables with a column of their own in pairRows, which has no room for an
-// escape's linbits, so every member must have linbits == 0. Tables 4 and 14
-// stay excluded (invalid slots); pairRows gives their columns to the escape
-// families. TestEscFamilyTablePartition pins these properties against bigTables.
+// nonEscBigTables lists the codebooks below the escape families (16-31), those
+// with a column of their own in pairRows. Table 0 codes only zeros, the slots 4
+// and 14 are invalid, and pairRows gives their columns to the escape families. A
+// column has no room for an escape's linbits, so every member must have
+// linbits == 0. TestEscFamilyTablePartition pins these properties against bigTables.
 var nonEscBigTables = [14]uint8{0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}
 
-// escFam16Tables / escFam16Linbits describe ISO escape tables 16-23, which
-// all share table16Codes (dim 16, maxDirect 15) and differ only in linbits.
-// escFam24* describe tables 24-31, sharing table24Codes. A family therefore
-// needs one codeword and sign cost per pair, and its cheapest table for a range
-// is the one with the fewest linbits that carry the range's largest magnitude.
-// linbits values copied verbatim from bigTables in hufftables.go.
-var (
-	escFam16Tables  = [8]uint8{16, 17, 18, 19, 20, 21, 22, 23}
-	escFam16Linbits = [8]int{1, 2, 3, 4, 6, 8, 10, 13}
-	escFam24Tables  = [8]uint8{24, 25, 26, 27, 28, 29, 30, 31}
-	escFam24Linbits = [8]int{4, 5, 6, 7, 8, 9, 11, 13}
+// escFam16 and escFam24 are the first tables of the two ISO escape families,
+// 16-23 and 24-31. The tables of a family share their codewords (table16Codes,
+// table24Codes) and differ only in linbits, which ascend to 13. A family therefore
+// needs one codeword and sign cost per pair, and its cheapest table for a range is
+// the first whose linbits carry the range's largest magnitude (escTable).
+const (
+	escFam16 = 16
+	escFam24 = 24
 )
+
+// escTable returns the first table of the family starting at first whose linbits
+// carry the magnitudes of class c (magClassOf): 13 linbits carry every class.
+func escTable(first, c uint8) uint8 {
+	for bigTables[first].linbits < int(c)-escMaxDirect {
+		first++
+	}
+	return first
+}
 
 // Escape codebooks 16-31 share a common 16x16 geometry: the codeword table is
 // indexed by the clamped magnitudes with stride escTableDim, and any magnitude
@@ -107,7 +104,7 @@ func pairCost(t huffTable, ax, ay int32) int {
 // This mirrors l3Huffman's walk exactly: bigValCnt there stops the decode the
 // moment it hits 0, regardless of how many nominal sfb's a region's side-info
 // count implies (the big-values loops of l3Huffman in internal/dec/huffman.go).
-// chooseRegions and writeSpectrum both call this so their region-boundary
+// codedPairs.regions and writeSpectrum both call this so their region-boundary
 // arithmetic can never diverge. The prefixCosts kernels rely on its output
 // being non-decreasing within 288 for bigValues in 0..288
 // (TestPairBoundariesProducerContract).
@@ -154,43 +151,9 @@ func regionBounds(region0Count, region1Count, nBands int) (a, c int) {
 	return
 }
 
-// chooseRegions picks region boundaries (on scalefactor-band edges, per
-// ISO 2.4.2.7) and per-region codebooks minimizing total bits, by exact
-// search over region0Count x region1Count with per-sfb per-table prefix
-// cost sums. Ties break toward smaller region0Count then region1Count
-// (guaranteed by iterating both ascending and only replacing the running
-// best on a strictly smaller total).
-//
-// The region0Count+region1Count+2<=lay.nBands bound (ISO 2.4.2.7's
-// region0_count and region1_count each contribute count+1 scalefactor
-// bands) keeps every explored split within lay's real coding bands; a
-// wider search would only reach nominal boundaries that already saturate to
-// lay.nBands via pairBoundaries' clamp, so nothing optimal is excluded.
-//
-// The search itself is codedPairs.chooseRegions, uncapped here.
-func chooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regionInfo {
-	var p codedPairs
-	p.load(ix)
-	p.loadClasses(ix, part, lay)
-	c1Bits, c1Table := p.scan.count1Bits(part)
-	ri, _ := p.chooseRegions(part, lay, c1Bits, c1Table, impossibleCost-1)
-	return ri
-}
-
-// chooseRegionsWS is chooseRegions for a window-switching granule, whose split
-// is fixed (codedPairs.fixedRegions).
-func chooseRegionsWS(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockType int) regionInfo {
-	var p codedPairs
-	p.load(ix)
-	p.loadClasses(ix, part, lay)
-	c1Bits, c1Table := p.scan.count1Bits(part)
-	return p.fixedRegions(part, lay, blockType, c1Bits, c1Table)
-}
-
 // codedPairs is a quantized granule as the bit counting reads it. load fills scan
-// and idx, loadClasses or loopSpectrum.bandClasses fills class, and chooseRegions
-// and fixedRegions fill cost and floor from those for the partition they are
-// given.
+// and idx, loadClasses or loopSpectrum.bandClasses fills class, and regions fills
+// cost and floor from those for the partition it is given.
 type codedPairs struct {
 	scan lineScan
 	idx  [288]uint16 // each pair as pairRows indexes it (scanLinesGo)
@@ -236,53 +199,64 @@ func (p *codedPairs) rangeMin(a, b int, class uint8) int {
 }
 
 // rangeTable is the cheapest table for the pairs of bands [a, b) and its bits,
-// the lowest-numbered one on a tie. An empty range costs 0 bits with table 0,
-// the "region empty/all-zero" convention regionInfo documents.
-func (p *codedPairs) rangeTable(pb *[40]int, a, b int) (cost int, table uint8) {
-	if pb[a] == pb[b] {
-		return 0, 0
-	}
-	class := uint8(0)
+// the lowest-numbered one on a tie. An empty or all-zero range has class 0 and
+// costs 0 bits with table 0, the first one tried and the "region empty/all-zero"
+// convention regionInfo documents.
+func (p *codedPairs) rangeTable(a, b int) (cost int, table uint8) {
+	var class uint8
 	for _, c := range p.class[a:b] {
 		class = max(class, c)
 	}
 	adj := &rangeAdjusts[class]
 	hi, lo := &p.cost[b], &p.cost[a]
-	escapes := hi[0] - lo[0]
-	at := func(col uint8) int {
-		return int((hi[col] - lo[col] + escapes*adj.mul[col]) | adj.mask[col])
-	}
-	best := 0xffff // what mask leaves of a table that cannot code the range
+	best := uint16(0xffff) // what mask leaves of a table that cannot code the range
 	for _, t := range nonEscBigTables {
-		if c := at(t); c < best {
+		if c := adj.bits(hi, lo, int(t)); c < best {
 			best, table = c, t
 		}
 	}
-	if c := at(colFam16); c < best {
-		best, table = c, familyTable(&escFam16Tables, &escFam16Linbits, adj.mul[colFam16])
+	if c := adj.bits(hi, lo, colFam16); c < best {
+		best, table = c, escTable(escFam16, class)
 	}
-	if c := at(colFam24); c < best {
-		best, table = c, familyTable(&escFam24Tables, &escFam24Linbits, adj.mul[colFam24])
+	if c := adj.bits(hi, lo, colFam24); c < best {
+		best, table = c, escTable(escFam24, class)
 	}
-	return best, table
+	return int(best), table
 }
 
-// familyTable returns the table of an escape family that has the given linbits.
-func familyTable(tables *[8]uint8, linbits *[8]int, want uint16) uint8 {
-	for i, l := range linbits {
-		if l == int(want) {
-			return tables[i]
-		}
+// regions picks the region layout and tables for part's big values that the side
+// info of blockType can carry: the best of all splits for a long granule, the
+// fixed one for a window-switching granule (start, short, stop). load and the
+// classes come first; c1Bits and c1Table are what count1Bits returns for part. It
+// returns true when the big values cost at most capBits, and false otherwise (the
+// returned regionInfo is then not a coding to use).
+func (p *codedPairs) regions(part spectrumPartition, lay *bandLayout, blockType, c1Bits int, c1Table uint8, capBits int) (ri regionInfo, ok bool) {
+	pb := pairBoundaries(lay, part.bigValues)
+	prefixCosts(&p.idx, &pb, &p.class, lay.nBands, &p.cost, &p.floor)
+	if blockType == blockLong {
+		ri, ok = p.chooseRegions(lay.nBands, capBits)
+	} else {
+		ri = p.fixedRegions(lay.nBands, blockType)
+		ok = ri.bits <= capBits
 	}
-	panic("enc: no table with these linbits")
+	ri.bits += c1Bits
+	ri.count1Table = c1Table
+	return ri, ok
 }
 
-// chooseRegions is the search of the function chooseRegions given the count1
-// cost (c1Bits, c1Table as count1Bits returns them) and a cap on the big-values
-// bits: it returns the best split and true when that split's big-values cost is
-// at most capBits, and false otherwise (the returned regionInfo is then not a
-// coding). capBits impossibleCost-1 never binds: every split of magnitudes up
-// to maxQuant costs less than impossibleCost.
+// chooseRegions picks region boundaries (on scalefactor-band edges, per
+// ISO 2.4.2.7) and per-region codebooks minimizing the big-values bits, by exact
+// search over region0Count x region1Count with the prefix sums in cost. It
+// returns the best split and true when that split costs at most capBits, and
+// false otherwise. Ties break toward smaller region0Count then region1Count
+// (guaranteed by iterating both ascending and only replacing the running
+// best on a strictly smaller total).
+//
+// The region0Count+region1Count+2<=n bound (ISO 2.4.2.7's region0_count and
+// region1_count each contribute count+1 scalefactor bands) keeps every explored
+// split within the layout's n coding bands; a wider search would only reach
+// nominal boundaries that already saturate to n via pairBoundaries' clamp, so
+// nothing optimal is excluded.
 //
 // The search prunes without changing the winner. floor[k] sums, over the coding
 // bands below k, each band's cheapest single table, so the cheapest table of any
@@ -292,13 +266,9 @@ func familyTable(tables *[8]uint8, linbits *[8]int, want uint16) uint8 {
 // costed; the first split that does win is the same one the plain search finds,
 // ties included. Starting the running best at capBits+1 prunes every split over
 // the cap from the start.
-func (p *codedPairs) chooseRegions(part spectrumPartition, lay *bandLayout, c1Bits int, c1Table uint8, capBits int) (regionInfo, bool) {
-	pb := pairBoundaries(lay, part.bigValues)
-	prefixCosts(&p.idx, &pb, &p.class, lay.nBands, &p.cost, &p.floor)
-	n := lay.nBands
+func (p *codedPairs) chooseRegions(n, capBits int) (regionInfo, bool) {
 	floor := &p.floor
-	limit := min(capBits+1, impossibleCost)
-	bestBits := limit
+	bestBits := capBits + 1
 	if int(floor[n]) >= bestBits {
 		return regionInfo{}, false
 	}
@@ -360,19 +330,18 @@ func (p *codedPairs) chooseRegions(part spectrumPartition, lay *bandLayout, c1Bi
 			}
 		}
 	}
-	if bestBits == limit && capBits < impossibleCost-1 {
+	if bestBits > capBits {
 		return regionInfo{}, false
 	}
 
-	cost0, t0 := p.rangeTable(&pb, 0, bestA)
-	cost1, t1 := p.rangeTable(&pb, bestA, bestC)
-	cost2, t2 := p.rangeTable(&pb, bestC, n)
+	_, t0 := p.rangeTable(0, bestA)
+	_, t1 := p.rangeTable(bestA, bestC)
+	_, t2 := p.rangeTable(bestC, n)
 	return regionInfo{
 		region0Count: bestR0,
 		region1Count: bestR1,
 		tableSelect:  [3]uint8{t0, t1, t2},
-		bits:         cost0 + cost1 + cost2 + c1Bits,
-		count1Table:  c1Table,
+		bits:         bestBits,
 	}, true
 }
 
@@ -391,32 +360,26 @@ func (p *codedPairs) chooseRegions(part spectrumPartition, lay *bandLayout, c1Bi
 // no region 2 (table_select[2] is never transmitted for a window-
 // switching granule, so it is filled in equal to table_select[1] here,
 // though writeSpectrum never actually reaches it once region1 is widened
-// to lay.nBands).
+// to n).
 //
 // The returned regionInfo's region0Count/region1Count are chosen so
 // regionBounds reproduces this exact split (region0Count=a-1, region1Count
-// wide enough to saturate the end at lay.nBands): they are cache-only,
+// wide enough to saturate the end at n): they are cache-only,
 // consumed by writeSpectrum, and writeSideInfo's window-switching branch
 // never emits them to the bitstream.
-func (p *codedPairs) fixedRegions(part spectrumPartition, lay *bandLayout, blockType, c1Bits int, c1Table uint8) regionInfo {
+func (p *codedPairs) fixedRegions(n, blockType int) regionInfo {
 	a := 8
 	if blockType == blockShort {
 		a = 9
 	}
-	a = min(a, lay.nBands)
-
-	pb := pairBoundaries(lay, part.bigValues)
-	prefixCosts(&p.idx, &pb, &p.class, lay.nBands, &p.cost, &p.floor)
-
-	cost0, t0 := p.rangeTable(&pb, 0, a)
-	cost1, t1 := p.rangeTable(&pb, a, lay.nBands)
-
+	a = min(a, n)
+	cost0, t0 := p.rangeTable(0, a)
+	cost1, t1 := p.rangeTable(a, n)
 	return regionInfo{
 		region0Count: a - 1,
-		region1Count: lay.nBands, // saturates regionBounds' c to lay.nBands: no region 2
+		region1Count: n, // saturates regionBounds' c to n: no region 2
 		tableSelect:  [3]uint8{t0, t1, t1},
-		bits:         cost0 + cost1 + c1Bits,
-		count1Table:  c1Table,
+		bits:         cost0 + cost1,
 	}
 }
 
@@ -487,7 +450,7 @@ func writePair(w *bits.Writer, bt huffTable, x, y int32) {
 	// index for such a table. The quantizer clamps every magnitude to
 	// maxQuant=8206, which is exactly the largest value any table can
 	// represent (15 + 2^13-1, the linbits-13 escape family's capacity),
-	// so chooseRegions' cost search (pairCost) always finds at least one
+	// so the region costs (rangeAdjust.mask) always leave at least one
 	// feasible table for every pair and never selects a non-escape table
 	// whose dim-1 the pair's magnitude exceeds; writePair is only ever
 	// invoked with the table chooseRegions actually picked.

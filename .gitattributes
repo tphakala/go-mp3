@@ -1,7 +1,8 @@
 # Written by internal/enc/kernelgen; review the generator and its tests instead.
-internal/enc/analysis_kernels.go linguist-generated
-internal/enc/analysis_kernels_amd64.go linguist-generated
-internal/enc/analysis_kernels_amd64.s linguist-generated
-internal/enc/analysis_kernels_arm64.go linguist-generated
-internal/enc/analysis_kernels_arm64.s linguist-generated
-internal/enc/analysis_kernels_fallback.go linguist-generated
+# A test compares them with its output byte for byte, so they keep LF everywhere.
+internal/enc/analysis_kernels.go linguist-generated text eol=lf
+internal/enc/analysis_kernels_amd64.go linguist-generated text eol=lf
+internal/enc/analysis_kernels_amd64.s linguist-generated text eol=lf
+internal/enc/analysis_kernels_arm64.go linguist-generated text eol=lf
+internal/enc/analysis_kernels_arm64.s linguist-generated text eol=lf
+internal/enc/analysis_kernels_fallback.go linguist-generated text eol=lf

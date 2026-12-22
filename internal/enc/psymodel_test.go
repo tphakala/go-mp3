@@ -523,10 +523,10 @@ func TestPsyCartesianMatchesPolar(t *testing.T) {
 			predicted++
 			x, x1, x2 := spec[g], spec[g-1], spec[g-2]
 			want := polarUnpredictability(x[i], x[513+i], x1[i], x1[513+i], x2[i], x2[513+i])
-			if d := math.Abs(cw[i] - want); d > 1e-5 {
+			if !(math.Abs(cw[i]-want) <= 1e-5) { // written so that NaN fails too, as below
 				t.Fatalf("granule %d bin %d: unpredictability %v, polar form %v", g, i, cw[i], want)
 			}
-			if cw[i] > 1 {
+			if !(cw[i] <= 1) {
 				t.Fatalf("granule %d bin %d: unpredictability %v above 1", g, i, cw[i])
 			}
 		}
@@ -574,7 +574,7 @@ func TestPsySineUnpredictability(t *testing.T) {
 	const sineCeil = 1e-6    // measured 0
 	const noiseFloor = 0.512 // measured 0.7315
 	_, _, p := analyzeN(0, 5, sineGen(bin, 0.5))
-	if _, cw := binStats(p); cw[bin] > sineCeil {
+	if _, cw := binStats(p); !(cw[bin] <= sineCeil) {
 		t.Errorf("steady sine: unpredictability %v, want at most %v", cw[bin], sineCeil)
 	}
 	_, _, p = analyzeN(0, 5, noiseGen(51))
@@ -583,7 +583,7 @@ func TestPsySineUnpredictability(t *testing.T) {
 	for _, c := range cw[1:512] {
 		mean += c / 511
 	}
-	if mean < noiseFloor {
+	if !(mean >= noiseFloor) {
 		t.Errorf("white noise: mean unpredictability %v, want at least %v", mean, noiseFloor)
 	}
 }
@@ -646,7 +646,7 @@ func TestPsyModelSilenceAndTransientPE(t *testing.T) {
 		pcm[i] = 0.9
 	}
 	analyzeGranule(p, pcm, &out)
-	if out.PE < 2000 {
+	if !(out.PE >= 2000) {
 		t.Errorf("transient PE = %v, want a spike (>= 2000)", out.PE)
 	}
 }
@@ -661,7 +661,7 @@ func TestPsyModelLevelAnchor(t *testing.T) {
 	e, _, _ := analyzeN(0, 5, sineGen(bin, math.Pow(10, ampDB/20)))
 	tab := &psyRateTables[0]
 	b := tab.partOfLine[bin]
-	if got := 10 * math.Log10(e[b]/tab.qthr[b]); math.Abs(got) > 6 {
+	if got := 10 * math.Log10(e[b]/tab.qthr[b]); !(math.Abs(got) <= 6) {
 		t.Errorf("quiet-threshold tone: partition energy %.1f dB relative to qthr, want within +-6 dB", got)
 	}
 }
@@ -705,11 +705,11 @@ func TestPsyModelEnergyMonotone(t *testing.T) {
 			b = s
 		}
 	}
-	if r := en2[b] / en1[b]; math.Abs(r-4) > 0.2 {
+	if r := en2[b] / en1[b]; !(math.Abs(r-4) <= 0.2) {
 		t.Errorf("En scaling: x4 expected on 2x amplitude, got %v", r)
 	}
 	for s := range 22 {
-		if x2[s] < x1[s]*(1-1e-6) {
+		if !(x2[s] >= x1[s]*(1-1e-6)) {
 			t.Errorf("Xmin[%d] decreased on louder input: %g -> %g", s, x1[s], x2[s])
 		}
 	}
@@ -735,7 +735,7 @@ func TestPsyShortPerWindowResolution(t *testing.T) {
 		sum0 += out.XminS[3*s+0]
 		sum2 += out.XminS[3*s+2]
 	}
-	if sum2 <= sum0*2.5 {
+	if !(sum2 > sum0*2.5) {
 		t.Errorf("window 2 (containing the burst) XminS sum = %g, want clearly above window 0's %g", sum2, sum0)
 	}
 }
@@ -751,16 +751,43 @@ func TestPsyShortPESSpike(t *testing.T) {
 		clear(pcm)
 		p.AnalyzeGranule(samples32(pcm), &out)
 	}
-	if out.PES > 0.01 {
-		t.Errorf("silence PES = %v, want near 0", out.PES)
+	if out.PES != 0 {
+		t.Errorf("silence PES = %v, want 0", out.PES)
 	}
 	clear(pcm)
 	for i := 600; i < 678; i++ {
 		pcm[i] = 0.9
 	}
 	p.AnalyzeGranule(samples32(pcm), &out)
-	if out.PES < 100 {
+	if !(out.PES >= 100) {
 		t.Errorf("transient PES = %v, want a spike (>= 100)", out.PES)
+	}
+}
+
+// TestPsyModelGolden freezes the bits of every output of the model on four
+// granules of noise at each sample rate. The tests against the annex allow for
+// rounding, so only this one sees a product fused with an addition in the Go code
+// between the kernels. A mismatch between architectures is always a bug there,
+// never a reason to freeze again.
+func TestPsyModelGolden(t *testing.T) {
+	const want = "5d8bf545b6f21312329d97dfb144582d82cb293bda0142dc65101e05d8b7c208"
+	var vs []float64
+	for rate := range tstSampleRates {
+		var p PsyModel
+		p.Reset(rate)
+		noise := noiseGen(uint64(120 + rate))
+		pcm := make([]float64, 1024)
+		for g := range 4 {
+			noise(g, pcm)
+			var out PsyOut
+			p.AnalyzeGranule(samples32(pcm), &out)
+			for _, v := range [][]float64{out.Xmin[:], out.En[:], out.XminS[:], out.EnS[:], {out.PE, out.PES}} {
+				vs = append(vs, v...)
+			}
+		}
+	}
+	if got := sha256Float64s(vs...); got != want {
+		t.Fatalf("model output changed: %s, frozen %s", got, want)
 	}
 }
 

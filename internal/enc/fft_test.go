@@ -224,7 +224,7 @@ func spectrumOf(rows []float32) []float64 {
 // TestPsySpectrumMatchesDefinition compares the model's spectra with the
 // definition of the transform: the long one of the whole window and the short
 // ones of 256 samples from 64, 256 and 448 on. The mid and side spectra must be
-// those of the mixed samples.
+// those of the mixed samples, also when only one of the two is asked for.
 func TestPsySpectrumMatchesDefinition(t *testing.T) {
 	seed := uint64(5)
 	var pcm [4][1024]float32
@@ -233,15 +233,19 @@ func TestPsySpectrumMatchesDefinition(t *testing.T) {
 		pcm[repL][i], pcm[repR][i] = float32(l), float32(r)
 		pcm[repM][i], pcm[repS][i] = float32((l+r)/math.Sqrt2), float32((l-r)/math.Sqrt2)
 	}
-	var p PsyModel
-	p.Reset(0)
-	var out [4]PsyOut
-	p.analyze(&pcm[repL], &pcm[repR], [4]bool{true, true, true, true}, [4]*PsyOut{&out[0], &out[1], &out[2], &out[3]})
-	for rep, name := range []string{"L", "R", "M", "S"} {
-		requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], 1024), 120)
-		for w := range 3 {
-			requireSNR(t, name+" short", spectrumOf(p.spectraShort[rep][w][:]),
-				definedSpectrum(pcm[rep][64+192*w:], 256), 120)
+	for _, asked := range []int{repM, repS} {
+		var short [4]bool
+		short[asked] = true
+		var p PsyModel
+		p.Reset(0)
+		var out [4]PsyOut
+		p.analyze(&pcm[repL], &pcm[repR], short, [4]*PsyOut{&out[0], &out[1], &out[2], &out[3]})
+		for rep, name := range []string{"L", "R", "M", "S"} {
+			requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], 1024), 120)
+			for w := range 3 {
+				requireSNR(t, name+" short", spectrumOf(p.spectraShort[rep][w][:]),
+					definedSpectrum(pcm[rep][64+192*w:], 256), 120)
+			}
 		}
 	}
 }

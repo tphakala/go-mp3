@@ -317,8 +317,9 @@ func TestProbeOutputLeakedChildAfterExit(t *testing.T) {
 	}
 }
 
-// TestScoreCacheUnwritableDir: an existing cache directory the process
-// cannot write is a setup error, not a cache that silently stores nothing.
+// TestScoreCacheUnwritableDir: an existing cache directory the process cannot
+// write ends the run as a setup error, not with a cache that silently stores
+// nothing.
 func TestScoreCacheUnwritableDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory mode bits do not stop writes on Windows")
@@ -333,8 +334,12 @@ func TestScoreCacheUnwritableDir(t *testing.T) {
 		_ = os.Remove(f.Name())
 		t.Skip("mode bits do not stop this user writing (root)")
 	}
-	if err := (&scorers{}).enableCache(t.Context(), dir); err == nil {
-		t.Fatal("enableCache on an unwritable directory: want an error")
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "exit 1")
+	t.Setenv("PATH", t.TempDir()) // no host scorers
+	var errbuf bytes.Buffer
+	args := gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame, "-score-cache="+dir)
+	if code := run(t.Context(), args, &errbuf); code != exitSetup || !strings.Contains(errbuf.String(), "score cache") {
+		t.Fatalf("run() exit %d, want exitSetup %d with a score cache error; stderr:\n%s", code, exitSetup, errbuf.String())
 	}
 }
 

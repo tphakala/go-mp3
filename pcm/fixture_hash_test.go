@@ -14,9 +14,9 @@ import (
 
 // TestDecodeFixturesS16Hash freezes the default S16 output of Read over every
 // committed fixture, corrupt streams included, so a change in rounding,
-// clamping, channel conversion, gapless trim or resync that moves a byte of it
-// fails here. TestStreamingConformance compares float32 output, and only on the
-// ISO vectors.
+// clamping or gapless trim that moves a byte of it fails here.
+// TestStreamingConformance compares float32 output, and only on the ISO
+// vectors.
 func TestDecodeFixturesS16Hash(t *testing.T) {
 	// Read delivers the samples decoded before the error, and they are hashed
 	// too. A fixture not listed must end cleanly.

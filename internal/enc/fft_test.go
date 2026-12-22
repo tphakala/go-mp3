@@ -5,65 +5,11 @@ import (
 	"hash/fnv"
 	"math"
 	"math/cmplx"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
-
-func TestHannWindowsKnownAnswer(t *testing.T) {
-	cases := []struct {
-		w []float64
-		n int
-	}{
-		{hannWindow1024[:], 1024},
-		{hannWindow256[:], 256},
-	}
-	norm := math.Sqrt(8.0 / 3.0) // correctly rounded, cross-arch exact
-	for _, c := range cases {
-		if len(c.w) != c.n {
-			t.Fatalf("N=%d: window has %d entries", c.n, len(c.w))
-		}
-		if c.w[0] != 0 {
-			t.Errorf("N=%d: w[0] = %v, want exactly 0", c.n, c.w[0])
-		}
-		// The generator computes i in [0, N/2] and mirrors, so symmetry is
-		// bit-exact by construction, and w[N/2] hits cos(pi) = -1 exactly:
-		// w[N/2] = sqrt(8/3) exactly.
-		if math.Float64bits(c.w[c.n/2]) != math.Float64bits(norm) {
-			t.Errorf("N=%d: w[N/2] = %x, want sqrt(8/3) = %x", c.n, c.w[c.n/2], norm)
-		}
-		for i := 1; i < c.n/2; i++ {
-			if math.Float64bits(c.w[i]) != math.Float64bits(c.w[c.n-i]) {
-				t.Errorf("N=%d: w[%d] != w[%d] (mirror symmetry broken)", c.n, i, c.n-i)
-			}
-		}
-		for i := 0; i <= c.n/2; i++ {
-			// closeToFormula (not a raw ulp bound): the reference chains
-			// several roundings (2*pi*i/N, then math.Cos, then two more
-			// mults and a subtract), and math.Cos is not bit-identical
-			// across amd64 and arm64, so the recompute lands up to ~2 ulp
-			// from the committed literal on arm64 (e.g. w[154] at N=1024).
-			// The literal is the runtime truth, frozen by the checksum and
-			// symmetry checks above; this only proves the transcription. The
-			// 1e-12 absolute tolerance also sidesteps ulpDistance's cap of 4,
-			// which would mask a >4 ulp divergence.
-			want := norm * 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/float64(c.n)))
-			if !closeToFormula(c.w[i], want) {
-				t.Errorf("N=%d w[%d] = %x: not close to closed form %x", c.n, i, c.w[i], want)
-			}
-		}
-	}
-}
-
-// hannWindowsSHA freezes the windows; same procedure as detmathTablesSHA.
-const hannWindowsSHA = "a7a22a37fafa31235be2586b7c8ce41c012f17568d9e5459769d574814da8d7a"
-
-func TestHannWindowsChecksum(t *testing.T) {
-	got := sha256Float64s(append(hannWindow1024[:], hannWindow256[:]...)...)
-	if got != hannWindowsSHA {
-		t.Fatalf("window tables changed: %s, frozen %s", got, hannWindowsSHA)
-	}
-}
 
 // The next two functions are those of f32/realfft_inputs_test.go in
 // github.com/tphakala/simd v1.20.0. TestGoRealFFTGoldenBits compares hashes
@@ -169,7 +115,7 @@ func TestGoRealFFTGoldenBits(t *testing.T) {
 	for n, want := range map[int]uint64{256: 0xe7293200eacfd6fb, 1024: 0x94db66f43bafbecf} {
 		p := newGoRealFFT(n)
 		h := fnv.New64a()
-		for _, window := range [][]float32{unitWindow(n), realFFTWindow(n)} {
+		for _, window := range [][]float32{slices.Repeat([]float32{1}, n), realFFTWindow(n)} {
 			for _, in := range realFFTInputs(n) {
 				re, im := forward(p.Forward, in.src, window)
 				for _, part := range [][]float32{re, im} {
@@ -187,14 +133,6 @@ func TestGoRealFFTGoldenBits(t *testing.T) {
 			t.Errorf("n=%d: hash %#x, want %#x", n, got, want)
 		}
 	}
-}
-
-func unitWindow(n int) []float32 {
-	w := make([]float32, n)
-	for i := range w {
-		w[i] = 1
-	}
-	return w
 }
 
 // forward returns the n/2+1 bins transform computes for src, starting from
@@ -251,10 +189,10 @@ func FuzzPsySpectrumParity(f *testing.F) {
 	})
 }
 
-// definedSpectrum is the transform of pcm under the window hann, scaled by
-// psyScale, written out in float64: real parts, then imaginary parts.
-func definedSpectrum(pcm []float32, hann []float64) []float64 {
-	n := len(hann)
+// definedSpectrum is the transform of the first n samples of pcm under a Hann
+// window with a mean square of 1, scaled by psyScale, written out in float64:
+// real parts, then imaginary parts.
+func definedSpectrum(pcm []float32, n int) []float64 {
 	turn := make([]complex128, n)
 	for i := range turn {
 		turn[i] = cmplx.Exp(complex(0, -2*math.Pi*float64(i)/float64(n)))
@@ -263,7 +201,8 @@ func definedSpectrum(pcm []float32, hann []float64) []float64 {
 	out := make([]float64, 2*bins)
 	for k := range bins {
 		var sum complex128
-		for i, w := range hann {
+		for i := range n {
+			w := math.Sqrt(8.0/3) * 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/float64(n)))
 			sum += complex(float64(pcm[i])*w*psyScale, 0) * turn[k*i%n]
 		}
 		out[k], out[bins+k] = real(sum), imag(sum)
@@ -296,17 +235,13 @@ func TestPsySpectrumMatchesDefinition(t *testing.T) {
 	}
 	var p PsyModel
 	p.Reset(0)
-	for _, ch := range []int{repL, repR} {
-		p.transform(ch, &pcm[ch])
-		p.transformShort(ch, &pcm[ch])
-	}
-	p.midSide()
-	p.midSideShort()
+	var out [4]PsyOut
+	p.analyze(&pcm[repL], &pcm[repR], [4]bool{true, true, true, true}, [4]*PsyOut{&out[0], &out[1], &out[2], &out[3]})
 	for rep, name := range []string{"L", "R", "M", "S"} {
-		requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], hannWindow1024[:]), 120)
+		requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], 1024), 120)
 		for w := range 3 {
 			requireSNR(t, name+" short", spectrumOf(p.spectraShort[rep][w][:]),
-				definedSpectrum(pcm[rep][64+192*w:], hannWindow256[:]), 120)
+				definedSpectrum(pcm[rep][64+192*w:], 256), 120)
 		}
 	}
 }

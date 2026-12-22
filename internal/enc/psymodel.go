@@ -31,30 +31,54 @@ const (
 // not bind before there is a granule to compare with, and still finite twice.
 const psyNbInit = 0x1p120
 
-// psyNmtDB is how far below noise its masking threshold lies, in dB.
+// psyNmtDB is how far below noise its masking threshold lies, in dB; for tones
+// kernelgen's psyThreshold adds up to 10 dB. psyNoiseRatio is the same as a power
+// ratio.
 const psyNmtDB = 5.5
 
-// psyShortBC is the ratio of threshold to masker in a short block. A single
-// 256-point spectrum has no history to estimate a tonality from, so everything
-// counts as noise.
-var psyShortBC = pexp2(-psyNmtDB * psyLog2TenOver10)
+var psyNoiseRatio = pexp2(-psyNmtDB * psyLog2TenOver10)
 
+// psyWindow and psyWindowShort are the Hann windows, with a mean square of 1.
 var psyWindow, psyWindowShort = func() (long [1024]float32, short [256]float32) {
-	for i, w := range hannWindow1024 {
-		long[i] = float32(w * psyScale)
+	const norm = 0x1.a20bd700c2c3ep+00 // sqrt(8/3)
+	for i := range long {
+		long[i] = float32(0.5 * norm * psyScale * (1 - cosTurn(i)))
 	}
-	for i, w := range hannWindow256 {
-		short[i] = float32(w * psyScale)
+	for i := range short {
+		short[i] = long[4*i]
 	}
 	return long, short
 }()
 
-// psyTables is one sample rate's geometry (psytables.go), for long or for short
-// windows, in the form the kernels read. row is partLn or partLnS.
-type psyTables struct {
+// psyGeometry is what the tables of psytables.go hold for long and for short
+// windows alike.
+type psyGeometry struct {
+	partOfBin, partOfMdctLine     []uint8
+	widths                        []int     // MDCT lines of each scalefactor band
+	lines, mdctLines, quiet, norm []float64 // by partition
+	sprd                          func(b, bb int) float64
+}
+
+func psyLongGeometry(rate int) *psyGeometry {
+	t := &psyRateTables[rate]
+	n := t.nParts
+	return &psyGeometry{t.partOfLine[:], t.partOfMdctLine[:], sfbWidthsLong[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
+		func(b, bb int) float64 { return t.sprd[b][bb] }}
+}
+
+func psyShortGeometry(rate int) *psyGeometry {
+	t := &psyShortTables[rate]
+	n := t.nParts
+	return &psyGeometry{t.partOfLine[:], t.partOfBand[:], sfbWidthsShort[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
+		func(b, bb int) float64 { return t.sprd[b][bb] }}
+}
+
+// psyKernelTables is a psyGeometry in the form the kernels read, in rows of
+// partLn or partLnS values.
+type psyKernelTables struct {
 	first  []int       // bin at which each partition starts, and the bin count
 	sprd   []float32   // spreading: row bb is the share of partition bb in each partition
-	weight []float32   // normalization of the spreading, for short windows times psyShortBC
+	weight []float32   // normalization of the spreading times psyNoiseRatio
 	quiet  []float32   // threshold in quiet
 	lines  []float32   // bins of each partition
 	bands  [][]psyPart // partitions that share MDCT lines with each scalefactor band
@@ -67,60 +91,51 @@ type psyPart struct {
 	share float64
 }
 
-var psyLongTables, psyShortWinTables = func() (long, short [3]psyTables) {
-	for r := range psyRateTables {
-		t := &psyRateTables[r]
-		long[r] = newPsyTables(partLn, t.partOfLine[:], t.partOfMdctLine[:], sfbWidthsLong[r][:], t.lines[:], t.mlines[:],
-			t.qthr[:], t.norm[:], 1, func(b, bb int) float64 { return t.sprd[b][bb] })
-	}
-	for r := range psyShortTables {
-		t := &psyShortTables[r]
-		short[r] = newPsyTables(partLnS, t.partOfLine[:], t.partOfBand[:], sfbWidthsShort[r][:], t.lines[:], t.mlines[:],
-			t.qthr[:], t.norm[:], psyShortBC, func(b, bb int) float64 { return t.sprd[b][bb] })
+var psyLongKernelTables, psyShortKernelTables = func() (long, short [3]psyKernelTables) {
+	for rate := range long {
+		long[rate] = newPsyKernelTables(partLn, psyLongGeometry(rate))
+		short[rate] = newPsyKernelTables(partLnS, psyShortGeometry(rate))
 	}
 	return long, short
 }()
 
-func newPsyTables(row int, partOfBin, partOfMdctLine []uint8, widths []int, lines, mdctLines, quiet, norm []float64,
-	ratio float64, sprd func(b, bb int) float64) psyTables {
-	t := psyTables{
+func newPsyKernelTables(row int, g *psyGeometry) psyKernelTables {
+	t := psyKernelTables{
 		sprd:   make([]float32, row*row),
 		weight: make([]float32, row),
 		quiet:  make([]float32, row),
 		lines:  make([]float32, row),
 	}
-	for i, b := range partOfBin {
+	for b := range t.quiet {
+		t.quiet[b] = 1 // a divisor, also in the padding
+	}
+	for b, quiet := range g.quiet {
+		t.weight[b] = float32(g.norm[b] * psyNoiseRatio)
+		t.quiet[b] = float32(quiet * psyEnergyScale)
+		t.lines[b] = float32(g.lines[b])
+		for bb := range g.quiet {
+			t.sprd[bb*row+b] = float32(g.sprd(b, bb))
+		}
+	}
+
+	for i, b := range g.partOfBin {
 		if int(b) == len(t.first) {
 			t.first = append(t.first, i)
 		}
 	}
-	parts := len(t.first)
-	t.first = append(t.first, len(partOfBin))
-
-	for b := range row {
-		if b >= parts {
-			t.quiet[b] = 1 // a divisor
-			continue
-		}
-		t.weight[b] = float32(norm[b] * ratio)
-		t.quiet[b] = float32(quiet[b] * psyEnergyScale)
-		t.lines[b] = float32(lines[b])
-		for bb := range parts {
-			t.sprd[bb*row+b] = float32(sprd(b, bb))
-		}
-	}
+	t.first = append(t.first, len(g.partOfBin))
 
 	line := 0
-	for _, width := range widths {
-		count := make([]int, parts)
-		for _, b := range partOfMdctLine[line : line+width] {
+	for _, width := range g.widths {
+		count := make([]int, len(g.lines))
+		for _, b := range g.partOfMdctLine[line : line+width] {
 			count[b]++
 		}
 		line += width
 		var band []psyPart
 		for b, c := range count {
 			if c > 0 {
-				band = append(band, psyPart{b, float64(c) / mdctLines[b] / psyEnergyScale})
+				band = append(band, psyPart{b, float64(c) / g.mdctLines[b] / psyEnergyScale})
 			}
 		}
 		t.bands = append(t.bands, band)
@@ -128,45 +143,39 @@ func newPsyTables(row int, partOfBin, partOfMdctLine []uint8, widths []int, line
 	return t
 }
 
-// sumPartitions adds the bins of each partition. Four sums run side by side
-// while four bins are left.
-func (t *psyTables) sumPartitions(bins, sums []float32) {
+// sumPartitions adds the values x of each partition's bins to sumX, and the
+// values y of the same bins to sumY. Four sums of each run side by side while
+// four bins are left.
+func (t *psyKernelTables) sumPartitions(x, y, sumX, sumY []float32) {
 	parts := len(t.first) - 1
 	for b := range parts {
-		v := bins[t.first[b]:t.first[b+1]]
-		var s float32
-		if len(v) >= 4 {
-			var s1, s2, s3 float32
-			for ; len(v) >= 4; v = v[4:] {
-				s += v[0]
-				s1 += v[1]
-				s2 += v[2]
-				s3 += v[3]
-			}
-			s = (s + s1) + (s2 + s3)
+		x, y := x[t.first[b]:t.first[b+1]], y[t.first[b]:t.first[b+1]]
+		var s0, s1, s2, s3, u0, u1, u2, u3 float32
+		for ; len(x) >= 4 && len(y) >= 4; x, y = x[4:], y[4:] {
+			s0 += x[0]
+			s1 += x[1]
+			s2 += x[2]
+			s3 += x[3]
+			u0 += y[0]
+			u1 += y[1]
+			u2 += y[2]
+			u3 += y[3]
 		}
-		for _, x := range v {
-			s += x
+		s, u := (s0+s1)+(s2+s3), (u0+u1)+(u2+u3)
+		for i, v := range x {
+			s += v
+			u += y[i]
 		}
-		sums[b] = s
+		sumX[b], sumY[b] = s, u
 	}
-	clear(sums[parts:])
-}
-
-// repeatEach writes each value four times, the form in which the threshold
-// kernels take a partition's energy.
-func repeatEach(dst, src []float32) {
-	dst = dst[:4*len(src)]
-	for i, v := range src {
-		q := (*[4]float32)(dst[4*i:])
-		q[0], q[1], q[2], q[3] = v, v, v, v
-	}
+	clear(sumX[parts:])
+	clear(sumY[parts:])
 }
 
 // toBands distributes the partitions' energies e and thresholds nb over the
 // scalefactor bands, band s to entry s*stride of en and xmin. The totals stay
 // the same.
-func (t *psyTables) toBands(e, nb []float32, en, xmin []float64, stride int) {
+func (t *psyKernelTables) toBands(e, nb []float32, en, xmin []float64, stride int) {
 	for s, band := range t.bands {
 		var x, y float64
 		for _, p := range band {
@@ -220,8 +229,7 @@ type psyHistory struct {
 
 // PsyModel is the psychoacoustic model of one stream: the history of up to four
 // representations (repL, repR, repM, repS) and the scratch they share. Not safe
-// for concurrent use; AnalyzeGranule and the encoder's use are allocation-free
-// after Reset.
+// for concurrent use; allocation-free after Reset.
 type PsyModel struct {
 	fft, fftShort *realFFT // built by the first Reset and kept
 	srIndex       int
@@ -233,15 +241,15 @@ type PsyModel struct {
 	spectraShort [4][3][2 * specLnS]float32
 
 	// Scratch of one analysis.
-	energy   [2 * specLn]float32 // bins' energies, then weighted by their unpredictability
-	e, ct    [partLn]float32     // the same per partition
-	repeated [2 * 4 * partLn]float32
-	bits     [partLn]float32
-	nbShort  [partLnS]float32
+	energy  [2 * specLn]float32 // bins' energies, then weighted by their unpredictability
+	e       [2 * partLn]float32 // the same per partition
+	bits    [partLn]float32
+	nbShort [partLnS]float32
 }
 
 // Reset prepares the model for a fresh stream at srIndex (0 = 44100,
-// 1 = 48000, 2 = 32000, the project's srIndex order).
+// 1 = 48000, 2 = 32000, the project's srIndex order). Only the transforms, which
+// hold nothing of the stream, are kept.
 func (p *PsyModel) Reset(srIndex int) {
 	fft, fftShort := p.fft, p.fftShort
 	if fft == nil {
@@ -257,73 +265,84 @@ func (p *PsyModel) Reset(srIndex int) {
 	}
 }
 
-// transform computes representation rep's spectrum of the 1024 samples pcm.
+// AnalyzeGranule runs the long-block and the short-block analysis on one channel
+// alone, as repL (see analyze), and fills all of out.
+func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
+	p.analyze(pcm, nil, [4]bool{repL: true}, [4]*PsyOut{repL: out})
+}
+
+// analyze runs the analysis of one granule: of repL alone when r is nil, else of
+// all four representations. M and S come from the spectra of L and R, since the
+// transform is linear. The long-block analysis carries history from granule to
+// granule, so analyze must see every granule in stream order. The short-block one
+// has none and runs only for the representations named in short; the others keep
+// their short-path outputs.
+//
+// l and r are 1024 samples of the two channels, in [-1, 1], oldest first and
+// CENTERED on the granule (design decision 11, increment 7): the granule's own
+// 576 samples start at pcmWindowCenterOffset, with as many samples of history
+// before them as of lookahead after.
+func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, out [4]*PsyOut) {
+	p.transform(repL, l)
+	if short[repL] || short[repM] || short[repS] {
+		p.transformShort(repL, l)
+	}
+	reps := 1
+	if r != nil {
+		reps = 4
+		p.transform(repR, r)
+		s := &p.spectra
+		psyMidSide(&s[repL], &s[repR], &s[repM], &s[repS])
+		if short[repR] || short[repM] || short[repS] {
+			p.transformShort(repR, r)
+		}
+		if short[repM] || short[repS] {
+			s := &p.spectraShort
+			for w := range 3 {
+				psyMidSideShort(&s[repL][w], &s[repR][w], &s[repM][w], &s[repS][w])
+			}
+		}
+	}
+	for rep := range reps {
+		p.analyzeLong(rep, out[rep])
+		if short[rep] {
+			p.analyzeShort(rep, out[rep])
+		}
+	}
+}
+
+// transform computes representation rep's spectrum of pcm.
 func (p *PsyModel) transform(rep int, pcm *[1024]float32) {
 	s := &p.spectra[rep]
 	p.fft.Forward(s[:513], s[specLn:specLn+513], pcm[:], psyWindow[:])
 }
 
 // transformShort computes representation rep's spectra of the granule's three
-// short windows. pcm is centered on the granule, whose first sample is
-// pcm[224]; window w is centered 192w-32 samples after that.
+// short windows, of which window w is centered 192w-32 samples after the
+// granule's first.
 func (p *PsyModel) transformShort(rep int, pcm *[1024]float32) {
 	for w := range 3 {
 		s := &p.spectraShort[rep][w]
-		p.fftShort.Forward(s[:129], s[specLnS:specLnS+129], pcm[224+192*w-32-128:][:256], psyWindowShort[:])
+		p.fftShort.Forward(s[:129], s[specLnS:specLnS+129], pcm[pcmWindowCenterOffset+192*w-32-128:][:256], psyWindowShort[:])
 	}
 }
 
-// midSide and midSideShort derive the spectra of repM and repS from those of
-// repL and repR.
-func (p *PsyModel) midSide() {
-	s := &p.spectra
-	psyMidSide(&s[repL], &s[repR], &s[repM], &s[repS])
-}
-
-func (p *PsyModel) midSideShort() {
-	s := &p.spectraShort
-	for w := range 3 {
-		psyMidSideShort(&s[repL][w], &s[repR][w], &s[repM][w], &s[repS][w])
-	}
-}
-
-// AnalyzeGranule runs the long-block and the short-block analysis on a
-// 1024-sample window of one channel's PCM (in [-1, 1], oldest first) and fills
-// all of out. The encoder does not call it: it shares transforms between
-// representations and leaves out short analyses nobody reads
-// (Encoder.analyzePsy).
-//
-// pcm is CENTERED on the granule (design decision 11, increment 7): the
-// granule's own 576 samples occupy pcm[224:800), with 224 samples of
-// history before them and 224 samples of lookahead after.
-func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
-	p.transform(repL, pcm)
-	p.analyzeLong(repL, out)
-	p.transformShort(repL, pcm)
-	p.analyzeShort(repL, out)
-}
-
-// analyzeLong runs the long-block analysis on representation rep's spectrum: it
-// fills out.Xmin, out.En and out.PE, leaving out's short-path fields untouched.
-// It carries history from one granule to the next, so it must run once on every
-// granule in stream order.
+// analyzeLong runs the long-block analysis on representation rep's spectrum and
+// fills out.Xmin, out.En and out.PE.
 func (p *PsyModel) analyzeLong(rep int, out *PsyOut) {
-	t, h := &psyLongTables[p.srIndex], &p.history[rep]
+	t, h := &psyLongKernelTables[p.srIndex], &p.history[rep]
 	before, next := (h.newest+2)%3, (h.newest+1)%3
 	psyUnpredict(&p.spectra[rep], &h.spectra[h.newest], &h.spectra[before], &h.spectra[next], &p.energy)
 	h.newest = next
-
-	t.sumPartitions(p.energy[:specLn], p.e[:])
-	t.sumPartitions(p.energy[specLn:], p.ct[:])
-	repeatEach(p.repeated[:], p.e[:])
-	repeatEach(p.repeated[4*partLn:], p.ct[:])
+	t.sumPartitions(p.energy[:specLn], p.energy[specLn:], p.e[:partLn], p.e[partLn:])
 
 	prev, nb := &h.nb[h.last], &h.nb[h.last^1]
-	psyThreshold(&p.repeated, (*[partLn * partLn]float32)(t.sprd), (*[partLn]float32)(t.weight), (*[partLn]float32)(t.quiet), prev, nb)
+	psyThreshold(&p.e, (*[psyMaxParts * partLn]float32)(t.sprd), (*[partLn]float32)(t.weight), (*[partLn]float32)(t.quiet), prev, nb)
 	h.last ^= 1
 
-	t.toBands(p.e[:], nb[:], out.En[:], out.Xmin[:], 1)
-	psyEntropy(&p.e, nb, (*[partLn]float32)(t.lines), &p.bits)
+	e := (*[partLn]float32)(p.e[:])
+	t.toBands(e[:], nb[:], out.En[:], out.Xmin[:], 1)
+	psyEntropy(e, nb, (*[partLn]float32)(t.lines), &p.bits)
 	out.PE = sum64(p.bits[:])
 }
 
@@ -332,15 +351,14 @@ func (p *PsyModel) analyzeLong(rep int, out *PsyOut) {
 // nothing between calls: that a granule is coded short is itself the answer to
 // a pre-echo, so there is no threshold history either.
 func (p *PsyModel) analyzeShort(rep int, out *PsyOut) {
-	t := &psyShortWinTables[p.srIndex]
-	energy, repeated := (*[specLnS]float32)(p.energy[:]), (*[4 * partLnS]float32)(p.repeated[:])
-	e, nb, bits := (*[partLnS]float32)(p.e[:]), &p.nbShort, (*[partLnS]float32)(p.bits[:])
+	t := &psyShortKernelTables[p.srIndex]
+	energy, e := (*[specLnS]float32)(p.energy[:]), (*[partLnS]float32)(p.e[:])
+	nb, bits := &p.nbShort, (*[partLnS]float32)(p.bits[:])
 	out.PES = 0
 	for w := range 3 {
 		psyEnergyShort(&p.spectraShort[rep][w], energy)
-		t.sumPartitions(energy[:], e[:])
-		repeatEach(repeated[:], e[:])
-		psyThresholdShort(repeated, (*[partLnS * partLnS]float32)(t.sprd), (*[partLnS]float32)(t.weight), (*[partLnS]float32)(t.quiet), nb)
+		t.sumPartitions(energy[:], energy[:], e[:], e[:]) // there is only one row to sum
+		psyThresholdShort(e, (*[psyMaxPartsS * partLnS]float32)(t.sprd), (*[partLnS]float32)(t.weight), (*[partLnS]float32)(t.quiet), nb)
 		t.toBands(e[:], nb[:], out.EnS[w:], out.XminS[w:], 3)
 		psyEntropyShort(e, nb, (*[partLnS]float32)(t.lines), bits)
 		out.PES += sum64(bits[:])

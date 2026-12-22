@@ -21,8 +21,7 @@ func sha256Float64s(vs ...float64) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// sha256U16 hashes uint16s as 2-byte little-endian words, the bit-reversal
-// tables' analog of sha256Float64s.
+// sha256U16 hashes uint16s as 2-byte little-endian words.
 func sha256U16(vs ...uint16) string {
 	h := sha256.New()
 	var b [2]byte

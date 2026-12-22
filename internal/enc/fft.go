@@ -20,13 +20,13 @@ func newGoRealFFT(n int) *goRealFFT {
 	t := &goRealFFT{tw: make([]float32, 2*n), a: make([]float32, n), b: make([]float32, n)}
 	for k := range n {
 		turn := k * (1024 / n)
-		t.tw[2*k], t.tw[2*k+1] = cosTurn(turn), cosTurn(turn+256) // -sin x = cos(x + pi/2)
+		t.tw[2*k], t.tw[2*k+1] = float32(cosTurn(turn)), float32(cosTurn(turn+256)) // -sin x = cos(x + pi/2)
 	}
 	return t
 }
 
 // cosTurn returns cos(2 pi k/1024) for k >= 0.
-func cosTurn(k int) float32 {
+func cosTurn(k int) float64 {
 	k &= 1023
 	k = min(k, 1024-k)
 	if k > 256 {

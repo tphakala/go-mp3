@@ -38,12 +38,12 @@ type isa interface {
 	arith(o op, a int, src string, dst int) string
 	// arithDistinct reports whether arith needs a dst that is neither a nor src.
 	arithDistinct(o op) bool
-	unary(o op, src, dst int) string
+	unary(o op, src, dst int) string // opReverse included
 	load(addr string, dst int) string
 	store(src int, addr string) string
 	loadRepeat4(addr string, dst int) string
+	loadSame(addr string, dst int) string // one element into every lane
 	copy(src, dst int) string
-	reverse(src, dst int) string
 	// zip interleaves the low or high halves of a and b, by single lanes or by
 	// pairs, within every group of four lanes.
 	zip(high, pairs bool, a, b, dst int) string
@@ -136,11 +136,7 @@ func (e *emitter) node(n *node) {
 		a := e.inReg(n.args[0])
 		e.done(n.args[0])
 		d := e.alloc()
-		if n.op == opReverse {
-			e.emit(e.reverse(a, d))
-		} else {
-			e.emit(e.unary(n.op, a, d))
-		}
+		e.emit(e.unary(n.op, a, d))
 		e.bind(n, d)
 	case opLoad4:
 		e.loadFour(n)
@@ -328,11 +324,13 @@ func (e *emitter) inReg(n *node) int {
 		return r
 	}
 	r := e.alloc()
+	load := e.load
 	if n.op == opLoad && n.ref.step == repeat4 {
-		e.emit(e.loadRepeat4(e.home(n), r))
-	} else {
-		e.emit(e.load(e.home(n), r))
+		load = e.loadRepeat4
+	} else if n.op == opLoad && n.ref.step == 0 {
+		load = e.loadSame
 	}
+	e.emit(load(e.home(n), r))
 	e.bind(n, r)
 	return r
 }
@@ -343,7 +341,7 @@ func (e *emitter) inMemory(n *node) string {
 	if _, ok := e.regOf[n]; ok {
 		return ""
 	}
-	if n.op == opLoad && (n.ref.step == repeat4 || !e.isLastUse(n)) {
+	if n.op == opLoad && (n.ref.step == repeat4 || n.ref.step == 0 || !e.isLastUse(n)) {
 		return ""
 	}
 	return e.operand(e.home(n), n.op != opLoad)
@@ -399,7 +397,7 @@ func (e *emitter) function() string {
 		for i, s := range e.streams {
 			bytes := elems * s.step * 4
 			switch {
-			case s.step == repeat4:
+			case s.step == repeat4: // stands still, as does a step of 0
 			case bytes > 0:
 				p("%s $%d, %s", e.add, bytes, e.pointers[i])
 			case bytes < 0:

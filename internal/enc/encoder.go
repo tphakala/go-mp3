@@ -142,10 +142,9 @@ func pcmWindowStart(g int) int {
 // must be encoded in order with the same Encoder. An Encoder is not safe
 // for concurrent use.
 type Encoder struct {
-	// Four-way psychoacoustic model bank: repL/repR analyze the two
-	// physical channels, repM/repS their mid and side signals. Mono uses
-	// repL only.
-	psy PsyModel
+	// The psychoacoustic model: repL/repR analyze the two physical
+	// channels, repM/repS their mid and side signals. Mono uses repL only.
+	psy *PsyModel
 
 	cfg          Config
 	bitrateIndex int
@@ -328,16 +327,17 @@ const mainScratchSlack = 8
 // Reset clears all stream state (filterbank history, MDCT overlap, padding
 // accumulator, bit reservoir, pending FIFO, poison, drain, and Stats) and
 // revalidates cfg, as at the start of a fresh stream. It is the only way to
-// clear a poisoned Encoder. Only the plans of the psychoacoustic model's
-// transforms, which hold nothing of the stream, are kept.
+// clear a poisoned Encoder.
 func (e *Encoder) Reset(cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
 
-	fft, fftShort := e.psy.fft, e.psy.fftShort
-	*e = Encoder{cfg: cfg}
-	e.psy.fft, e.psy.fftShort = fft, fftShort
+	psy := e.psy
+	if psy == nil {
+		psy = new(PsyModel)
+	}
+	*e = Encoder{cfg: cfg, psy: psy}
 	e.srIndex = srIndexForRate[cfg.SampleRate]
 	e.bitrateIndex = bitrateIndexForKbps[cfg.BitrateKbps]
 	e.nch = cfg.Channels
@@ -857,42 +857,25 @@ func (e *Encoder) repShort(rep, g int) bool {
 }
 
 // analyzePsy runs the psychoacoustic analysis of granule g over the re-centered
-// window (design decision 11) into psyOuts: of repL alone for mono, of all four
-// representations for stereo, M and S from the spectra of L and R, since the
-// transform is linear. The long analysis always runs: it carries history from
-// granule to granule. The short analysis runs only when repShort(rep, g): its
-// outputs are read under that same condition, and it keeps no state between
-// calls, so leaving it out cannot change the stream. The block types are final
-// before this runs.
+// window (design decision 11) into psyOuts, of all four representations for
+// stereo. The short analysis runs only where repShort(rep, g): its outputs are
+// read under that same condition, and it keeps no state between calls, so leaving
+// it out cannot change the stream. The block types are final before this runs.
 func (e *Encoder) analyzePsy(g int) {
-	reps := 1
+	window := func(ch int) *[1024]float32 {
+		return (*[1024]float32)(e.pcmHist[ch][pcmWindowStart(g):])
+	}
+	l, r := window(0), (*[1024]float32)(nil)
 	if e.nch == 2 {
-		reps = 4
+		r = window(1)
 	}
 	var short [4]bool
-	for rep := range reps {
+	var out [4]*PsyOut
+	for rep := range out {
 		short[rep] = e.repShort(rep, g)
+		out[rep] = &e.psyOuts[rep][g]
 	}
-	for ch := range e.nch { // repL is channel 0, repR channel 1
-		pcm := (*[1024]float32)(e.pcmHist[ch][pcmWindowStart(g):])
-		e.psy.transform(ch, pcm)
-		if short[ch] || short[repM] {
-			e.psy.transformShort(ch, pcm)
-		}
-	}
-	if e.nch == 2 {
-		e.psy.midSide()
-		if short[repM] { // and with it repS
-			e.psy.midSideShort()
-		}
-	}
-	for rep := range reps {
-		out := &e.psyOuts[rep][g]
-		e.psy.analyzeLong(rep, out)
-		if short[rep] {
-			e.psy.analyzeShort(rep, out)
-		}
-	}
+	e.psy.analyze(l, r, short, out)
 }
 
 // chosenRep maps a coded channel index (0 or 1) to the psymodel

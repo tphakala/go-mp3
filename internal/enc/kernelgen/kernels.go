@@ -197,13 +197,13 @@ func psyUnpredict() *kernel {
 }
 
 // spread is the spreading convolution (ISO/IEC 11172-3 D.2.4, step f): the sum
-// of row bb of sprd times value bb over n partitions. The values stand from off
-// on, each four times in a row, so that a vector of them is one load. Four sums
-// run side by side, so that an addition need not wait for the one before it.
+// of row bb of sprd times value bb over n partitions, the values standing from
+// off on. Four sums run side by side, so that an addition need not wait for the
+// one before it.
 func (k *kernel) spread(values string, off, n, row int) *node {
 	var s [4]*node
 	for bb := range n {
-		p := k.mul(k.load("sprd", bb*row, 1), k.load(values, off+4*bb, repeat4))
+		p := k.mul(k.load("sprd", bb*row, 1), k.load(values, off+bb, 0))
 		if bb < 4 {
 			s[bb] = p
 		} else {
@@ -222,12 +222,12 @@ func (k *kernel) horner(x *node, c []float64) *node {
 	return v
 }
 
-// snrPoly is 10^(-0.251) x^(0.43 ln 10 - 1) for x in [e^(-1.299/0.43),
+// tonalPoly is 10^0.299 x^(0.43 ln 10 - 1) for x in [e^(-1.299/0.43),
 // e^(-0.299/0.43)], interpolated at the nine Chebyshev nodes of that interval;
 // the relative error stays below 1.9e-5.
-var snrPoly = []float64{
-	0x1.2c6c62p-01, -0x1.14ea4ep-02, 0x1.45fe68p+01, -0x1.0ba75p+04, 0x1.1e65f6p+06,
-	-0x1.87a6aep+07, 0x1.4932e6p+08, -0x1.355932p+08, 0x1.f0f82cp+06,
+var tonalPoly = []float64{
+	0x1.0a7c5p+01, -0x1.eb4424p-01, 0x1.212adap+03, -0x1.dad5d8p+05, 0x1.fc16f8p+07,
+	-0x1.5b685ap+09, 0x1.2402a8p+10, -0x1.126704p+10, 0x1.b8d418p+08,
 }
 
 // log2Poly is log2(1+y)/y for y in [0, 1], interpolated likewise; the relative
@@ -239,14 +239,14 @@ var log2Poly = []float64{
 
 // psyThreshold is every partition's masking threshold (ISO/IEC 11172-3 D.2.4,
 // steps f to k). e holds the partitions' energies and then their energies
-// weighted by the unpredictability, in the layout of spread; weight is the
-// normalization of the spreading, quiet the threshold in quiet and prev the
+// weighted by the unpredictability; weight is the normalization of the spreading
+// times the ratio of threshold to masker for noise, quiet the threshold in quiet and prev the
 // thresholds of the granule before.
 //
 // The annex derives from the spread unpredictability cb the tonality
-// tb = -0.299 - 0.43 ln cb, limited to [0, 1], and from that the ratio
-// 10^(-(5.5 + 10 tb)/10), 5.5 dB below noise and 15.5 dB below tones. Together
-// they are one power of cb, 10^(-0.251) cb^(0.43 ln 10), with cb limited to
+// tb = -0.299 - 0.43 ln cb, limited to [0, 1], and lowers the threshold for
+// noise by 10 tb dB, so by 10 dB for a tone. Together the two are one power of
+// cb, 10^(-tb) = 10^0.299 cb^(0.43 ln 10), with cb limited to
 // [e^(-1.299/0.43), e^(-0.299/0.43)].
 //
 // The annex limits the threshold to 2 times the last one and 16 times the one
@@ -254,14 +254,14 @@ var log2Poly = []float64{
 // predecessor or the threshold in quiet, so twice the last one is at most four
 // times the one before.
 func psyThreshold() *kernel {
-	k := newKernel("psyThreshold", partLn, arr("e", 2*4*partLn), arr("sprd", partLn*partLn), arr("weight", partLn),
+	k := newKernel("psyThreshold", partLn, arr("e", 2*partLn), arr("sprd", parts*partLn), arr("weight", partLn),
 		arr("quiet", partLn), arr("prev", partLn), arr("nb", partLn))
 	ecb := k.spread("e", 0, parts, partLn)
-	ctb := k.spread("e", 4*partLn, parts, partLn)
+	ctb := k.spread("e", partLn, parts, partLn)
 	cb := k.div(ctb, k.max(ecb, k.constant(tiny)))
 	cb = k.min(k.max(cb, k.constant(math.Exp(-1.299/0.43))), k.constant(math.Exp(-0.299/0.43)))
-	ratio := k.mul(k.horner(cb, snrPoly), cb)
-	raw := k.mul(k.mul(ecb, k.load("weight", 0, 1)), ratio)
+	tonal := k.mul(k.horner(cb, tonalPoly), cb)
+	raw := k.mul(k.mul(ecb, k.load("weight", 0, 1)), tonal)
 	prev := k.load("prev", 0, 1)
 	k.store("nb", 0, k.max(k.min(raw, k.add(prev, prev)), k.load("quiet", 0, 1)))
 	return k
@@ -291,7 +291,7 @@ func psyEnergyShort() *kernel {
 // the spread energy times weight, at least the threshold in quiet. Without
 // history there is neither a tonality nor a pre-echo limit.
 func psyThresholdShort() *kernel {
-	k := newKernel("psyThresholdShort", partLnS, arr("e", 4*partLnS), arr("sprd", partLnS*partLnS), arr("weight", partLnS),
+	k := newKernel("psyThresholdShort", partLnS, arr("e", partLnS), arr("sprd", partsS*partLnS), arr("weight", partLnS),
 		arr("quiet", partLnS), arr("nb", partLnS))
 	ecb := k.spread("e", 0, partsS, partLnS)
 	k.store("nb", 0, k.max(k.mul(ecb, k.load("weight", 0, 1)), k.load("quiet", 0, 1)))

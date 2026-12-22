@@ -72,8 +72,15 @@ func (x x86) unary(o op, src, dst int) string {
 		return x.move("SQRTPS", x.reg(src), x.reg(dst))
 	case opExponent:
 		return x.shift("RL", 23, src, dst) + "\n" + x.toFloat(dst)
-	default: // opFraction: shift the bits above it out and come back
+	case opFraction: // shift the bits above it out and come back
 		return x.shift("LL", 9, src, dst) + "\n" + x.shift("RL", 9, dst, dst) + "\n" + x.toFloat(dst)
+	case opReverse:
+		if x.avx {
+			return fmt.Sprintf("VPERM2F128 $1, Y%d, Y%[1]d, Y%[2]d\nVPERMILPS $0x1b, Y%[2]d, Y%[2]d", src, dst)
+		}
+		return fmt.Sprintf("PSHUFD $0x1b, X%d, X%d", src, dst)
+	default:
+		panic(fmt.Sprint("x86: unary op ", o))
 	}
 }
 
@@ -108,11 +115,11 @@ func (x x86) loadRepeat4(addr string, dst int) string {
 	return x.load(addr, dst)
 }
 
-func (x x86) reverse(src, dst int) string {
+func (x x86) loadSame(addr string, dst int) string {
 	if x.avx {
-		return fmt.Sprintf("VPERM2F128 $1, Y%d, Y%[1]d, Y%[2]d\nVPERMILPS $0x1b, Y%[2]d, Y%[2]d", src, dst)
+		return fmt.Sprintf("VBROADCASTSS %s, Y%d", addr, dst)
 	}
-	return fmt.Sprintf("PSHUFD $0x1b, X%d, X%d", src, dst)
+	return fmt.Sprintf("MOVSS %s, X%d\nSHUFPS $0, X%[2]d, X%[2]d", addr, dst)
 }
 
 func (x x86) zip(high, pairs bool, a, b, dst int) string {

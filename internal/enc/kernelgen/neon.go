@@ -48,8 +48,12 @@ func (v armv8) unary(o op, src, dst int) string {
 		return fmt.Sprintf("VFSQRT %s, %s", s, d)
 	case opExponent:
 		return fmt.Sprintf("VUSHR $23, %s, %s\nVUCVTF %[2]s, %[2]s", s, d)
-	default: // opFraction: shift the bits above it out and come back
+	case opFraction: // shift the bits above it out and come back
 		return fmt.Sprintf("VSHL $9, %s, %s\nVUSHR $9, %[2]s, %[2]s\nVUCVTF %[2]s, %[2]s", s, d)
+	case opReverse:
+		return fmt.Sprintf("VREV64 %s, %s\nVEXT $8, V%[3]d.B16, V%[3]d.B16, V%[3]d.B16", s, d, dst)
+	default:
+		panic(fmt.Sprint("arm64: unary op ", o))
 	}
 }
 
@@ -59,8 +63,8 @@ func (armv8) copy(src, dst int) string          { return fmt.Sprintf("VMOV V%d.B
 
 func (v armv8) loadRepeat4(addr string, dst int) string { return v.load(addr, dst) }
 
-func (armv8) reverse(src, dst int) string {
-	return fmt.Sprintf("VREV64 V%d.S4, V%d.S4\nVEXT $8, V%[2]d.B16, V%[2]d.B16, V%[2]d.B16", src, dst)
+func (armv8) loadSame(addr string, dst int) string {
+	return fmt.Sprintf("FMOVS %s, F%d\nVDUP V%[2]d.S[0], V%[2]d.S4", addr, dst)
 }
 
 func (armv8) zip(high, pairs bool, a, b, dst int) string {

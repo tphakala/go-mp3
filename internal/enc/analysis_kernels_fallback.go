@@ -28,7 +28,7 @@ func psyUnpredict(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 
 	psyUnpredictGo(spec, h1, h2, h0, energy)
 }
 
-func psyThreshold(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+func psyThreshold(e *[128]float32, sprd *[3968]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
 	psyThresholdGo(e, sprd, weight, quiet, prev, nb)
 }
 
@@ -42,7 +42,7 @@ func psyMidSideShort(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]
 
 func psyEnergyShort(spec *[272]float32, energy *[136]float32) { psyEnergyShortGo(spec, energy) }
 
-func psyThresholdShort(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+func psyThresholdShort(e *[48]float32, sprd *[2112]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
 	psyThresholdShortGo(e, sprd, weight, quiet, nb)
 }
 

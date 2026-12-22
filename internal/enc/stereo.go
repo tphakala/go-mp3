@@ -1,6 +1,6 @@
 package enc
 
-// Stereo representation indexes for the four-way psymodel bank.
+// Stereo representation indexes of the psychoacoustic model.
 const (
 	repL = 0
 	repR = 1

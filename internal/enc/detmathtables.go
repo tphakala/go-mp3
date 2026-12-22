@@ -6,10 +6,10 @@ package enc
 // 200-bit float arithmetic: ln 2 comes from the exact rational partial
 // sum of the Mercator series ln 2 = sum 1/(k*2^k) truncated at k = 250,
 // each pexp2Poly entry from 200-bit ln2^k/k!, sqrtHalf from a 200-bit
-// square root. No float transcendental runs at generation, init, or run time, so these
-// literals are platform-independent by construction; the detmath_test
-// known-answer tests recompute every value with math/big and require
-// bit equality. The committed literal is the runtime truth.
+// square root. No float transcendental runs at generation, init, or run
+// time, so these literals are platform-independent by construction; the
+// detmath_test known-answer tests recompute every value with math/big and
+// require bit equality. The committed literal is the runtime truth.
 
 // pexp2Poly[k] is the nearest float64 of (ln 2)^k / k!: the Taylor
 // series of 2^f, truncated at f^14 (truncation < 2e-19 relative over

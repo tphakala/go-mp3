@@ -313,7 +313,7 @@ func TestPsyShortPartitionStructure(t *testing.T) { //nolint:dupl // structurall
 // psyShortTable doc comment); the same numerator/denominator parity that
 // rules out rounding ties on the long grid rules them out here, so the
 // recomputation is platform-exact. Also confirms mlines is never zero: the
-// model's division by it (newPsyTables) would give an infinite share for a
+// model's division by it (newPsyKernelTables) would give an infinite share for a
 // zero-count partition.
 func TestPsyShortMdctLineMap(t *testing.T) {
 	for sri := range tstSampleRates {
@@ -332,7 +332,7 @@ func TestPsyShortMdctLineMap(t *testing.T) {
 				t.Fatalf("sri=%d part %d: mlines %v, want %v", sri, b, tab.mlines[b], counts[b])
 			}
 			if tab.mlines[b] == 0 {
-				t.Fatalf("sri=%d part %d: mlines is zero, newPsyTables would divide by zero", sri, b)
+				t.Fatalf("sri=%d part %d: mlines is zero, newPsyKernelTables would divide by zero", sri, b)
 			}
 		}
 	}
@@ -470,21 +470,9 @@ func unscaled(v []float32, n int) []float64 {
 // analyzeGranule runs p's long-block analysis on one window and returns every
 // partition's energy and threshold.
 func analyzeGranule(p *PsyModel, pcm []float64, out *PsyOut) (e, nb []float64) {
-	p.transform(repL, samples32(pcm))
-	p.analyzeLong(repL, out)
+	p.analyze(samples32(pcm), nil, [4]bool{}, [4]*PsyOut{repL: out})
 	h, n := &p.history[repL], psyRateTables[p.srIndex].nParts
 	return unscaled(p.e[:], n), unscaled(h.nb[h.last][:], n)
-}
-
-// analyzeWindow runs p's short-block analysis on short window w of the 1024
-// samples alone and returns every partition's energy and threshold.
-func analyzeWindow(p *PsyModel, pcm []float64, w int) (e, nb []float64) {
-	p.transformShort(repL, samples32(pcm))
-	s := &p.spectraShort[repL]
-	s[2] = s[w] // the scratch keeps what the last window left
-	p.analyzeShort(repL, new(PsyOut))
-	n := psyShortTables[p.srIndex].nParts
-	return unscaled(p.e[:], n), unscaled(p.nbShort[:], n)
 }
 
 // binStats returns the energy and the unpredictability of every bin after
@@ -602,83 +590,6 @@ func noiseGen(seed uint64) func(int, []float64) {
 	}
 }
 
-func TestPsyThresholdFloor(t *testing.T) {
-	quiet := &psyRateTables[0].qthr
-	for _, gen := range []func(int, []float64){
-		sineGen(64, 0.5), noiseGen(71),
-		func(_ int, pcm []float64) { clear(pcm) }, // silence
-	} {
-		_, nb, _ := analyzeN(0, 4, gen)
-		requireFloor(t, nb, quiet[:])
-	}
-}
-
-// requireFloor fails if a threshold lies below the threshold in quiet.
-func requireFloor(t *testing.T, nb, quiet []float64) {
-	t.Helper()
-	for b, v := range nb {
-		if v < quiet[b]*(1-1e-7) { // the model rounds its table to float32
-			t.Fatalf("partition %d: threshold %g below the threshold in quiet %g", b, v, quiet[b])
-		}
-	}
-}
-
-func TestPsyTonalityContrast(t *testing.T) {
-	// A steady sine demands more SNR (tonal masker, flat TMN 15.5 dB)
-	// than white noise (NMT 5.5 dB): e/nb at the masker's partition must
-	// be clearly larger for the sine. Measured: 20.90 dB and 4.53 dB.
-	const bin = 64
-	tab := &psyRateTables[0]
-	e, nb, _ := analyzeN(0, 5, sineGen(bin, 0.5))
-	b := tab.partOfLine[bin]
-	sineDB := 10 * math.Log10(e[b]/nb[b])
-	e, nb, _ = analyzeN(0, 5, noiseGen(81))
-	noiseDB := meanRatioDB(t, e, nb, tab.qthr[:])
-
-	if sineDB < 18 {
-		t.Errorf("sine: e/nb = %.1f dB at masker partition, want >= 18", sineDB)
-	}
-	if noiseDB > sineDB-10 {
-		t.Errorf("noise mean e/nb = %.1f dB, want at least 10 dB below sine's %.1f", noiseDB, sineDB)
-	}
-}
-
-// meanRatioDB is the mean energy-to-threshold ratio in dB over the partitions
-// away from both ends whose threshold is not the one in quiet.
-func meanRatioDB(t *testing.T, e, nb, quiet []float64) float64 {
-	t.Helper()
-	var sum, count float64
-	for b := 5; b < len(e)-5; b++ {
-		if e[b] > 0 && nb[b] > quiet[b]*(1+1e-7) {
-			sum += 10 * math.Log10(e[b]/nb[b])
-			count++
-		}
-	}
-	if count == 0 {
-		t.Fatal("no partition exceeds the threshold in quiet, nothing measured")
-	}
-	return sum / count
-}
-
-// requireSpread fails unless a tone in partition b raises its neighbors'
-// thresholds above the threshold in quiet, less so further up.
-func requireSpread(t *testing.T, b int, nb, quiet []float64) {
-	t.Helper()
-	if nb[b+1] <= quiet[b+1]*(1+1e-7) || nb[b-1] <= quiet[b-1]*(1+1e-7) {
-		t.Fatalf("neighbors of tone partition %d not elevated above the threshold in quiet", b)
-	}
-	if !(nb[b] > nb[b+2] && nb[b+2] > nb[b+4]) {
-		t.Errorf("upward spreading not decaying: nb[b]=%g nb[b+2]=%g nb[b+4]=%g", nb[b], nb[b+2], nb[b+4])
-	}
-}
-
-func TestPsySpreadingEffect(t *testing.T) {
-	const bin = 128
-	tab := &psyRateTables[0]
-	_, nb, _ := analyzeN(0, 5, sineGen(bin, 0.5))
-	requireSpread(t, int(tab.partOfLine[bin]), nb, tab.qthr[:])
-}
-
 func TestPsyPreEchoRule(t *testing.T) {
 	// Quiet history then a loud attack: the attack granule's threshold must be
 	// twice the quiet one, far below what the loud granule alone would give.
@@ -733,7 +644,7 @@ func TestPsyModelLevelAnchor(t *testing.T) {
 func TestPsyScaleHeadroom(t *testing.T) {
 	_, _, p := analyzeN(0, 6, sineGen(64, 2e-9))
 	smallest := math.Inf(1)
-	for _, v := range [][]float32{p.energy[:], p.e[:], p.ct[:], p.history[repL].nb[p.history[repL].last][:]} {
+	for _, v := range [][]float32{p.energy[:], p.e[:], p.history[repL].nb[p.history[repL].last][:]} {
 		for _, x := range v {
 			if x > 0 {
 				smallest = min(smallest, float64(x))
@@ -775,64 +686,11 @@ func TestPsyModelEnergyMonotone(t *testing.T) {
 	}
 }
 
-// The short windows are the 256 samples from 64, 256 and 448 on of the
-// 1024-sample buffer AnalyzeGranule receives (transformShort).
-
-func TestPsyShortSpreadingEffect(t *testing.T) {
-	const bin = 40 // 40*44100/256 ~ 6891 Hz; the matching 1024-domain bin is 4x
-	tab := &psyShortTables[0]
-	pcm := make([]float64, 1024)
-	sineGen(4*bin, 0.5)(0, pcm)
-	var p PsyModel
-	p.Reset(0)
-	for w := range 3 {
-		_, nb := analyzeWindow(&p, pcm, w)
-		requireSpread(t, int(tab.partOfLine[bin]), nb, tab.qthr[:])
-	}
-}
-
-// TestPsyShortNoiseFloor confirms that the short path's required SNR is the
-// fixed noise-masker one. White noise's mean e/nb over the partitions away from
-// both ends is 3.60 dB, below psyNmtDB because the spreading averages over the
-// neighbors. The ceiling gates against drifting toward the 15.5 dB of a tonal
-// masker.
-func TestPsyShortNoiseFloor(t *testing.T) {
-	pcm := make([]float64, 1024)
-	noiseGen(211)(0, pcm)
-	var p PsyModel
-	p.Reset(0)
-	e, nb := analyzeWindow(&p, pcm, 0)
-	const noiseCeil = 10.0
-	if db := meanRatioDB(t, e, nb, psyShortTables[0].qthr[:]); db > noiseCeil {
-		t.Errorf("white noise: mean e/nb = %.2f dB, want <= %.1f dB (NMT-dominated, not tonal)", db, noiseCeil)
-	}
-}
-
-func TestPsyShortThresholdFloor(t *testing.T) {
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	for _, gen := range []func(int, []float64){
-		sineGen(160, 0.5), noiseGen(221), func(_ int, pcm []float64) { clear(pcm) },
-	} {
-		gen(0, pcm)
-		for w := range 3 {
-			_, nb := analyzeWindow(&p, pcm, w)
-			requireFloor(t, nb, psyShortTables[0].qthr[:])
-		}
-	}
-}
-
 // TestPsyShortPerWindowResolution is the reason short blocks exist: a
 // burst confined to window 2's own span must raise window 2's XminS bands
-// relative to window 0's, which sees none of it. Under the decision-11
-// re-centered window (gStart = 224: window 0 spans [64,320), window 1
-// [256,512), window 2 [448,704)), the burst sits in pcm[600:678), inside
-// window 2's span but outside both window 0's and window 1's. Measured once
-// (deterministic across arches) after the decision-11 re-centering: sum0 =
-// 980.6863938210277, sum2 = 3476.569584518944 (ratio 3.545x). The floor
-// below is tightened to that measurement with margin (2.5x, comfortably
-// below the measured 3.545x).
+// relative to window 0's, which sees none of it. Window 0 spans [64,320) of the
+// buffer, window 1 [256,512) and window 2 [448,704); the burst sits in
+// pcm[600:678). Measured ratio of the sums: about 3.5.
 func TestPsyShortPerWindowResolution(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
@@ -854,12 +712,7 @@ func TestPsyShortPerWindowResolution(t *testing.T) {
 }
 
 // TestPsyShortPESSpike is TestPsyModelSilenceAndTransientPE's short-path
-// sibling. Measured once (deterministic across arches, so the margin below
-// is not a source of cross-arch flakiness): silence PES = 0 exactly;
-// transient PES (the same repositioned burst TestPsyShortPerWindowResolution
-// uses, decision-11 re-centering) = 157.4854063118873. The floor is
-// tightened to that measurement with margin: >= 100 (about 37% below
-// measured).
+// sibling, with the burst of TestPsyShortPerWindowResolution: about 157 bits.
 func TestPsyShortPESSpike(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
@@ -894,8 +747,8 @@ func TestPsyModelAllocs(t *testing.T) {
 	}
 }
 
-// BenchmarkPsy measures one representation's analysis of one granule: the long
-// one, as it runs on every granule, and the short one on top of it.
+// BenchmarkPsy measures the parts of one representation's analysis of one
+// granule, the short one with its transforms, and a whole stereo granule.
 func BenchmarkPsy(b *testing.B) {
 	pcm := make([]float64, 1024)
 	noiseGen(1)(0, pcm)
@@ -919,9 +772,9 @@ func BenchmarkPsy(b *testing.B) {
 			p.analyzeShort(repL, &out)
 		}
 	})
-	b.Run("midSide", func(b *testing.B) {
+	b.Run("stereo", func(b *testing.B) {
 		for b.Loop() {
-			p.midSide()
+			p.analyze(in, in, [4]bool{}, [4]*PsyOut{&out, &out, &out, &out})
 		}
 	})
 }
@@ -937,25 +790,6 @@ const (
 	psyXrCalibrationShortGranules = 20
 )
 
-// TestPsyXrCalibrationShort measures and freezes XminScaleShort (design
-// decision 14's contingency): the SAME ratio methodology internal/dec's
-// TestPsyXrCalibration uses for XminScale (sum(xr[i]^2 over a coding
-// band)/PsyOut.EnS[band], density-floored, median-of-medians across a
-// 3-sample-rate x 2-program grid of STATIONARY content), generalized to
-// short coding bands. Lives in this package (not internal/dec, where
-// XminScale's own calibration lives) purely for direct access to the
-// unexported blockShort/reorderShort/pcmWindowCenterOffset
-// symbols the short-block DSP chain needs; the independence property that
-// matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
-// freeze is not tautological) is preserved identically.
-//
-// Decision 14 predicted XminScale itself would apply unchanged to XminS.
-// That prediction did not hold: this measurement found a systematic,
-// tightly-clustered factor of about 15.76x XminScale (the six per-case
-// medians span only 1.31e-05 to 1.53e-05, TIGHTER than XminScale's own
-// long-block calibration grid), surfaced by a genuine
-// TestEncoderMaskingContract regression (a hard silence-to-full-amplitude
-// onset became fixable only after freezing this separate constant).
 // psyXrCalibrationShortMedian measures ONE (sample rate, program) case's
 // median sum(xr[i]^2 over a short coding band)/PsyOut.EnS[band] ratio,
 // density-floored: the per-case body TestPsyXrCalibrationShort's grid

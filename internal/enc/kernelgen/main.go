@@ -28,7 +28,7 @@
 // instructions in x86.go and neon.go.
 //
 // The generator refuses (panics on) six things it cannot translate: a load
-// with another step than 1, -1 or repeat4; a kernel that loads from an array it
+// with another step than 0, 1, -1 or repeat4; a kernel that loads from an array it
 // stores to, because loads may be repeated and the last batch may recompute
 // elements; one with fewer elements than a vector has lanes; one that reads
 // a repeat4 table when its element count is no multiple of four, because its

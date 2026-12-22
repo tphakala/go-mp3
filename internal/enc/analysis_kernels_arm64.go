@@ -50,9 +50,9 @@ func psyUnpredict(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 
 }
 
 //go:noescape
-func psyThresholdNEON(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32)
+func psyThresholdNEON(e *[128]float32, sprd *[3968]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32)
 
-func psyThreshold(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+func psyThreshold(e *[128]float32, sprd *[3968]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
 	psyThresholdNEON(e, sprd, weight, quiet, prev, nb)
 }
 
@@ -76,9 +76,9 @@ func psyEnergyShortNEON(spec *[272]float32, energy *[136]float32)
 func psyEnergyShort(spec *[272]float32, energy *[136]float32) { psyEnergyShortNEON(spec, energy) }
 
 //go:noescape
-func psyThresholdShortNEON(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32)
+func psyThresholdShortNEON(e *[48]float32, sprd *[2112]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32)
 
-func psyThresholdShort(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+func psyThresholdShort(e *[48]float32, sprd *[2112]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
 	psyThresholdShortNEON(e, sprd, weight, quiet, nb)
 }
 

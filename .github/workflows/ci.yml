@@ -81,8 +81,9 @@ jobs:
       matrix:
         # Both arches again: the noasm build drops the assembly quantizer,
         # pair-bound, line-scan, region-cost and generated analysis kernels
-        # and simd's line scaling and real FFT for their pure-Go references, and the encoder goldens must stay bit-exact
-        # without the SIMD path just as they do with it. The same build drops
+        # and simd's line scaling and real FFT for their pure-Go references, and
+        # the encoder goldens must stay bit-exact without the SIMD path just as
+        # they do with it. The same build drops
         # the decoder's SSE2/NEON synthesis and DCT-II kernels, and the
         # decoder's frozen hashes must hold without them.
         # internal/enc and internal/dec are the only packages the tag changes,

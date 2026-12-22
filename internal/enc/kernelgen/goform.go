@@ -13,6 +13,7 @@ func (k *kernel) goForm() string {
 	elem := func(r ref, i int) string {
 		s := fmt.Sprintf("%s[%d", k.params[r.param].name, r.off+i)
 		switch r.step {
+		case 0:
 		case 1:
 			s += "+j"
 		case -1:

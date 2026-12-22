@@ -30,8 +30,9 @@ const (
 )
 
 // ref names an element of a parameter array: param[off + j*step], j being the
-// loop variable. A step of repeat4 stands for param[off + j%4], a table of four
-// entries used over and over.
+// loop variable. A step of 0 is the same element for every j, and a step of
+// repeat4 stands for param[off + j%4], a table of four entries used over and
+// over.
 type ref struct {
 	param, off, step int
 }
@@ -100,12 +101,12 @@ func (k *kernel) ref(name string, off, step int) ref {
 	panic(k.name + " has no parameter " + name)
 }
 
-// load is param[off + j*step]; a step other than 1, -1 or repeat4 panics, as the
+// load is param[off + j*step]; a step other than 0, 1, -1 or repeat4 panics, as the
 // assembly forms have no instruction for it. With -1 a vector register holds the
 // lanes in descending order of j; reverse turns that round before the value
 // meets one in ascending order or is stored.
 func (k *kernel) load(param string, off, step int) *node {
-	if step != 1 && step != -1 && step != repeat4 {
+	if step != 0 && step != 1 && step != -1 && step != repeat4 {
 		panic(fmt.Sprintf("%s: load with step %d", k.name, step))
 	}
 	return k.push(&node{op: opLoad, ref: k.ref(param, off, step)})

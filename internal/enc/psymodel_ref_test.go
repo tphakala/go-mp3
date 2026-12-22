@@ -22,34 +22,12 @@ const (
 	refEntropyTol   = 1e-4
 )
 
-// refTable is what psyRateTable and psyShortTable have in common.
-type refTable struct {
-	partOfBin, partOfMdctLine     []uint8
-	widths                        []int
-	lines, mdctLines, quiet, norm []float64
-	sprd                          func(b, bb int) float64
-}
-
-func refTableLong(rate int) *refTable {
-	t := &psyRateTables[rate]
-	n := t.nParts
-	return &refTable{t.partOfLine[:], t.partOfMdctLine[:], sfbWidthsLong[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
-		func(b, bb int) float64 { return t.sprd[b][bb] }}
-}
-
-func refTableShort(rate int) *refTable {
-	t := &psyShortTables[rate]
-	n := t.nParts
-	return &refTable{t.partOfLine[:], t.partOfBand[:], sfbWidthsShort[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
-		func(b, bb int) float64 { return t.sprd[b][bb] }}
-}
-
 // refThresholds computes the partitions' energies and thresholds from the bins'
 // energies r2 and unpredictabilities cw as the annex writes them (ISO/IEC
 // 11172-3 D.2.4), in float64 with unrestricted libm. nb1 and nb2 are the last
 // two granules' thresholds. Without cw it is the short-block form: noise
 // throughout and no history.
-func refThresholds(tab *refTable, r2, cw, nb1, nb2 []float64) (e, nb []float64) {
+func refThresholds(tab *psyGeometry, r2, cw, nb1, nb2 []float64) (e, nb []float64) {
 	n := len(tab.lines)
 	e, nb = make([]float64, n), make([]float64, n)
 	ct := make([]float64, n)
@@ -80,7 +58,7 @@ func refThresholds(tab *refTable, r2, cw, nb1, nb2 []float64) (e, nb []float64) 
 
 // refBands distributes e and nb over the scalefactor bands line by line and
 // returns the perceptual entropy in bits.
-func refBands(tab *refTable, e, nb []float64) (en, xmin []float64, pe float64) {
+func refBands(tab *psyGeometry, e, nb []float64) (en, xmin []float64, pe float64) {
 	line := 0
 	for _, width := range tab.widths {
 		var x, y float64
@@ -114,13 +92,14 @@ func requireClose(t *testing.T, name string, got, want []float64, tol float64) {
 // psyRefPrograms are the inputs of the reference tests: noise, a steady tone,
 // whose unpredictability falls below the lower limit of the tonality once two
 // granules are past, and a step from quiet to loud, where the pre-echo limit
-// binds.
+// binds, and silence, which leaves the threshold in quiet.
 var psyRefPrograms = []struct {
 	name string
 	gen  func() func(g int, pcm []float64)
 }{
 	{"noise", func() func(int, []float64) { return noiseGen(101) }},
 	{"tone", func() func(int, []float64) { return sineGen(64, 0.5) }},
+	{"silence", func() func(int, []float64) { return func(_ int, pcm []float64) { clear(pcm) } }},
 	{"step", func() func(int, []float64) {
 		noise := noiseGen(102)
 		return func(g int, pcm []float64) {
@@ -141,7 +120,7 @@ var psyRefPrograms = []struct {
 func TestPsyModelMatchesReference(t *testing.T) {
 	for rate, sr := range tstSampleRates {
 		for _, prog := range psyRefPrograms {
-			tab, gen := refTableLong(rate), prog.gen()
+			tab, gen := psyLongGeometry(rate), prog.gen()
 			var p PsyModel
 			p.Reset(rate)
 			nb1, nb2 := make([]float64, len(tab.lines)), make([]float64, len(tab.lines))
@@ -168,17 +147,18 @@ func TestPsyModelMatchesReference(t *testing.T) {
 	}
 }
 
-// TestPsyShortModelMatchesReference is its short-block sibling, on noise with a
-// different level in each window.
+// TestPsyShortModelMatchesReference is its short-block sibling, on noise that
+// decays to silence, so that every window has another level and the last one
+// reaches the threshold in quiet.
 func TestPsyShortModelMatchesReference(t *testing.T) {
 	for rate, sr := range tstSampleRates {
-		tab := refTableShort(rate)
+		tab := psyShortGeometry(rate)
 		var p PsyModel
 		p.Reset(rate)
 		pcm := make([]float64, 1024)
 		noiseGen(241)(0, pcm)
 		for i := range pcm {
-			pcm[i] *= math.Pow(10, -float64(i)/512)
+			pcm[i] *= math.Pow(10, -float64(i)/100)
 		}
 		var out PsyOut
 		p.AnalyzeGranule(samples32(pcm), &out)

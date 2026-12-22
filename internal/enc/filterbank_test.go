@@ -7,24 +7,6 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// TestFBMatrixKnownAnswer recomputes every fbMatrix[b][j] with math.Cos and
-// requires agreement with the committed literal within 1 ULP. This is a
-// test-side tolerance for the test's own math.Cos call; the committed
-// literal (generated once by a throwaway program, see fbtables.go) is the
-// runtime truth and carries no math.Cos call itself.
-func TestFBMatrixKnownAnswer(t *testing.T) {
-	for b := range 32 {
-		for j := range 64 {
-			want := math.Cos(float64(2*b+1) * float64(j-16) * math.Pi / 64)
-			got := fbMatrix[b][j]
-			if !closeToFormula(got, want) {
-				t.Fatalf("fbMatrix[%d][%d] = %v (bits %x), want %v (bits %x), diff >= %d ULP",
-					b, j, got, math.Float64bits(got), want, math.Float64bits(want), ulpDistance(got, want))
-			}
-		}
-	}
-}
-
 // ulpDistance walks the float64 sequence from a towards b with
 // math.Nextafter and returns the number of representable steps between
 // them, capped at maxULP+1 so a badly wrong value fails fast instead of
@@ -50,10 +32,8 @@ func ulpDistance(a, b float64) int {
 // tolerating cross-architecture libm variance. math.Cos and math.Sin are not
 // bit-identical across amd64 and arm64; near a zero crossing the result is a
 // tiny residual whose ULP distance explodes even though the absolute error is
-// negligible (fbMatrix[11][48] is cos(23*pi/2), a true zero that evaluates to
-// ~3e-15, where the two arches' libm disagree by a few ULP). The committed
-// literals are the runtime truth, used identically on every arch, so this check
-// only guards the transcription. cos/sin values live in [-1,1], so the worst
+// negligible. The committed literals are the runtime truth, used identically on
+// every arch, so this check only guards the transcription. cos/sin values live in [-1,1], so the worst
 // cross-arch absolute difference is a few ULP at magnitude 1, far below absTol,
 // while a real formula error is orders of magnitude larger and still fails.
 func closeToFormula(got, want float64) bool {
@@ -130,16 +110,13 @@ func TestFBSineConcentration(t *testing.T) {
 
 	for _, b := range []int{0, 1, 5, 15, 30, 31} {
 		freq := (float64(b) + 0.5) * sr / 64
-		var fb Filterbank
-		var outs [granules][18][32]float64
-		in := make([]float64, samplesPerGranule)
-
+		pcm := make([]float32, HistoryLen+granules*samplesPerGranule)
+		for n := range granules * samplesPerGranule {
+			pcm[HistoryLen+n] = float32(math.Sin(2 * math.Pi * freq * float64(n) / sr))
+		}
+		var outs [granules][576]float32
 		for g := range granules {
-			for i := range samplesPerGranule {
-				n := float64(g*samplesPerGranule + i)
-				in[i] = math.Sin(2 * math.Pi * freq * n / sr)
-			}
-			fb.AnalyzeGranule(in, &outs[g])
+			AnalyzeSubbands((*[HistoryLen + 576]float32)(pcm[g*samplesPerGranule:]), &outs[g])
 		}
 
 		// Per-band energy over granules after the first (steady state).
@@ -147,7 +124,7 @@ func TestFBSineConcentration(t *testing.T) {
 		for g := 1; g < granules; g++ {
 			for tt := range 18 {
 				for band := range 32 {
-					v := outs[g][tt][band]
+					v := float64(outs[g][tt*32+band])
 					energy[band] += float64(v * v)
 				}
 			}
@@ -190,107 +167,46 @@ func TestFBSineConcentration(t *testing.T) {
 	}
 }
 
-// TestFilterbankReset checks that Reset fully clears the 512-sample shift
-// register: analyzing a known input right after Reset must match a fresh
-// zero-value Filterbank analyzing that same input, proving no history from
-// before the reset survives.
-func TestFilterbankReset(t *testing.T) {
-	const samplesPerGranule = 18 * 32
-
-	var seed uint64 = 1
-	next := func() float64 {
-		return testsignal.LCGSigned(&seed)
-	}
-
-	// Warm fb up with nonzero granule history, then reset it.
-	var fb Filterbank
-	var warm [18][32]float64
-	warmIn := make([]float64, samplesPerGranule)
-	for range 3 {
-		for i := range warmIn {
-			warmIn[i] = next()
-		}
-		fb.AnalyzeGranule(warmIn, &warm)
-	}
-	fb.Reset()
-
-	// A fixed known input, analyzed by the reset fb and by a fresh fb.
-	known := make([]float64, samplesPerGranule)
-	for i := range known {
-		known[i] = math.Sin(2 * math.Pi * float64(i) / samplesPerGranule)
-	}
-
-	var gotOut, wantOut [18][32]float64
-	fb.AnalyzeGranule(known, &gotOut)
-
-	var fresh Filterbank
-	fresh.AnalyzeGranule(known, &wantOut)
-
-	if gotOut != wantOut {
-		t.Fatalf("after Reset, AnalyzeGranule output differs from a fresh Filterbank's:\ngot  %v\nwant %v", gotOut, wantOut)
-	}
-}
-
-// TestFBGolden analyzes 4 granules of LCG-generated pseudo-noise and checks
-// a golden sha256 over the output float64 bit patterns. CI's arm64 leg
-// failing this test (while amd64 stays green) means an FMA leak in
-// AnalyzeGranule; fix the fusion site (an unwrapped product feeding a
-// following +/-), never the golden.
-func TestFBGolden(t *testing.T) {
-	const granules = 4
-	const samplesPerGranule = 18 * 32
-
-	var seed uint64 = 1
-	next := func() float64 {
-		return testsignal.LCGSigned(&seed)
-	}
-
-	var fb Filterbank
-	var out [18][32]float64
-	in := make([]float64, samplesPerGranule)
-	var vals []float64
-
-	for range granules {
-		for i := range in {
-			in[i] = next()
-		}
-		fb.AnalyzeGranule(in, &out)
-		for _, row := range out {
-			vals = append(vals, row[:]...)
-		}
-	}
-
-	const wantHex = "593b5f4c950fa16ba359b1c241d51ffb2ccd2abc6a3a3520bec91dd4f4f1a311"
-	got := sha256Float64s(vals...)
-	if got != wantHex {
-		t.Fatalf("TestFBGolden checksum = %s, want %s", got, wantHex)
-	}
-}
-
-// BenchmarkAnalyzeGranule measures the polyphase analysis filterbank's
-// per-granule cost in isolation (18 shiftIn+window+partialSums+matrixStep
-// iterations over 576 input samples). It exists to decide issue #31 item
-// (a): whether converting window() and partialSums() from by-value array
-// returns to out-pointer form removes real per-iteration copies, or whether
-// inlining already elides them. LCG noise input; the shift register carries
-// state across iterations exactly as in streaming use. Must report 0
-// allocs/op (Global Constraint: zero-allocation steady state).
-func BenchmarkAnalyzeGranule(b *testing.B) {
-	const samplesPerGranule = 18 * 32
-	var fb Filterbank
-	in := make([]float64, samplesPerGranule)
+// TestFilterbankMatchesDefinition compares AnalyzeSubbands with the flow chart
+// of ISO/IEC 11172-3 C.1.3 in float64: window, partial sums and the 32x64
+// matrix cos((2i+1)(j-16)pi/64). The granule follows real history.
+func TestFilterbankMatchesDefinition(t *testing.T) {
 	seed := uint64(1)
-	for i := range in {
-		in[i] = (testsignal.LCG(&seed)*2 - 1) * PCMScale
+	var hist [HistoryLen + 576]float32
+	for i := range hist {
+		hist[i] = float32(testsignal.LCGSigned(&seed))
 	}
-	var out [18][32]float64
+	var sub [576]float32
+	AnalyzeSubbands(&hist, &sub)
+
+	var want, got [576]float64
+	for tt := range 18 {
+		newest := HistoryLen + tt*32 + 31
+		var y [64]float64
+		for i, c := range fbWindow {
+			y[i%64] += float64(float64(hist[newest-i]) * PCMScale * c)
+		}
+		for b := range 32 {
+			sum := 0.0
+			for j := range 64 {
+				sum += float64(math.Cos(float64((2*b+1)*(j-16))*math.Pi/64) * y[j])
+			}
+			want[tt*32+b], got[tt*32+b] = sum, float64(sub[tt*32+b])
+		}
+	}
+	requireSNR(t, "subbands", got[:], want[:], 120) // measured 131 dB
+}
+
+// BenchmarkAnalyzeSubbands measures the analysis filterbank of one granule.
+func BenchmarkAnalyzeSubbands(b *testing.B) {
+	seed := uint64(1)
+	var hist [HistoryLen + 576]float32
+	for i := range hist {
+		hist[i] = float32(testsignal.LCGSigned(&seed))
+	}
+	var sub [576]float32
 	b.ReportAllocs()
 	for b.Loop() {
-		fb.AnalyzeGranule(in, &out)
+		AnalyzeSubbands(&hist, &sub)
 	}
-	benchFBSink = out // escape the result so it cannot be dead-code-eliminated
 }
-
-// benchFBSink is a package-level sink that keeps BenchmarkAnalyzeGranule's
-// output live, so a future compiler cannot DCE the whole filterbank call.
-var benchFBSink [18][32]float64

@@ -231,43 +231,40 @@ func TestEncoderDefaultBitrate(t *testing.T) {
 	}
 }
 
-// TestEncoderResetDeterminism requires the same input encoded twice around
-// a Reset to produce byte-identical streams, since Reset performs a full
-// state wipe of the internal encoder and this wrapper introduces no new
-// arithmetic (only copies and zero-fills).
+// TestEncoderResetDeterminism requires an Encoder that is Reset in the middle
+// of a stream to encode the next one, in another format, as a new Encoder does:
+// no analysis history, block type or reservoir state may survive. The first
+// stream alternates quiet and loud frames, so it also codes short blocks.
 func TestEncoderResetDeterminism(t *testing.T) {
-	cfg := mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000}
-	e, err := mp3.NewEncoder(cfg)
-	if err != nil {
-		t.Fatalf("NewEncoder: %v", err)
-	}
-
-	encodeRun := func(seedVal uint64) []byte {
-		seed := seedVal
+	stereo := mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 128000}
+	mono := mp3.EncoderConfig{SampleRate: 32000, Channels: 1, Bitrate: 64000}
+	encode := func(e *mp3.Encoder, channels int, amps ...float32) []byte {
+		seed := uint64(99)
 		var stream []byte
-		for range 5 {
-			stream, err = e.EncodeFrame(stream, planarNoise(&seed, 2, mp3.FrameSize, 0.5))
-			if err != nil {
+		var err error
+		for _, amp := range amps {
+			if stream, err = e.EncodeFrame(stream, planarNoise(&seed, channels, mp3.FrameSize, amp)); err != nil {
 				t.Fatalf("EncodeFrame: %v", err)
 			}
-		}
-		stream, err = e.EncodeFrame(stream, nil)
-		if err != nil {
-			t.Fatalf("drain EncodeFrame: %v", err)
 		}
 		return stream
 	}
 
-	first := encodeRun(99)
-
-	if err := e.Reset(cfg); err != nil {
+	e, err := mp3.NewEncoder(stereo)
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
+	encode(e, 2, 0.001, 0.5, 0.001, 0.5, 0.5)
+	if err := e.Reset(mono); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-
-	second := encodeRun(99)
-
-	if !bytes.Equal(first, second) {
-		t.Fatalf("Reset did not reproduce byte-identical output (len %d vs %d)", len(first), len(second))
+	fresh, err := mp3.NewEncoder(mono)
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
+	got, want := encode(e, 1, 0.5, 0.5, 0.5, 0.5, 0.5), encode(fresh, 1, 0.5, 0.5, 0.5, 0.5, 0.5)
+	if len(want) == 0 || !bytes.Equal(got, want) {
+		t.Fatalf("a Reset encoder's stream (%d bytes) differs from a new one's (%d bytes)", len(got), len(want))
 	}
 }
 

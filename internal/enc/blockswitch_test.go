@@ -152,8 +152,8 @@ func TestBlockTypeForGrammarSimulation(t *testing.T) {
 
 // stepGranule returns a 576-sample granule that is silent for the first n
 // samples and at amplitude amp for the rest: the basic "step" attack shape.
-func stepGranule(n int, amp float64) []float64 {
-	g := make([]float64, 576)
+func stepGranule(n int, amp float32) []float32 {
+	g := make([]float32, 576)
 	for i := n; i < 576; i++ {
 		g[i] = amp
 	}
@@ -164,8 +164,8 @@ func stepGranule(n int, amp float64) []float64 {
 // (alternating sign so its energy is nonzero without needing libm): the
 // "steady tone" shape attackDetect must never fire on once its own energy
 // has stabilized.
-func constGranule(amp float64) []float64 {
-	g := make([]float64, 576)
+func constGranule(amp float32) []float32 {
+	g := make([]float32, 576)
 	for i := range g {
 		v := amp
 		if i%2 == 1 {
@@ -180,7 +180,7 @@ func constGranule(amp float64) []float64 {
 // and its carry semantics across a granule boundary (design decision 9).
 func TestAttackDetect(t *testing.T) {
 	t.Run("silence never attacks", func(t *testing.T) {
-		g := make([]float64, 576)
+		g := make([]float32, 576)
 		attack, last := attackDetect(g, 0)
 		if attack {
 			t.Errorf("silence: attack = true, want false")
@@ -228,7 +228,7 @@ func TestAttackDetect(t *testing.T) {
 	t.Run("click confined to one sub-block fires", func(t *testing.T) {
 		// A short, loud click inside sub-block 2 only; sub-blocks 0 and 1
 		// stay silent, carried in from silence.
-		g := make([]float64, 576)
+		g := make([]float32, 576)
 		for i := 400; i < 420; i++ {
 			g[i] = 0.9
 		}
@@ -242,7 +242,7 @@ func TestAttackDetect(t *testing.T) {
 		// A tiny nonzero signal whose energy sits below attackFloorE: even
 		// though it is "infinitely" above a zero carry in ratio terms, the
 		// absolute floor must suppress it.
-		g := make([]float64, 576)
+		g := make([]float32, 576)
 		for i := range g {
 			g[i] = 1e-4 // 192 * (1e-4)^2 = 1.92e-6, far below attackFloorE=1e-3
 		}
@@ -260,7 +260,7 @@ func TestAttackDetect(t *testing.T) {
 		// so it must not fire either: attackDetect only tests rises.
 		loud := constGranule(0.6)
 		_, carry1 := attackDetect(loud, 0)
-		silent := make([]float64, 576)
+		silent := make([]float32, 576)
 		attack, carry2 := attackDetect(silent, carry1)
 		if attack {
 			t.Errorf("loud-to-silent transition: attack = true, want false (a drop is not an attack)")

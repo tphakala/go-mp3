@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: 'Budget per target, replacing the matrix value (a go test -fuzztime duration, at most 5m: the longest parity job runs six targets in a row)'
+        description: 'Budget per target, replacing the matrix value (a go test -fuzztime duration, at most 5m: the longest parity job runs five targets in a row)'
         required: false
         default: ''
   pull_request:
@@ -36,31 +36,32 @@ jobs:
     name: Fuzz ${{ matrix.id }}
     runs-on: ${{ matrix.runner }}
     # The go tool does not apply -timeout to a fuzzing run, so -fuzztime is
-    # the only bound on it and the job limit is the backstop. The longest job runs six targets of up
+    # the only bound on it and the job limit is the backstop. The longest job runs five targets of up
     # to 5m each when dispatched with the largest override.
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         # One job per decoder or encoder API target, so they run in parallel.
-        # The parity targets of a package (six in internal/enc, the kernel ones
+        # The parity targets of a package (five in internal/enc, the kernel ones
         # in internal/dec) share one job per architecture and run one after
         # the other: they cover SIMD kernels, which have a separate
         # implementation per architecture, where the decoder API targets run
         # on the one architecture of their job and so reach only that
         # architecture's kernels.
         #
-        # A job whose target's fuzz arguments change sets a new cachegen: its
-        # cached corpus holds entries of the old argument types, and the new
-        # value keeps the cache step from restoring them.
+        # A job whose target's fuzz arguments change, or that drops a target,
+        # sets a new cachegen: its cached corpus holds entries of the old
+        # argument types or target, and the new value keeps the cache step from
+        # restoring them.
         include:
           - {id: decoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzDecoderAPI, fuzztime: 4m}
           - {id: dec-frame, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzDecodeFrame, fuzztime: 3m}
           - {id: pcm-stream, runner: ubuntu-latest, pkg: ./pcm, targets: FuzzStreamDecode, fuzztime: 3m}
           - {id: encoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzEncoderAPI, fuzztime: 1m, cachegen: sig2}
           - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m, cachegen: sig2}
-          - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
-          - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzFFTParity FuzzFilterbankParity FuzzMDCTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s}
+          - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzFFTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s, cachegen: sig2}
+          - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzFFTParity FuzzPrefixCostParity FuzzPsySpreadParity FuzzQuantizeGranuleParity', fuzztime: 30s, cachegen: sig2}
           - {id: dec-parity-amd64, runner: ubuntu-latest, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
           - {id: dec-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
     steps:

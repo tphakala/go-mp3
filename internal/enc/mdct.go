@@ -1,166 +1,82 @@
 package enc
 
-// mdctScale is the output scale MDCTGranule applies to every spectral line
-// so the full encode/decode chain (FlipOddSubbands -> MDCTGranule ->
-// AliasReduce, dec's l3Antialias -> l3Imdct36 -> l3ChangeSign) has unity
-// gain. mdctScale = 1/9 = 2/N with N = 18, the per-subband window/spectral-
-// line count. A textbook forward-MDCT / IMDCT pair carries the customary
-// 2/N normalization, but the decoder's l3Imdct36 (internal/dec/imdct.go)
-// omits it, so the round-trip chain carries a gain of N/2 = 9 instead of
-// unity; mdctScale multiplies the encoder's MDCT output by 1/9 to cancel
-// that gain and restore unity. Confirmed empirically by the Task 3 TDAC
-// gate (internal/dec/encx_mdct_test.go, TestEncMdctTDACRoundTrip): with no
-// output scaling (mdctScale = 1), the measured round-trip chain gain on
-// granule 2 is 9.00000065 across all 576 line samples (all within 0.01% of
-// the mean), i.e. exactly 9 up to float32 measurement noise.
+// mdctScale is the output scale of the 36-point MDCT, so that the full
+// encode/decode chain (MDCTGranule, then dec's l3Antialias -> l3Imdct36 ->
+// l3ChangeSign) has unity gain: 1/9 = 2/N with N = 18 spectral lines per
+// subband. A textbook forward-MDCT / IMDCT pair carries the customary 2/N
+// normalization, but the decoder's l3Imdct36 (internal/dec/imdct.go) omits it.
+// internal/dec's TestEncMdctTDACRoundTrip pins the resulting gain.
 const mdctScale = 1.0 / 9.0
 
-// FlipOddSubbands negates every odd-indexed sample of every odd subband
-// (the polyphase frequency inversion; the decoder undoes it in
-// l3ChangeSign, internal/dec/decode.go). Applied to each granule's subband
-// samples after analysis, before they enter MDCT history: s[t][b] is
-// negated for t odd (1, 3, .. 17) and b odd (1, 3, .. 31), mirroring
-// l3ChangeSign's index pattern (it negates odd sample indices 1,3..17 of
-// subbands 1,3..31).
-//
-// Exported: like Filterbank/AnalyzeGranule/PCMScale (see doc.go), the Task
-// 3 brief's illustrative interface listed this unexported, but its
-// decoder-inverse gates live in internal/dec (package dec) and must call it
-// directly; Go visibility is package-scoped, so exporting is the only way
-// to satisfy that cross-package test requirement.
-func FlipOddSubbands(s *[18][32]float64) {
-	for t := 1; t < 18; t += 2 {
-		for b := 1; b < 32; b += 2 {
-			s[t][b] = -s[t][b]
-		}
-	}
-}
-
-// MDCTGranule computes the 36-point forward MDCT with the long sine window
-// for every subband: z = window applied over prev granule's 18 samples
-// then cur's 18, per subband; output xr[b*18+k] is spectral line k of
-// subband b. prev is zero for the first granule of a stream.
-//
-// Exported for the same cross-package test reason as FlipOddSubbands.
-//
-// MDCTGranule is a thin wrapper over mdctGranuleWindowed with the long sine
-// window. That shared 36-point kernel is build specific (mdct_simd.go,
-// mdct_noasm.go); each form documents how it keeps the per-line addition
-// order and the unfused products.
-func MDCTGranule(prev, cur *[18][32]float64, xr *[576]float64) {
-	mdctGranuleWindowed(prev, cur, xr, &MDCTWindow)
-}
-
-// mdctScaleShort is the output scale MDCTGranuleBlock's short-block path
-// applies to every spectral line, the short-block twin of mdctScale.
-// mdctScaleShort = 1/3 = 2/N with N = 6, the per-sub-window spectral line
-// count (the same 2/N normalization argument as mdctScale, which uses
-// N = 18, the per-half long-window spectral line count). Confirmed
-// empirically by TestEncMdctShortTDACRoundTrip (internal/dec/encx_mdct_test.go)
-// exactly as mdctScale was: with no output scaling (mdctScaleShort = 1),
-// the measured round-trip chain gain on granule 2's short-block decode is
-// 2.999999858369531 across all 576 line samples (all within 0.01% of the
-// mean), i.e. exactly 3 up to float32 measurement noise.
+// mdctScaleShort is mdctScale for the 12-point MDCTs of a short block, 2/N with
+// N = 6 lines per window; TestEncMdctShortTDACRoundTrip pins it.
 const mdctScaleShort = 1.0 / 3.0
 
-// MDCTGranuleBlock computes one granule's forward MDCT for the given block
-// type (blockLong, blockStart, blockShort or blockStop, blocktypes.go).
-// blockLong, blockStart and blockStop share mdctGranuleWindowed,
-// parameterized by their respective window; blockShort runs
-// mdctGranuleShort's three 12-point MDCTs per subband instead. AliasReduce
-// is NOT called here for any block type; the caller applies it afterward
-// for blockLong/blockStart/blockStop only, mirroring the decoder's
-// antialias gating (l3Decode, internal/dec/decode.go, skips l3Antialias for
-// a pure short granule via aaBands = nLongBands - 1 = -1).
-func MDCTGranuleBlock(prev, cur *[18][32]float64, xr *[576]float64, blockType int) {
-	switch blockType {
-	case blockStart:
-		mdctGranuleWindowed(prev, cur, xr, &MDCTWindowStart)
-	case blockStop:
-		mdctGranuleWindowed(prev, cur, xr, &MDCTWindowStop)
-	case blockShort:
-		mdctGranuleShort(prev, cur, xr)
-	default: // blockLong
-		mdctGranuleWindowed(prev, cur, xr, &MDCTWindow)
-	}
-}
-
-// mdctGranuleShort computes one granule's forward MDCT under the short
-// block window: for every subband b, three 12-point MDCTs run over a
-// 36-sample span formed by prev's 18 samples followed by cur's 18 samples
-// (span[i] = prev[i][b] for i < 18, span[i] = cur[i-18][b] for i >= 18),
-// sub-window w (0, 1, 2) reading span[6+6w : 18+6w). Output is window-major
-// within the subband: xr[b*18+w*6+k] is spectral line k of sub-window w of
-// subband b, the interleave l3ImdctShort (internal/dec/imdct.go) expects
-// once Task A2's reorder feeds it through the decoder's own grbuf layout.
-//
-// Float discipline: each line is accumulated left to right from +0.0 with
-// a float64() wrap on every product, the barrier against arm64 fusing the
-// multiply into the add (the noasm mdctGranuleWindowed does the same); the
-// z-population line's float64() wrap is likewise kept for package-wide
-// uniformity rather than because it is a proven FMA barrier there.
-func mdctGranuleShort(prev, cur *[18][32]float64, xr *[576]float64) {
-	for b := range 32 {
-		var span [36]float64
-		for i := range 18 {
-			span[i] = prev[i][b]
-		}
-		for i := range 18 {
-			span[18+i] = cur[i][b]
-		}
-		for w := range 3 {
-			var z [12]float64
-			for j := range 12 {
-				z[j] = float64(span[6+6*w+j] * MDCTWindowShort[j])
+// mdctWindows holds, by block type, the windows in the form mdctLong and
+// mdctShort read them: 36 entries (three times 12 for the short windows), each
+// for four neighboring subbands. The factors every windowed sample needs anyway
+// are part of them: the output scale, the sign of the second half that the
+// kernels' folding relies on, and the frequency inversion of the filterbank's
+// odd subbands, whose odd time samples change sign (the decoder undoes it in
+// l3ChangeSign, internal/dec/decode.go).
+var mdctWindows = func() (t [4][36 * 4]float32) {
+	// set stores the window value v, for sample row of prev and cur, at entry.
+	set := func(blockType, entry, row int, v float64) {
+		for b := range 4 {
+			s := v
+			if row%2 == 1 && b%2 == 1 {
+				s = -v
 			}
-			for k := range 6 {
-				sum := 0.0
-				for j := range 12 {
-					sum += float64(mdctCos12[k][j] * z[j])
-				}
-				xr[b*18+w*6+k] = sum * mdctScaleShort
-			}
+			t[blockType][entry*4+b] = float32(s)
 		}
 	}
-}
-
-// AliasReduce applies the encoder-side aliasing butterflies (the exact
-// inverse rotation of the decoder's l3Antialias) across the 31 subband
-// boundaries of a long-block granule, in place.
-//
-// Exported for the same cross-package test reason as FlipOddSubbands.
-//
-// CORRECTNESS PIN (re-derived and verified empirically against
-// TestEncMdctTDACRoundTrip and TestEncAliasCancellation,
-// internal/dec/encx_mdct_test.go; this deviates from the Task 3 brief's
-// literal Step 3 pseudocode, see the task report for the full derivation):
-// l3Antialias (internal/dec/stereo.go) computes, in terms of the decoder's
-// own tables, g[18+i] = u*gAA0 - d*gAA1, g[17-i] = u*gAA1 + d*gAA0, with
-// both gAA0 and gAA1 POSITIVE. AliasCS is bit-exact equal to gAA0, but
-// AliasCA (Step 1c: c/sqrt(1+c*c) with every Table B.9 c negative) is the
-// SIGNED, NEGATIVE value, so gAA1 = -AliasCA, not +AliasCA. Substituting
-// that identity into l3Antialias's formula and solving the resulting
-// linear system for the encoder's (u2,d2) such that applying l3Antialias
-// to (u2,d2) reproduces the original (u,d) gives:
-//
-//	u2 = u*AliasCS[i] - d*AliasCA[i]
-//	d2 = u*AliasCA[i] + d*AliasCS[i]
-//
-// A naive transpose of the rotation written with a POSITIVE "ca" (i.e.
-// u2 = u*cs + d*ca, d2 = d*cs - u*ca) is only correct if ca is positive;
-// plugging in the signed, negative AliasCA there flips a sign relative to
-// the true inverse and produces gross reconstruction error (empirically
-// measured max abs error 1.24 on values of order 1, versus ~1e-7 with the
-// formula above). TestEncMdctTDACRoundTrip is the arbiter: it fails loudly
-// on a wrong sign, and confirms the formula above, not the naive one.
-func AliasReduce(xr *[576]float64) {
-	for b := range 31 {
-		for i := range 8 {
-			u := xr[(b+1)*18+i]
-			d := xr[b*18+17-i]
-			u2 := float64(u*AliasCS[i]) - float64(d*AliasCA[i])
-			d2 := float64(u*AliasCA[i]) + float64(d*AliasCS[i])
-			xr[(b+1)*18+i], xr[b*18+17-i] = u2, d2
+	for blockType, w := range map[int]*[36]float64{blockLong: &MDCTWindow, blockStart: &MDCTWindowStart, blockStop: &MDCTWindowStop} {
+		for n := range 18 {
+			set(blockType, n, n, w[n]*mdctScale)
+			set(blockType, 18+n, 18+n, -w[18+n]*mdctScale)
 		}
+	}
+	for w := range 3 {
+		for n := range 6 {
+			set(blockShort, 12*w+n, 6+6*w+n, MDCTWindowShort[n]*mdctScaleShort)
+			set(blockShort, 12*w+6+n, 12+6*w+n, -MDCTWindowShort[6+n]*mdctScaleShort)
+		}
+	}
+	return t
+}()
+
+// MDCTGranule turns the subband samples of one granule-channel into its 576
+// spectral lines under blockType's window (ISO/IEC 11172-3, Annex C, section
+// C.1.5.1). prev and cur are the preceding and the current granule as
+// AnalyzeSubbands returns them; prev is zero for the first granule of a stream.
+//
+// For a long, start or stop block xr[b*18+k] is line k of subband b, after the
+// alias reduction between neighboring subbands. For a short block, which has no
+// alias reduction, xr[b*18+w*6+k] is line k of window w of subband b;
+// reorderShort brings that into coding order.
+func MDCTGranule(prev, cur *[576]float32, blockType int, xr *[576]float64) {
+	const row = 40 // x[k*row+b] is line k of subband b
+	var x [18 * row]float32
+	if blockType == blockShort {
+		mdctShort(prev, cur, &mdctWindows[blockShort], &x)
+		for b := range 32 {
+			for k := range 18 {
+				xr[b*18+k] = float64(x[k*row+b])
+			}
+		}
+		return
+	}
+	mdctLong(prev, cur, &mdctWindows[blockType], &x)
+	var lines [576]float32
+	aliasOut(&x, &lines)
+	// The outer edges of the spectrum have no neighbor to alias with.
+	for k := range 8 {
+		lines[k] = x[k*row]
+	}
+	for k := 8; k < 18; k++ {
+		lines[31*18+k] = x[k*row+31]
+	}
+	for i := range lines {
+		xr[i] = float64(lines[i])
 	}
 }

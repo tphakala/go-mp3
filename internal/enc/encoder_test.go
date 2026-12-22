@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
@@ -942,5 +943,27 @@ func TestEncoderMsDeterminism(t *testing.T) {
 	}
 	if !bytes.Equal(run(), run()) {
 		t.Fatal("M/S encoder not deterministic")
+	}
+}
+
+// TestIngestSilence pins what ingest stores: silence for samples that all stay
+// below silentPeak, every sample of louder input down to tinySample, and the
+// limits at 1, for both signs.
+func TestIngestSilence(t *testing.T) {
+	below := math.Nextafter32(silentPeak, 0)
+	for _, tc := range []struct {
+		name      string
+		src, want []float32
+	}{
+		{"peak just below the floor", []float32{below, -below, 0x1p-40}, []float32{0, 0, 0}},
+		{"negative peak at the floor", []float32{0x1p-40, -silentPeak, -0x1p-60}, []float32{0x1p-40, -silentPeak, -0x1p-60}},
+		{"tiny samples of a louder frame", []float32{0.5, tinySample, -tinySample, 0x1p-67, -0x1p-67}, []float32{0.5, tinySample, -tinySample, 0, 0}},
+		{"limits", []float32{1, 1.5, -1, -3e38}, []float32{1, 1, -1, -1}},
+	} {
+		got := make([]float32, len(tc.src))
+		ingest(got, tc.src)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ingest(%x) = %x, want %x", tc.name, tc.src, got, tc.want)
+		}
 	}
 }

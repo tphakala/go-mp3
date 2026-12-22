@@ -2794,7 +2794,7 @@ const psyMaxPartsS = 44
 // psyRateTable.partOfMdctLine: it maps one short window's 192 MDCT
 // coding-order lines (ISO/IEC 11172-3 2.4.2.7; a window covers 32 subbands
 // times the 12-point short kernel's 6 new lines each, mdct.go
-// mdctGranuleShort) to the FFT line nearest (k+0.5)*256/384 (the analogue
+// MDCTGranule) to the FFT line nearest (k+0.5)*256/384 (the analogue
 // of the long path's (k+0.5)*1024/1152: 384 = 32 subbands times the
 // 12-point kernel's own sample span, exactly as 1152 = 32 times the
 // long 36-point kernel's span; the same denominator/numerator parity

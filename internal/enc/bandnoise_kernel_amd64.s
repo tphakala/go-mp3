@@ -11,6 +11,9 @@ TEXT ·bandNoiseAVX2(SB), NOSPLIT, $0-40
 	LEAQ ·pow43(SB), R8
 	VPCMPEQD Y14, Y14, Y14
 	VPSRLQ $1, Y14, Y14
+	MOVL $8206, AX // maxQuant, the last index of pow43
+	VMOVD AX, X13
+	VPBROADCASTD X13, X13
 	VXORPD Y0, Y0, Y0
 	SUBQ $4, CX
 	JLT  bntail
@@ -19,6 +22,7 @@ bnloop:
 	VANDPD (SI), Y14, Y3
 	VPTEST X1, X1
 	JZ   bnsquare // zero lines: the error is the line itself
+	VPMINUD X13, X1, X1
 	VMOVQ X1, AX
 	VPEXTRQ $1, X1, BX
 	MOVL AX, R9
@@ -44,6 +48,7 @@ bntail:
 	JZ   bndone
 	VMOVQ (DX), X1
 	VPABSD X1, X1
+	VPMINUD X13, X1, X1
 	VMOVQ X1, AX
 	MOVL AX, R9
 	SHRQ $32, AX

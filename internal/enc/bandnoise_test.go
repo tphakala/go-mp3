@@ -47,6 +47,33 @@ func TestBandNoiseParity(t *testing.T) {
 	}
 }
 
+// TestBandNoiseBounds puts maxQuant in every place of a kernel's four lines and
+// of the two after them, then magnitudes past it, which may panic but must not
+// be looked up past the end of pow43. A short ix must panic.
+func TestBandNoiseBounds(t *testing.T) {
+	noise := func(ix []int32) (sum float64, panicked bool) {
+		defer func() { panicked = recover() != nil }()
+		return bandNoise(make([]float64, 6), ix, 1), false
+	}
+	want := float64(pow43[maxQuant] * pow43[maxQuant])
+	for _, q := range []int32{maxQuant, -maxQuant, maxQuant + 1, -maxQuant - 1, math.MaxInt32, math.MinInt32} {
+		for i := range 6 {
+			ix := make([]int32, 6)
+			ix[i] = q
+			got, panicked := noise(ix)
+			if panicked && abs32(q) == maxQuant || !panicked && got != want {
+				t.Fatalf("line %d = %d: noise %v, panicked %v, want %v", i, q, got, panicked, want)
+			}
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("3 lines measured with 1 quantized line")
+		}
+	}()
+	bandNoise(make([]float64, 3), make([]int32, 1, 3), 1)
+}
+
 func FuzzBandNoiseParity(f *testing.F) {
 	f.Add(uint64(1), uint16(158), uint16(418), 0.5)
 	f.Add(uint64(2), uint16(4), uint16(0), 1e-6)

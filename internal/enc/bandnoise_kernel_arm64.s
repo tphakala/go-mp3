@@ -10,6 +10,8 @@ TEXT ·bandNoiseNEON(SB), NOSPLIT, $0-40
 	FMOVD inv+24(FP), F31
 	VDUP V31.D[0], V31.D2
 	MOVD $·pow43(SB), R3
+	MOVD $8206, R4 // maxQuant, the last index of pow43
+	VDUP R4, V30.S4
 	VEOR V0.B16, V0.B16, V0.B16
 	VEOR V1.B16, V1.B16, V1.B16
 	SUBS $4, R2
@@ -17,6 +19,7 @@ TEXT ·bandNoiseNEON(SB), NOSPLIT, $0-40
 nloop:
 	VLD1.P 16(R1), [V2.S4]
 	VABS V2.S4, V2.S4
+	VUMIN V30.S4, V2.S4, V2.S4
 	VLD1.P 32(R0), [V6.D2, V7.D2]
 	VMOV V2.D[0], R4
 	VMOV V2.D[1], R6
@@ -48,6 +51,7 @@ ntail:
 	BEQ  ndone
 	FMOVD (R1), F2
 	VABS V2.S4, V2.S4
+	VUMIN V30.S4, V2.S4, V2.S4
 	VMOV V2.D[0], R4
 	LSR  $32, R4, R5
 	FMOVD (R3)(R4.UXTW<<3), F4

@@ -213,9 +213,9 @@ func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *b
 }
 
 // bandNoiseGo is one band's term of noiseGranule: the summed squared difference
-// between |xr| and the dequantized magnitude pow43[|ix|]*inv. It is the reference
-// for the kernels, which look pow43 up without a bounds check, so no magnitude may
-// exceed maxQuant.
+// between |xr| and the dequantized magnitude pow43[|ix|]*inv, for a finite inv. It
+// is the reference for the kernels. No quantizer returns a magnitude above
+// maxQuant: this panics on one, and the kernels take it for maxQuant.
 //
 // Line i goes into partial sum i%4 and the four are added as (0+2)+(1+3), the
 // order the kernels' lanes produce. Both products are converted to float64 before
@@ -233,7 +233,6 @@ func bandNoiseGo(xr []float64, ix []int32, inv float64) float64 {
 		diff := math.Abs(x) - float64(pow43[abs32(q)]*inv)
 		return float64(diff * diff)
 	}
-	ix = ix[:len(xr)]
 	var s0, s1, s2, s3 float64
 	i := 0
 	for ; i+4 <= len(xr); i += 4 {

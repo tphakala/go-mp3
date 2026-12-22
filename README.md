@@ -147,8 +147,8 @@ Broadband noise is close to the worst case for this encoder. On four files
 (three recordings and a stereo noise signal) at 64 and 128 kbps, on one core of
 an idle i5-7260U, ffmpeg's libmp3lame is up to 2.2 times faster than go-mp3,
 and go-mp3 is slightly faster on a very quiet recording. CI runs a throughput gate (`task throughput:gate`)
-that fails when an encoder change drops any of its programs below its realtime
-floor (realtime itself for the noise-like programs, the bound for live capture).
+that fails when an encoder change drops any of its programs below its floor,
+half the slowest realtime factor that program reached on the CI runners.
 
 ## Audio quality
 

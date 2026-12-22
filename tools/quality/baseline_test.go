@@ -22,7 +22,7 @@ import (
 // this gate's oracle, so the gate needs no external binary.
 //
 // The committed baseline is generated on amd64 (re-measured on arm64, the
-// rows differ from the amd64 ones by at most 2e-12). The metrics are
+// rows differ from the amd64 ones by at most 5e-12). The metrics are
 // deterministic per architecture and differ across architectures only at the
 // ~1e-12 level (the encoder and pcm decoder are bit-exact cross-arch; only
 // float64 FMA reassociation in the FFT/SNR math varies), far under the dB
@@ -77,16 +77,18 @@ type baselineFile struct {
 }
 
 // baselinePrograms is the gate corpus: a small representative slice of the
-// synthetic corpus (tonal, noisy, transient, bird-like, and a stereo case),
-// run at 44100 Hz and the CBR extremes so a regression at either bit budget is
-// caught. Any program added here must have a unique, well-separated
-// cross-correlation peak so the zero-tolerance Lag gate stays stable across
-// architectures; refresh the baseline (task quality:gate:update) after any
-// change to this set.
+// synthetic corpus (tonal, noisy, transient, bird-like, and two stereo pairs:
+// one decorrelated, one near-identical, which M/S coding is for), run at
+// 44100 Hz. At 64 and 96 kbps the rate loop runs out of bits, so a change to
+// its rules shows there first; 128 kbps is the default bitrate and 320 kbps
+// the largest bit budget. Any program added here must have a unique,
+// well-separated cross-correlation peak so the zero-tolerance Lag gate stays
+// stable across architectures; refresh the baseline (task quality:gate:update)
+// after any change to this set.
 var (
-	baselinePrograms = []string{"multitone", "pink-noise", "tone-click", "bird-chirps", "stereo-decorrelated"}
+	baselinePrograms = []string{"multitone", "pink-noise", "tone-click", "bird-chirps", "stereo-decorrelated", "stereo-near-identical"}
 	baselineRates    = []int{44100}
-	baselineBitrates = []int{128, 320}
+	baselineBitrates = []int{64, 96, 128, 320}
 )
 
 // baselineSpecs expands the gate corpus into cases, in a stable order.

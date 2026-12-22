@@ -1,21 +1,16 @@
 package enc
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// longPatience is a patience as long as the loop. At loopPatience no
-// amplification follows a rollback, so the batch sizing, the steps taken from
-// a recalled pass and the recode of an accepted recalled pass need a longer
-// patience to be reached.
-const longPatience = outerLoopMaxIters
-
 func outerRun(t *testing.T, xr *[576]float64, xmin *[39]float64, budget int) (gc *granuleCoding, iters int) {
 	t.Helper()
 	var g, best granuleCoding
-	iters = outerLoop(xr, xmin, budget, &layoutLong[0], &g, &best, new(quantCache), nil, loopPatience)
+	iters = outerLoop(xr, xmin, budget, &layoutLong[0], &g, &best, new(quantCache))
 	return &g, iters
 }
 
@@ -73,7 +68,7 @@ func TestOuterLoopAmplifiesViolator(t *testing.T) {
 	}
 	// The loop amplifies only violating bands: band 3 is the ONLY violator,
 	// so every other band must finish at exactly zero; a band amplified
-	// without violating would indict the worstViolators selection.
+	// without violating would indict the fixableViolators selection.
 	for s := range 21 {
 		if s != 3 && gc.sf.scf[s] != 0 {
 			t.Errorf("band %d amplified without violating", s)
@@ -98,35 +93,6 @@ func TestOuterLoopDeterministicAndBounded(t *testing.T) {
 	}
 	if a.part23Length > 1500 {
 		t.Fatalf("part23 %d exceeds budget under unmeetable xmin", a.part23Length)
-	}
-}
-
-// TestOuterLoopProgressGuard is the convergence case for the strict progress
-// guard (design decision 6): violations confined to the upper bands, xmin
-// unmeetable everywhere. Once the bands cap, scalefac_scale escalates and the
-// bands re-cap, an iteration that changes no bandExtraQuarters entry must
-// break IMMEDIATELY rather than spinning on. At loopPatience the patience stop
-// ends this input first (4 iterations with or without the guard), so the test
-// runs at longPatience, where the input takes 8 iterations with the guard and
-// 18 without it (measured).
-func TestOuterLoopProgressGuard(t *testing.T) {
-	var xr [576]float64
-	seed := uint64(59)
-	lo := 0
-	for s := range 11 {
-		lo += layoutLong[0].width[s]
-	}
-	for i := lo; i < 576; i++ {
-		xr[i] = (testsignal.LCG(&seed) - 0.5) * 9000
-	}
-	var xminZero [39]float64 // unmeetable everywhere
-	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xminZero, 3500, &layoutLong[0], &gc, &best, new(quantCache), nil, longPatience)
-	if iters > 12 {
-		t.Errorf("iters = %d, want at most 12: the progress guard did not end the loop", iters)
-	}
-	if gc.part23Length > 3500 {
-		t.Fatalf("invalid coding returned: part23 %d over budget", gc.part23Length)
 	}
 }
 
@@ -216,49 +182,16 @@ func TestOuterLoopPreflagReexpression(t *testing.T) {
 // matching the rest of the package's zero-alloc discipline (alloc_test.go's
 // TestEncodeSteadyStateAllocs).
 func TestOuterLoopAllocs(t *testing.T) {
-	// A moderately loud, easily-satisfied spectrum: the loop converges in a
-	// handful of iterations (not the cap), so 20 measured runs stay fast; the
-	// zero-alloc property does not depend on how many iterations run.
-	var xr [576]float64
-	seed := uint64(71)
-	for i := range xr {
-		xr[i] = (testsignal.LCG(&seed) - 0.5) * 2000
-	}
-	var xmin [39]float64
-	for s := range 22 {
-		xmin[s] = 1e6
-	}
-	lay := &layoutLong[0]
+	// A case that climbs to the slen caps, takes the scalefac_scale switch and
+	// climbs again (TestOuterLoopClimbsToTheSlenCap).
+	c := capCase(capSeeds[0])
 	var gc, best granuleCoding
-	qc, memo := new(quantCache), new(codingMemo)
-	outerLoop(&xr, &xmin, 1500, lay, &gc, &best, qc, memo, loopPatience) // warmup
-
+	qc := new(quantCache)
 	n := testing.AllocsPerRun(20, func() {
-		outerLoop(&xr, &xmin, 1500, lay, &gc, &best, qc, memo, loopPatience)
+		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
 	})
 	if n != 0 {
 		t.Fatalf("the loop allocates: %v allocs per run, want 0", n)
-	}
-
-	// The memo's paths: a granule that revisits scalefactor states and codes
-	// one of them again, which the loop reaches only at a longer patience
-	// than loopPatience.
-	var c memoCase
-	for _, seed := range memoRecodeSeeds {
-		c = memoCapCase(seed)
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, longPatience)
-		if memo.codings != memo.n {
-			break
-		}
-	}
-	if memo.codings == memo.n {
-		t.Fatal("test setup: no cap case codes a memoized state again")
-	}
-	n = testing.AllocsPerRun(20, func() {
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, longPatience)
-	})
-	if n != 0 {
-		t.Fatalf("the loop allocates on the memo paths: %v allocs per run, want 0", n)
 	}
 }
 
@@ -345,7 +278,7 @@ func TestOuterLoopShortConverges(t *testing.T) {
 	}
 
 	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xmin, 3500, lay, &gc, &best, new(quantCache), nil, loopPatience)
+	iters := outerLoop(&xr, &xmin, 3500, lay, &gc, &best, new(quantCache))
 	if iters >= outerLoopMaxIters {
 		t.Fatalf("loop ran to the cap (%d iters)", iters)
 	}
@@ -442,7 +375,7 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 	// The real, integrated run: the loop must reach past that ceiling by
 	// actually using subblock_gain.
 	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xmin, 8000, lay, &gc, &best, new(quantCache), nil, loopPatience)
+	iters := outerLoop(&xr, &xmin, 8000, lay, &gc, &best, new(quantCache))
 	if iters >= outerLoopMaxIters {
 		t.Fatalf("loop ran to the cap (%d iters)", iters)
 	}
@@ -465,7 +398,7 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 	xminLoose := xmin
 	xminLoose[w] = 1.0
 	var gcLoose, bestLoose granuleCoding
-	outerLoop(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(quantCache), nil, loopPatience)
+	outerLoop(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(quantCache))
 	if gcLoose.sf.subblockGain[lay.win[w]] != 0 {
 		t.Fatalf("loose target: subblock_gain[window %d] = %d, want 0 (scf+scale alone should have sufficed)",
 			lay.win[w], gcLoose.sf.subblockGain[lay.win[w]])
@@ -500,37 +433,26 @@ func TestBetterPassOrdering(t *testing.T) {
 	}
 }
 
-// TestWorstViolators pins the batch selection: n == k takes the k largest noise/xmin ratios with ties to the lowest index,
-// and a band is never taken when it is satisfied (noise at or below xmin),
-// unfixable, or at or beyond lay.nScf (a band that carries no scalefactor).
-func TestWorstViolators(t *testing.T) {
+// TestFixableViolators requires every band whose noise exceeds xmin to be
+// marked, and no band that is satisfied (noise at or below xmin), unfixable, or
+// at or beyond lay.nScf (a band that carries no scalefactor).
+func TestFixableViolators(t *testing.T) {
 	long := &layoutLong[0]
 	short := layoutFor(blockShort, 0)
 	if long.nScf >= long.nBands || short.nScf >= short.nBands {
 		t.Fatalf("test setup: layouts have no band without a scalefactor (long %d of %d, short %d of %d)", long.nScf, long.nBands, short.nScf, short.nBands)
 	}
 
-	type viol struct {
-		band  int
-		ratio float64 // noise/xmin; 1 is satisfied (noise == xmin)
-	}
 	cases := []struct {
 		name      string
 		lay       *bandLayout
-		viol      []viol
+		viol      []int // bands with noise above xmin; every other band has noise == xmin
 		unfixable []int
-		n         int
 		want      []int // taken bands, ascending
 	}{
-		{"n1 takes the worst ratio", long, []viol{{3, 2}, {7, 40}, {15, 10}}, nil, 1, []int{7}},
-		{"n2 takes the two worst", long, []viol{{3, 2}, {7, 40}, {15, 10}}, nil, 2, []int{7, 15}},
-		{"n larger than the violators takes all", long, []viol{{3, 2}, {7, 40}, {15, 10}}, nil, 9, []int{3, 7, 15}},
-		{"ties go to the lowest index", long, []viol{{4, 5}, {9, 5}, {12, 5}, {20, 5}}, nil, 2, []int{4, 9}},
-		{"unfixable bands are skipped", long, []viol{{3, 2}, {7, 40}, {15, 10}}, []int{7}, 2, []int{3, 15}},
-		{"satisfied bands are skipped", long, []viol{{3, 1}, {7, 1}, {15, 1.5}}, nil, 3, []int{15}},
-		{"no violator takes nothing", long, nil, nil, 4, nil},
-		{"the band past the last scalefactor is skipped on a long layout", long, []viol{{long.nScf, 100}, {5, 2}}, nil, 3, []int{5}},
-		{"bands 36 to 38 are skipped on a short layout", short, []viol{{36, 100}, {37, 90}, {38, 80}, {35, 2}, {0, 3}}, nil, 5, []int{0, 35}},
+		{"every violator but the unfixable one, none past the last long scalefactor", long, []int{3, 7, 15, long.nScf}, []int{7}, []int{3, 15}},
+		{"none past the last short scalefactor", short, []int{0, 35, 36, 37, 38}, nil, []int{0, 35}},
+		{"only unfixable violators", long, []int{4}, []int{4}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -539,8 +461,8 @@ func TestWorstViolators(t *testing.T) {
 			for b := range tc.lay.nBands {
 				xmin[b], noise[b] = 10, 10
 			}
-			for _, v := range tc.viol {
-				noise[v.band] = 10 * v.ratio
+			for _, b := range tc.viol {
+				noise[b] = 20
 			}
 			for _, b := range tc.unfixable {
 				unfixable[b] = true
@@ -548,13 +470,9 @@ func TestWorstViolators(t *testing.T) {
 			// A stale mark from an earlier call must not survive.
 			var take [39]bool
 			take[1] = true
-			got := worstViolators(&noise, &xmin, &unfixable, tc.lay, tc.n, &take)
-			var want [39]bool
-			for _, b := range tc.want {
-				want[b] = true
-			}
-			if got != len(tc.want) || take != want {
-				t.Fatalf("worstViolators returned %d and marked %v, want %d and bands %v", got, bandsOf(&take), len(tc.want), tc.want)
+			found := fixableViolators(&noise, &xmin, &unfixable, tc.lay, &take)
+			if got := bandsOf(&take); found != (len(tc.want) > 0) || !slices.Equal(got, tc.want) {
+				t.Fatalf("fixableViolators returned %v and marked %v, want bands %v", found, got, tc.want)
 			}
 		})
 	}
@@ -569,6 +487,79 @@ func bandsOf(take *[39]bool) []int {
 		}
 	}
 	return out
+}
+
+// loopCase is one deterministic outerLoop input.
+type loopCase struct {
+	xr        [576]float64
+	xmin      [39]float64
+	budget    int
+	lay       *bandLayout
+	blockType int
+}
+
+// denseCase builds a broadband granule with a spectral tilt and per-band
+// thresholds that halve the band energy int((smr+jitter)/3) times (about 3 dB
+// each; smr is 5 to 40 dB per case, jitter within 7.5 dB per band, so a
+// threshold is 0 to about 45 dB below the band energy, never above it), on a
+// long layout, a short layout, or a long-typed granule over a short layout (39
+// coding bands), at a budget anywhere from starved to generous. Most of these
+// runs amplify many bands and end at a futile pass.
+func denseCase(seed uint64) (c loopCase) {
+	s := seed*0x9E3779B97F4A7C15 + 1
+	r := func() float64 { return testsignal.LCG(&s) }
+	layoutBT := blockLong
+	switch k := r(); {
+	case k < 0.25:
+		c.blockType, layoutBT = blockShort, blockShort
+	case k < 0.35:
+		layoutBT = blockShort // blockLong over the short layout: nBands 39
+	}
+	c.lay = layoutFor(layoutBT, int(r()*3))
+	amp := 100 * (1 + 400*r()*r())
+	tilt := r() * 3
+	for i := range c.xr {
+		c.xr[i] = testsignal.LCGSigned(&s) * amp / (1 + tilt*float64(i)/576)
+	}
+	smr := 5 + 35*r()
+	off := 0
+	for b := range c.lay.nBands {
+		e := 0.0
+		for i := off; i < off+c.lay.width[b]; i++ {
+			e += c.xr[i] * c.xr[i]
+		}
+		off += c.lay.width[b]
+		c.xmin[b] = e
+		for range int((smr + 15*(r()-0.5)) / 3) {
+			c.xmin[b] /= 2
+		}
+	}
+	c.budget = 300 + int(r()*3800)
+	return c
+}
+
+// capCaseLoose is the threshold of a capCase band with no demand on it.
+const capCaseLoose = 1e30
+
+// capCase builds a long granule whose only demanding bands are a few upper
+// ones (scalefactor cap 7) with thresholds no amplification reaches. They
+// climb to the cap together, so the loop takes the scalefac_scale switch.
+func capCase(seed uint64) (c loopCase) {
+	s := seed*0x9E3779B97F4A7C15 + 7
+	r := func() float64 { return testsignal.LCG(&s) }
+	c.lay = &layoutLong[int(r()*3)]
+	amp := 20 * (1 + 20*r())
+	for i := range c.xr {
+		c.xr[i] = testsignal.LCGSigned(&s) * amp
+	}
+	for b := range c.xmin {
+		c.xmin[b] = capCaseLoose
+	}
+	for range 3 + int(r()*5) {
+		c.xmin[11+int(r()*10)] = 1e-3 * (1 + 1000*r())
+	}
+	c.budget = 1500 + int(r()*2600)
+	return c
 }
 
 // exactStepsOracle is exactSteps computed without the quantization cache:
@@ -608,7 +599,7 @@ func TestExactSteps(t *testing.T) {
 	qc := new(quantCache)
 	var one, mid, toCap, scale1, shortMulti, pretab, subblock int
 	for seed := uint64(1); seed <= 60; seed++ {
-		c := memoDenseCase(seed)
+		c := denseCase(seed)
 		lay := c.lay
 		qc.reset(&c.xr, lay)
 		var bandMax [39]float64
@@ -670,7 +661,7 @@ func TestExactSteps(t *testing.T) {
 func checkExactStepsEdges(t *testing.T, qc *quantCache) {
 	t.Helper()
 	// At gain 255 there is no probe: one step, whatever the threshold.
-	c := memoDenseCase(1)
+	c := denseCase(1)
 	qc.reset(&c.xr, c.lay)
 	var sf scfState
 	if got := exactSteps(qc, 0, 0, c.lay.width[0], &sf, c.lay, 255, 0); got != 1 {
@@ -705,175 +696,109 @@ func checkExactStepsEdges(t *testing.T, qc *quantCache) {
 	}
 }
 
-// TestOuterLoopOpensWithEveryViolator requires the loop's second coded
-// state to be the first (all-zero) state with every band over its threshold
-// raised by exactSteps at the first pass's gain, then re-expressed with
-// preflag where the long layout allows it: the batch opens with every
-// violator, each by the steps its own noise needs.
-func TestOuterLoopOpensWithEveryViolator(t *testing.T) {
-	qc, memo, ref := new(quantCache), new(codingMemo), new(quantCache)
-	checked, multi, deep := 0, 0, 0
-	for seed := uint64(1); seed <= 200; seed++ {
-		c := memoDenseCase(seed)
+// passOf codes state sf of case c outside outerLoop and returns its global gain
+// and its per-band noise, measured with noiseGranule.
+func passOf(t *testing.T, c *loopCase, sf *scfState, qc *quantCache) (gain int, noise [39]float64) {
+	t.Helper()
+	gc := granuleCoding{sf: *sf, blockType: c.blockType}
+	idx, part2, ok := chooseScalefacCompress(&gc.sf, 0, c.lay)
+	if !ok || part2 >= c.budget {
+		t.Fatalf("test setup: the state does not fit (part2 %d of budget %d)", part2, c.budget)
+	}
+	gc.scfCompress, gc.part2Bits = idx, part2
+	codeGranule(&c.xr, min(c.budget, maxPart23Length)-part2, c.lay, &gc, qc)
+	noiseGranule(&c.xr, &gc.ix, gc.globalGain, &gc.sf, c.lay, &noise)
+	return gc.globalGain, noise
+}
+
+// TestOuterLoopSecondPass pins the loop's first amplification and its futility
+// rule against a second pass worked out here: the all-zero state with every
+// band over its threshold raised by exactSteps at the first pass's gain. When
+// that pass meets every threshold the loop must return exactly that state after
+// two iterations. When it is futile (a raised band's noise did not fall) the
+// loop must end there and return the first pass, however much less excess the
+// second one has: a futile pass trades the coded detail of bands below their
+// threshold for it, which betterPass does not count.
+func TestOuterLoopSecondPass(t *testing.T) {
+	qc, ref := new(quantCache), new(quantCache)
+	met, multi, deep, futile, kept := 0, 0, 0, 0, 0
+	for seed := uint64(1); seed <= 2000; seed++ {
+		c := denseCase(seed)
 		lay := c.lay
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		outerLoop(&c.xr, &c.xmin, c.budget, lay, &gc, &best, qc, memo, loopPatience)
-		if memo.n < 2 {
+		ref.reset(&c.xr, lay)
+		var zero, sf scfState
+		gain, noise0 := passOf(t, &c, &zero, ref)
+		violators, steps, off := 0, 0, 0
+		for b := range lay.nScf {
+			if noise0[b] > c.xmin[b] {
+				violators++
+				sf.scf[b] = exactSteps(ref, b, off, lay.width[b], &zero, lay, gain, c.xmin[b])
+				steps = max(steps, sf.scf[b])
+			}
+			off += lay.width[b]
+		}
+		raised := sf
+		if violators == 0 || (!lay.short && preflagReady(&sf)) {
+			continue // TestOuterLoopPreflagReexpression covers preflag
+		}
+		if _, part2, ok := chooseScalefacCompress(&sf, 0, lay); !ok || part2 >= c.budget {
 			continue
 		}
-		checked++
-		ref.reset(&c.xr, lay)
-		var sf scfState
-		violators := 0
-		off := 0
+		gain1, noise1 := passOf(t, &c, &sf, ref)
+		isFutile := false
 		for b := range lay.nScf {
-			w := lay.width[b]
-			if memo.noise[0][b] > c.xmin[b] {
-				violators++
-				d := exactSteps(ref, b, off, w, &scfState{}, lay, int(memo.gain[0]), c.xmin[b])
-				sf.scf[b] = d
-				if d >= 2 {
-					deep++
-				}
-			}
-			off += w
+			isFutile = isFutile || (raised.scf[b] > 0 && !(noise1[b] < noise0[b]))
 		}
-		if violators >= 2 {
-			multi++
-		}
-		if !lay.short && preflagReady(&sf) {
-			sf.preflag = 1
-			for sfb := 11; sfb < 21; sfb++ {
-				sf.scf[sfb] -= pretabLong[sfb]
-			}
-		}
-		if want, _ := packScf(&sf); memo.key[1] != want {
-			t.Fatalf("seed %d: the second state differs from the zero state with its %d violators raised by their exact steps", seed, violators)
-		}
-	}
-	if checked < 100 || multi == 0 || deep == 0 {
-		t.Fatalf("%d of 200 seeds coded a second state, %d opened with two or more violators, %d bands stepped by two or more: want at least 100, 1 and 1",
-			checked, multi, deep)
-	}
-}
+		e0, r0, o0 := maskingMetrics(&noise0, &c.xmin, lay)
+		e1, r1, o1 := maskingMetrics(&noise1, &c.xmin, lay)
 
-// futileSeeds are memoDenseCase seeds on which keeping a futile pass as
-// the best pass changes outerLoop's result, each with the result of the
-// loop that never keeps one (global gain, part23Length, iterations) at
-// loopPatience. A futile pass trades the coded detail of bands below their
-// threshold for less excess in the amplified ones, which betterPass does not
-// count against it; kept, it becomes the best pass and the loop continues from
-// it instead of stopping. They were found by keeping futile passes and listing
-// the seeds whose result then changed; a change to the amplification rule
-// needs them found again the same way.
-var futileSeeds = []struct {
-	seed                uint64
-	gain, part23, iters int
-}{
-	{15, 250, 1310, 3}, // long
-	{21, 244, 3561, 3}, // long
-	{38, 240, 2560, 3}, // short
-	{71, 255, 860, 3},  // long over the short layout
-	{205, 246, 617, 3}, // long
-}
-
-// TestOuterLoopKeepsNoFutilePass pins the results of the seeds above.
-func TestOuterLoopKeepsNoFutilePass(t *testing.T) {
-	qc, memo := new(quantCache), new(codingMemo)
-	for _, f := range futileSeeds {
-		c := memoDenseCase(f.seed)
+		var want scfState
+		wantGain := gain
+		switch {
+		case isFutile:
+			futile++
+			if betterPass(e1, r1, o1, e0, r0, o0) {
+				kept++
+			}
+		case o1 == 0:
+			want, wantGain = sf, gain1
+			met++
+			if violators >= 2 {
+				multi++
+			}
+			if steps >= 2 {
+				deep++
+			}
+		default:
+			continue // the loop goes on from here
+		}
 		var gc, best granuleCoding
 		gc.blockType = c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, loopPatience)
-		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
-			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
+		iters := outerLoop(&c.xr, &c.xmin, c.budget, lay, &gc, &best, qc)
+		if iters != 2 || gc.sf != want || gc.globalGain != wantGain {
+			t.Fatalf("seed %d (futile %v, %d violators): %d iterations, gain %d and state %+v, want 2, %d and %+v", seed, isFutile, violators, iters, gc.globalGain, gc.sf, wantGain, want)
 		}
 	}
-}
-
-// batchSeeds are memoDenseCase seeds whose outerLoop result at a
-// patience as long as the loop (global gain, part23Length, iterations)
-// changes when the batch does not halve after a futile pass and when it does
-// not double after an improving one. At loopPatience no amplification
-// follows a futile pass, so only a longer patience reaches the batch sizing;
-// these pin it. They were found by removing each rule and keeping the seeds
-// whose gain or part23Length then changed under both; seed 11 also changes
-// when a band amplified alone is not marked unfixable. A change that moves
-// these results needs the seeds found again the same way, with each of the
-// three rules removed in turn, not the new results copied in.
-var batchSeeds = []struct {
-	seed                uint64
-	gain, part23, iters int
-}{
-	{11, 233, 3631, 151}, // long; also pins the alone-unfixable marking
-	{20, 239, 3180, 7},   // long
-	{139, 250, 2419, 32}, // long
-	{152, 242, 3309, 9},  // short
-	{183, 255, 2881, 19}, // short
-}
-
-// TestOuterLoopBatchSizing pins the results of the seeds above.
-func TestOuterLoopBatchSizing(t *testing.T) {
-	qc, memo := new(quantCache), new(codingMemo)
-	for _, f := range batchSeeds {
-		c := memoDenseCase(f.seed)
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, longPatience)
-		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
-			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
-		}
+	t.Logf("met %d (two or more violators %d, steps of two or more %d), futile %d (better by betterPass %d)", met, multi, deep, futile, kept)
+	if multi == 0 || deep == 0 || kept == 0 {
+		t.Fatal("the cases no longer reach every rule under test")
 	}
-}
-
-// TestOuterLoopMemoMatchesRecomputeLongPatience requires outerLoop at
-// a patience as long as the loop to return the same coding and iteration
-// count with a memo as without one. There the loop amplifies from recalled
-// passes, whose gain must be their own coding's, not the gain gc was left at
-// by the last coded state.
-func TestOuterLoopMemoMatchesRecomputeLongPatience(t *testing.T) {
-	memo, qc := new(codingMemo), new(quantCache)
-	recalled := 0
-	for seed := uint64(1); seed <= 600; seed++ {
-		c := memoDenseCase(seed)
-		// Iterations 1 to iters-1 each made one codeOrRecall call, so fewer
-		// entries than that means a state was recalled.
-		if iters := memoMatchesRecompute(t, longPatience, "dense", seed, &c, qc, memo); memo.n < iters-1 {
-			recalled++
-		}
-	}
-	if recalled < 190 {
-		t.Fatalf("%d of 600 seeds recalled a state, want at least 190: the cases no longer recall a state", recalled)
-	}
-	t.Logf("%d of 600 seeds recalled a state", recalled)
 }
 
 // TestOuterLoopBounds requires every coding outerLoop returns to be a
 // legal granule: scalefactors within their slen caps and never negative,
 // subblock_gain at most 7 (and 0 on a long layout), part2+part3 within the
-// budget and the 12-bit field, at most outerLoopMaxIters iterations, and
-// requires patience to be what ends runs early: with a patience as long as
-// the loop, no case stops sooner than at loopPatience and at least one
-// runs longer.
+// budget and the 12-bit field, and at most outerLoopMaxIters iterations.
 func TestOuterLoopBounds(t *testing.T) {
 	qc := new(quantCache)
-	longer := 0
-	check := func(name string, seed uint64, c *memoCase) {
+	check := func(name string, seed uint64, c *loopCase) {
 		t.Helper()
-		var gc, best, gcAll, bestAll granuleCoding
-		gc.blockType, gcAll.blockType = c.blockType, c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, nil, loopPatience)
-		itersAll := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gcAll, &bestAll, qc, nil, longPatience)
+		var gc, best granuleCoding
+		gc.blockType = c.blockType
+		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
 		// The loop variable is outerLoopMaxIters+1 when the cap ends the run.
 		if iters < 1 || iters > outerLoopMaxIters+1 {
 			t.Fatalf("%s seed %d: %d iterations, want 1 to %d", name, seed, iters, outerLoopMaxIters+1)
-		}
-		if itersAll < iters {
-			t.Fatalf("%s seed %d: %d iterations without a patience stop, %d with it", name, seed, itersAll, iters)
-		}
-		if itersAll > iters {
-			longer++
 		}
 		for b := range c.lay.nScf {
 			if v := gc.sf.scf[b]; v < 0 || v > slenCap(b, c.lay) {
@@ -890,42 +815,73 @@ func TestOuterLoopBounds(t *testing.T) {
 		}
 	}
 	for seed := uint64(1); seed <= 300; seed++ {
-		c := memoDenseCase(seed)
+		c := denseCase(seed)
 		check("dense", seed, &c)
 	}
-	for _, seed := range memoRecodeSeeds {
-		c := memoCapCase(seed)
+	for _, seed := range capSeeds {
+		c := capCase(seed)
 		check("cap", seed, &c)
-	}
-	if longer == 0 {
-		t.Fatal("no case runs longer without the patience stop: the cases no longer reach it")
 	}
 }
 
-// TestOuterLoopClimbsToTheSlenCap requires outerLoop to take each
-// demanding band of a memoCapCase granule up to its slen cap and then try the
-// scalefac_scale switch, which codes a state with scalefac_scale 1. A rung that
-// pushed a scalefactor one past its cap would reach a state with no
-// scalefac_compress, and the loop would stop there with the switch never
-// tried; the result alone would still be a legal coding.
-func TestOuterLoopClimbsToTheSlenCap(t *testing.T) {
-	var scaleOn scfState
-	scaleOn.scalefacScale = 1
-	scaleKey, _ := packScf(&scaleOn)
+// patienceSeeds are denseCase seeds whose run ends at the patience stop, each
+// with outerLoop's result (global gain, part23Length, iterations). At a
+// patience of 1 each ends one iteration sooner, and at 3 each goes on to a
+// better pass. They were found by running the loop at 1, 2 and 3 over seeds 1
+// to 5000; a change to the amplification rule needs them found again the same
+// way.
+var patienceSeeds = []struct {
+	seed                uint64
+	gain, part23, iters int
+}{
+	{516, 233, 3774, 3},  // long
+	{707, 243, 1082, 3},  // short
+	{2081, 223, 4065, 4}, // long, best pass 2
+}
 
-	qc, memo := new(quantCache), new(codingMemo)
-	for _, seed := range memoRecodeSeeds {
-		c := memoCapCase(seed)
+// TestOuterLoopPatienceStop pins the results of the seeds above.
+func TestOuterLoopPatienceStop(t *testing.T) {
+	qc := new(quantCache)
+	for _, f := range patienceSeeds {
+		c := denseCase(f.seed)
 		var gc, best granuleCoding
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc, memo, loopPatience)
-		switched := false
-		for i := range memo.n {
-			if memo.key[i][2]&scaleKey[2] != 0 {
-				switched = true
+		gc.blockType = c.blockType
+		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
+			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
+		}
+	}
+}
+
+// capSeeds are capCase seeds whose best pass is the last state the loop can
+// reach: every demanding band at its slen cap with scalefac_scale 1.
+var capSeeds = []uint64{1, 2, 3, 4, 6}
+
+// TestOuterLoopClimbsToTheSlenCap requires outerLoop to take each demanding
+// band of a capCase granule to its slen cap, take the scalefac_scale switch and
+// climb to the cap again. A step one past the cap would reach a state with no
+// scalefac_compress, and the loop would stop there with the switch never taken;
+// its result would still be a legal coding. No amplification is left at the
+// second cap, so the progress guard must then end the loop before it codes the
+// same state again: one coding fewer than iterations. Without the guard the
+// result and the iteration count stay the same and only that coding is wasted.
+func TestOuterLoopClimbsToTheSlenCap(t *testing.T) {
+	qc := new(quantCache)
+	for _, seed := range capSeeds {
+		c := capCase(seed)
+		var gc, best granuleCoding
+		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		want := scfState{scalefacScale: 1}
+		for b := range c.lay.nScf {
+			if c.xmin[b] < capCaseLoose {
+				want.scf[b] = sfMaxHi // capCase demands upper bands only
 			}
 		}
-		if !switched {
-			t.Errorf("cap seed %d: no coded state has scalefac_scale 1, the loop stopped before the switch", seed)
+		if gc.sf != want {
+			t.Errorf("cap seed %d: final state %+v, want %+v", seed, gc.sf, want)
+		}
+		if qc.coded != iters-1 {
+			t.Errorf("cap seed %d: %d codings in %d iterations, want one fewer: the progress guard did not end the loop", seed, qc.coded, iters)
 		}
 	}
 }
@@ -1051,30 +1007,23 @@ func TestAmplifyBatchScaleSwitch(t *testing.T) {
 }
 
 // TestCheckPending requires a pending band whose noise did not fall to make the
-// pass futile, to clear every pending mark, and to mark that band unfixable
-// only when the previous batch held one band.
+// pass futile, and every pending mark to be cleared.
 func TestCheckPending(t *testing.T) {
 	lay := &layoutLong[0]
-	for _, alone := range []bool{true, false} {
+	for _, tc := range []struct {
+		noise5 float64 // band 5's noise after the step; 10 before it
+		want   bool
+	}{{10, true}, {9, false}} {
 		var noise, pendingNoise [39]float64
-		var pending, unfixable [39]bool
+		var pending [39]bool
 		pending[3], pending[5] = true, true
 		pendingNoise[3], pendingNoise[5] = 10, 10
-		noise[3], noise[5] = 9, 10 // band 3 improved, band 5 did not
-		if !checkPending(&noise, &pending, &pendingNoise, alone, &unfixable, lay) {
-			t.Fatalf("alone=%v: the pass was not reported futile", alone)
+		noise[3], noise[5] = 9, tc.noise5
+		if got := checkPending(&noise, &pending, &pendingNoise, lay); got != tc.want {
+			t.Errorf("band 5 noise 10 to %v: futile = %v, want %v", tc.noise5, got, tc.want)
 		}
-		if pending[3] || pending[5] {
-			t.Errorf("alone=%v: pending marks left set", alone)
+		if pending != ([39]bool{}) {
+			t.Errorf("band 5 noise 10 to %v: pending marks left set", tc.noise5)
 		}
-		if unfixable[3] || unfixable[5] != alone {
-			t.Errorf("alone=%v: unfixable 3=%v 5=%v, want 3 false and 5 %v", alone, unfixable[3], unfixable[5], alone)
-		}
-	}
-	var noise, pendingNoise [39]float64
-	var pending, unfixable [39]bool
-	pending[3], pendingNoise[3], noise[3] = true, 10, 9
-	if checkPending(&noise, &pending, &pendingNoise, true, &unfixable, lay) {
-		t.Error("a pass where every pending band improved was reported futile")
 	}
 }

@@ -86,7 +86,8 @@ func checkRegionCost(t *testing.T, ix *[576]int32, lay *bandLayout, bigValues in
 // class a range holding the pair can have, to be pairCost of the table it stands
 // for: the table itself, or the cheapest one of an escape family that codes the
 // class. A table that cannot code the class must be ruled out. The kernels and the
-// Go references read the same rows, so the parity tests cannot see a wrong cell.
+// Go references read the same rows, so comparing them says nothing about a cell,
+// and checkRegionCost sees one only where its table wins a range.
 // It also requires pairMin to be the cheapest table's cost.
 func TestPairRowsMatchPairCost(t *testing.T) {
 	familyCost := func(first int, top, x, y int32) int {

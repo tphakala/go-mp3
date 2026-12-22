@@ -765,7 +765,7 @@ func TestPsyXrCalibration(t *testing.T) {
 
 	for _, r := range allRatios {
 		ratio := r / enc.XminScale
-		if ratio < 0.25 || ratio > 4 {
+		if !(ratio >= 0.25 && ratio <= 4) { // so that NaN fails too
 			t.Errorf("per-band ratio %v is more than 4x from frozen XminScale %v (ratio %.4f)", r, enc.XminScale, ratio)
 		}
 	}

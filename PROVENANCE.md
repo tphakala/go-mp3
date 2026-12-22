@@ -60,14 +60,12 @@ published definitions.
 
 Its normative tables are transcribed directly from the standard: Table B.7
 Huffman code tables (internal/enc/hufftables.go), Table B.8 scalefactor
-band widths (internal/enc/sfbtables.go), Table B.9 alias-reduction c
-coefficients converted to cs/ca (internal/enc/mdcttables.go), and Annex C
-Table 3-C.1 analysis window (internal/enc/fbtables.go), plus the
-closed-form window and twiddle definitions of Annex C section C.1.5.1. All
-of these are generated as exact hex float literals, cross-checked against
-the decoder's independently derived (minimp3/CC0) copies by the
-internal/dec `encx_` test suite, with no third-party encoder source
-consulted at any point.
+band widths (internal/enc/sfbtables.go), and Annex C Table 3-C.1 analysis
+window (internal/enc/fbtables.go), plus the closed-form window and twiddle
+definitions of Annex C section C.1.5.1. All of these are generated as exact
+hex float literals, cross-checked against the decoder's independently derived
+(minimp3/CC0) copies by the internal/dec `encx_` test suite, with no
+third-party encoder source consulted at any point.
 
 The quantizer (internal/enc/quantlines.go) is in-repo code: it evaluates the
 ISO annex C power law in float32 with an error bound worked out there, and its
@@ -76,10 +74,18 @@ starts from runs through `f32.AbsPow34` from github.com/tphakala/simd (MIT, same
 author), a generic primitive. The pair costs of the gain search's lower bound
 (internal/enc/pairbound.go) were fitted to the project's own coded spectra under
 the costs of the Table B.7 codes.
-The filterbank's partial sums and matrixing and the long, start and stop block
-MDCT's inner products run through `f64.VecMat` from the same library, a
-generic row-vector times matrix product, with the ISO tables unchanged and the
-result gated bit-identical against the in-repo reference.
+The analysis filterbank, the MDCT and the alias reduction are kernels generated
+by internal/enc/kernelgen from descriptions written for this project after the
+standard (ISO/IEC 11172-3 C.1.3, C.1.5.1 and the coefficients c of Table B.9)
+and published papers:
+the folding of the filterbank's matrixing into a 32-point DCT-III
+(K. Konstantinides, IEEE Signal Processing Letters 1(2), 1994), the recursive
+cosine transforms (B. G. Lee, IEEE Trans. ASSP 32(6), 1984; K. R. Rao and
+P. Yip, Discrete Cosine Transform, 1990; S.-W. Lee, IEEE Trans. Circuits and
+Systems II 48(10), 2001; V. Britanak and K. R. Rao, IEEE Signal Processing
+Letters 8(2), 2001) and the time-domain aliasing form of the MDCT (J. Princen,
+A. Johnson and A. Bradley, ICASSP 1987). Tests check them against the
+standard's formulas and against the decoder's inverse transforms.
 The psychoacoustic model's FFT butterfly stages run through
 `f64.ButterflyComplexStage` and its spreading convolutions through
 `f64.VecMat` from the same library, a generic radix-2 stage and the same
@@ -99,21 +105,10 @@ cap are this project's own. No encoder source was consulted.
 Sites where Go cannot reproduce the oracle bit-exactly are listed here with
 reasons and the measured tolerance actually required.
 
-- `internal/dec/encx_mdct_test.go`, `TestEncAliasCoefficientsMatchDec`
-  (Task 3): `enc.AliasCA[5..7]` versus `gAA[1][5..7]` (float32 magnitude),
-  measured 1/9/20 ULP. ISO/IEC 11172-3 Table B.9 publishes the `c`
-  coefficients to only 2-4 significant decimal digits (e.g. `c[7] =
-  -0.0037`), while minimp3's `g_aa[1]` literals carry 8 significant digits
-  directly (`0.00369997f`) rather than being computed from `c` at compile
-  time. Re-deriving `ca = c/sqrt(1+c*c)` from the low-precision published
-  `c` cannot recover minimp3's extra digits, so the smallest-magnitude
-  coefficients drift beyond the 1 ULP a straight float64-to-float32 rounding
-  difference would explain. Asserted within 20 ULP (the measured worst
-  case), not 1.
 - `internal/dec/encx_mdct_test.go`, `TestEncMdctWindowMatchesDec`
   (Task 3): `enc.MDCTWindow` versus `gMdctWindow[0]` (float32), measured up
-  to 2 ULP. Same root cause: minimp3's `g_mdct_window` literals are an
-  8-digit decimal transcription (`0.04361938f`), not a `math.Sin` call, so a
+  to 2 ULP. minimp3's `g_mdct_window` literals are an 8-digit decimal
+  transcription (`0.04361938f`), not a `math.Sin` call, so a
   handful of entries round to a different nearest float32 than a
   full-precision `sin(pi/36*(i+0.5))` computation does. Asserted within
   2 ULP.

@@ -4,9 +4,9 @@ package enc
 
 import "github.com/tphakala/simd/cpu"
 
-// hasAVX2 selects the AVX2 kernels. simd's check also honours SIMD_DISABLE and
-// stays off on NetBSD, where a signal can lose the upper halves of the YMM
-// registers.
+// hasAVX2 selects the AVX2 kernels of this package. It comes from simd so that
+// SIMD_DISABLE turns them off too, and so that they stay off on NetBSD, where a
+// signal can lose the upper halves of the YMM registers.
 var hasAVX2 = cpu.X86.AVX2
 
 // subMinReduce returns min over i of a[i]-b[i]. On amd64 it uses the fused AVX2

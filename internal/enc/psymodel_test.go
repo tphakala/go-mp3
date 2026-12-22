@@ -1192,7 +1192,7 @@ const (
 // 3-sample-rate x 2-program grid of STATIONARY content), generalized to
 // short coding bands. Lives in this package (not internal/dec, where
 // XminScale's own calibration lives) purely for direct access to the
-// unexported blockShort/MDCTGranuleBlock/reorderShort/pcmWindowCenterOffset
+// unexported blockShort/reorderShort/pcmWindowCenterOffset
 // symbols the short-block DSP chain needs; the independence property that
 // matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
 // freeze is not tautological) is preserved identically.
@@ -1218,8 +1218,11 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 	total := pcmWindowCenterOffset + (psyXrCalibrationShortWarmup+psyXrCalibrationShortGranules+1)*576
 	pcm := gen(sr, total)
 
-	var fb Filterbank
-	var prev, cur [18][32]float64
+	samples := make([]float32, HistoryLen+len(pcm)-pcmWindowCenterOffset) // zeros, then granule 0 on
+	for i, v := range pcm[pcmWindowCenterOffset:] {
+		samples[HistoryLen+i] = float32(v)
+	}
+	var prev, cur [576]float32
 	var xrRaw, xr [576]float64
 	var psy PsyModel
 	psy.Reset(srIndex)
@@ -1227,13 +1230,8 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 
 	var sumXr, sumEn [39]float64
 	for g := range psyXrCalibrationShortWarmup + psyXrCalibrationShortGranules {
-		var in [576]float64
-		for i := range 576 {
-			in[i] = pcm[pcmWindowCenterOffset+g*576+i] * PCMScale
-		}
-		fb.AnalyzeGranule(in[:], &cur)
-		FlipOddSubbands(&cur)
-		MDCTGranuleBlock(&prev, &cur, &xrRaw, blockShort)
+		AnalyzeSubbands((*[HistoryLen + 576]float32)(samples[g*576:]), &cur)
+		MDCTGranule(&prev, &cur, blockShort, &xrRaw)
 		prev = cur
 		reorderShort(&xrRaw, &xr, swidths)
 
@@ -1293,7 +1291,7 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 // 3-sample-rate x 2-program grid of STATIONARY content), generalized to
 // short coding bands. Lives in this package (not internal/dec, where
 // XminScale's own calibration lives) purely for direct access to the
-// unexported blockShort/MDCTGranuleBlock/reorderShort/pcmWindowCenterOffset
+// unexported blockShort/reorderShort/pcmWindowCenterOffset
 // symbols the short-block DSP chain needs; the independence property that
 // matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
 // freeze is not tautological) is preserved identically.

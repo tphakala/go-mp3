@@ -1,108 +1,60 @@
 package enc
 
-// PCMScale is the input scaling from float32 [-1,1] PCM into the spectral
-// domain the (minimp3-parity, hence ISO-parity) decoder expects. Measured
-// by the Task 2 reconstruction gate (internal/dec/encx_filterbank_test.go,
-// TestReconstructionGate): the brief predicted 32768, reasoning that
-// mp3dScalePcm's final /32768 division needed to be pre-cancelled on the
-// analysis side. The measurement disagreed: with PCMScale=32768 the
-// round-trip chain gain came out at 65536.52 (2^16, not 1), which means the
-// analysis (this package's window/matrix pair) plus synthesis
-// (mp3dSynthGranule) round trip already carries an intrinsic gain of about
-// 2.0 even before mp3dScalePcm's /32768 is folded in. 32768 * 2.0 / 65536 =
-// 1, so the correct pre-scale is 32768/65536 = 0.5, not 32768; that
-// intrinsic factor of 2 most likely traces to the analysis matrix producing
-// values on a scale the decoder's dequantized-spectral-domain synthesis
-// input does not otherwise carry (this port bypasses MDCT/dequantization
-// entirely, so there is no independent scaling stage to absorb it). 0.5
-// converges the measured gain to 1.0 within the 1% granule-consistency
-// check TestReconstructionGate enforces; see that test for the frozen
-// fbChainGain and fbChainDelay this value was calibrated against.
+// PCMScale scales [-1,1] PCM so that the analysis filterbank followed by the
+// decoder's synthesis filterbank (mp3dSynthGranule and its final scaling by
+// 1/32768) has unity gain: the pair has a gain of 2 of its own.
+// TestReconstructionGate in internal/dec pins it.
 const PCMScale = 0.5
 
-// Filterbank is the per-channel 32-band polyphase analysis filterbank
-// (ISO/IEC 11172-3, Annex C, section 3-C.1.3 "Analysis Subband Filter"): a
-// 512-sample sliding window, the C analysis window (fbWindow), and the
-// 32x64 cosine matrix (fbMatrix).
-//
-// Exported: the task brief's illustrative interface listed this type and
-// its methods unexported (Task 3, same package, was the only stated
-// consumer), but the same brief also requires the reconstruction gate to
-// live in internal/dec (package dec, a different package) and import
-// internal/enc to drive it. Go visibility is package-scoped regardless of
-// test-file status, so an external package's test cannot reach an
-// unexported type or method; exporting Filterbank/AnalyzeGranule/PCMScale
-// is the only way to satisfy that requirement. Reset is exported too, for
-// the Encoder (a later task) to call, not because the cross-package test
-// needs it. The package stays under internal/, so nothing leaks outside
-// this module.
-type Filterbank struct {
-	// h holds the 512-sample register twice: h[q] == h[q+512] for every q
-	// in [0, 512), so the register, newest sample first, is the contiguous
-	// h[pos:pos+512] and advancing it moves no data.
-	h [1024]float64
-	// pos is the start of the register in h: a multiple of 32 in [0, 480],
-	// moving down by 32 (mod 512) per step. shiftIn's slices rely on that
-	// range.
-	pos int
-}
+// HistoryLen is the number of samples AnalyzeSubbands takes in front of a
+// granule.
+const HistoryLen = 481
 
-// Reset clears the register, as at the start of a fresh stream. It is the
-// stream-restart hook the Encoder calls between streams, mirroring
-// dec.Decoder.Reset.
-func (fb *Filterbank) Reset() {
-	*fb = Filterbank{}
-}
-
-// AnalyzeGranule consumes 576 input samples (one granule) for one channel
-// and produces 18 blocks of 32 subband samples: out[t][b] is subband b at
-// subband-sample time t. in has length 576; samples are already scaled by
-// PCMScale by the caller.
+// AnalyzeSubbands runs the 32-band polyphase analysis filterbank (ISO/IEC
+// 11172-3, Annex C, section 3-C.1.3 "Analysis Subband Filter") over one granule
+// of one channel: sub[t*32+b] is subband b at subband-sample time t.
 //
-// Float discipline: window's product, z[i] = float64(x[i] * fbWindow[i]),
-// feeds a store into z[i], not an adjacent +/-, so its float64() wrap is not
-// a fusion barrier; this was verified empirically (GOARCH=arm64 go build
-// -gcflags=-S produces byte-identical codegen for that line with or without
-// the wrap). The wrap is kept anyway, as defensive uniformity across the
-// package rather than a correctness requirement. partialSums and matrixStep
-// are build specific (filterbank_simd.go, filterbank_noasm.go); each keeps
-// every output's sum starting at +0.0 and running in ascending index order
-// with unfused products, which is what makes the result identical on amd64
-// and arm64 and in both builds. TestFilterbankParity pins that against a
-// step-by-step reference.
-func (fb *Filterbank) AnalyzeGranule(in []float64, out *[18][32]float64) {
-	var z [512]float64
-	var y [64]float64
+// hist holds the samples, oldest first: hist[HistoryLen:] is the granule, the
+// 480 samples before it are the ones its first windows reach back to (zeros at
+// the start of a stream), and hist[0] is unused but must be finite, because the
+// kernel multiplies it by 0. The filterbank keeps no state of its own. The
+// samples are in [-1, 1]; the coefficients carry PCMScale.
+//
+// Exported, like MDCTGranule, for the tests in internal/dec that
+// check the forward transforms against the decoder's inverses.
+func AnalyzeSubbands(hist *[HistoryLen + 576]float32, sub *[576]float32) {
+	var folded [576]float32
 	for t := range 18 {
-		fb.shiftIn((*[32]float64)(in[t*32 : t*32+32]))
-		fb.window(&z)
-		partialSums(&z, &y)
-		matrixStep(&y, &out[t])
+		fbFold((*[513]float32)(hist[t*32:]), &fbDown, &fbUp, (*[32]float32)(folded[t*32:]))
 	}
+	fbDCT(&folded, sub)
 }
 
-// shiftIn implements the ISO C.1.3 flow chart's shift step: the 32 newest
-// samples (in) enter the register so the most recent lands first. The
-// register start moves down by 32, so the 480 samples that stay sit right
-// after the new ones without being copied; the 32 new samples are written to
-// both copies, the most recent at h[pos].
-func (fb *Filterbank) shiftIn(in *[32]float64) {
-	p := (fb.pos + 480) & 511
-	fb.pos = p
-	lo := (*[32]float64)(fb.h[p : p+32])
-	hi := (*[32]float64)(fb.h[p+512 : p+544])
-	for k := range 32 {
-		lo[31-k] = in[k]
-		hi[31-k] = in[k]
+// fbDown and fbUp are the analysis window, scaled by PCMScale, in the order
+// fbFold reads it. The matrixing step's cos((2i+1)(j-16)pi/64) takes the partial
+// sums j = 16+k and j = 16-k (mod 64) with the same cosine, up to a sign, so
+// fbFold adds the two into input k of a DCT-III. fbDown holds the window for
+// j = 16+k, whose samples run down in x as k grows, and fbUp the one for the
+// mirror image, whose samples run up: row r of input k meets x[p] with
+// p = (48+k)%64 + 64r, which is window coefficient 512-p. The cosine changes
+// sign where j wraps, at k > 16. Input 0 has no mirror image, and the one
+// coefficient that would lie outside the window stands at x[0] and is 0.
+var fbDown, fbUp = func() (down [512]float32, up [8 * 32]float32) {
+	for p := range down {
+		down[p] = float32(fbWindow[511-p] * PCMScale)
 	}
-}
-
-// window multiplies the shift register by the analysis window, one product
-// per sample, into z (out-pointer form, matching partialSums and matrixStep;
-// issue #31).
-func (fb *Filterbank) window(z *[512]float64) {
-	x := (*[512]float64)(fb.h[fb.pos : fb.pos+512])
-	for i := range 512 {
-		z[i] = float64(x[i] * fbWindow[i])
+	for r := range 8 {
+		for k := 1; k < 32; k++ {
+			p := (48+k)%64 + 64*r
+			if p == 0 {
+				continue
+			}
+			c := fbWindow[512-p] * PCMScale
+			if k > 16 {
+				c = -c
+			}
+			up[r*32+k] = float32(c)
+		}
 	}
-}
+	return down, up
+}()

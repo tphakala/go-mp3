@@ -6,8 +6,7 @@
 // importable across packages.
 //
 // LCG and LCGSigned are golden-pinned: the frozen sha256 goldens in the enc
-// and dec test suites (TestFBGolden, TestMdctGolden, TestHuffmanGolden,
-// TestEncodeGolden, and others) replay these exact sequences byte for byte.
+// and dec test suites (TestHuffmanGolden, TestEncodeGolden, and others) replay these exact sequences byte for byte.
 // The expressions below may never change; doing so would silently change
 // every pinned golden hash and every SNR-floor test that consumes them.
 //

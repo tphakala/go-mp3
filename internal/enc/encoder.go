@@ -136,8 +136,8 @@ func pcmWindowStart(g int) int {
 	return pcmPrevTailLen + g*576 - pcmWindowCenterOffset
 }
 
-// Encoder is a stateful MPEG-1 Layer III encoder: it carries the analysis
-// filterbank shift registers, the MDCT overlap history, and the CBR padding
+// Encoder is a stateful MPEG-1 Layer III encoder: it carries the PCM history
+// of the analysis filterbank, the MDCT overlap history, and the CBR padding
 // accumulator between EncodeFrame calls, so frames from the same stream
 // must be encoded in order with the same Encoder. An Encoder is not safe
 // for concurrent use.
@@ -154,9 +154,11 @@ type Encoder struct {
 	mode         int // 0 = stereo, 3 = single_channel
 	nch          int
 
-	fb   [2]Filterbank      // per-channel analysis filterbank
-	prev [2][18][32]float64 // per-channel MDCT overlap history
-	cur  [18][32]float64    // scratch: one channel's just-analyzed granule
+	// sub holds the subband samples of the last two granules (granule-major,
+	// channel-minor): sub[g] is written when granule g of the frame is analyzed,
+	// and the MDCT overlap history it needs is the other one, which for granule 0
+	// is granule 1 of the frame before.
+	sub [2][2][576]float32
 
 	// xr and xminXr hold every granule-channel's spectrum and calibrated
 	// threshold for the WHOLE frame (granule-major, channel-minor, the same
@@ -167,8 +169,6 @@ type Encoder struct {
 	xr     [2][2][576]float64
 	xminXr [2][2][39]float64 // long fills indices 0..21, the rest stay zero
 
-	in [2][576]float64 // per-granule staging: clamped, PCMScale-scaled samples
-
 	// psyOuts holds every representation's per-granule psy model output
 	// (representation-major, granule-minor) so the M/S decision can
 	// compare all four before the coding path commits to one. Its short-path
@@ -176,29 +176,30 @@ type Encoder struct {
 	// for the frame being coded; elsewhere they are not computed for the
 	// frame and must not be read, so a new reader of them needs that guard
 	// (see analyzeRep).
-	psyWinMS [2][1024]float64 // M (index 0) and S (index 1) windows: butterflied per-granule from pcmHist's L/R slices
+	psyWin   [2][1024]float64 // the two channels' windows from pcmHist, widened
+	psyWinMS [2][1024]float64 // M (index 0) and S (index 1) windows: butterflied per-granule from psyWin
 	psyOuts  [4][2]PsyOut     // [representation][granule] psymodel output
 	xrM, xrS [576]float64     // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)
 	msFrame  bool             // this frame codes M/S joint stereo (mode 01, mode_extension 10)
 
-	// reorderScratch is short-granule DSP's reorderShort destination
-	// buffer (encoder-value scratch, the e.cur/e.xrM/e.xrS precedent):
-	// reorderShort cannot write in place (coding order interleaves the
-	// three windows' slices), so the reordered spectrum lands here first
-	// and is copied back into e.xr[g][ch].
+	// reorderScratch holds a short granule's spectrum in MDCT order:
+	// reorderShort cannot work in place (coding order interleaves the
+	// three windows' slices), so it reads from here and writes e.xr[g][ch].
 	reorderScratch [576]float64
 
 	// pcmHist is the one-frame PCM lookahead's sliding analysis history
-	// (design decision 11), per channel: clamped [-1,1] samples (BEFORE
-	// PCMScale), laid out prevTail(576) + held(1152) + next(1152) =
+	// (design decision 11), per channel: samples as ingest stores them, in
+	// [-1,1], laid out prevTail(576) + held(1152) + next(1152) =
 	// pcmHistLen. prevTail is the granule immediately preceding the held
 	// frame; held is the frame codeFrame is about to code (two granules);
 	// next is the frame just staged by the current EncodeFrame call,
 	// consulted only as lookahead (attack detection for wantShort, and the
-	// re-centered psymodel window's trailing 224 samples for granule 1).
+	// re-centered psymodel window's trailing 224 samples for granule 1). It is
+	// also the filterbank's memory: AnalyzeSubbands reads the 480 samples
+	// before each granule from it.
 	// slidePcmHist advances it by one frame (1152 samples) after every
 	// codeFrame call.
-	pcmHist [2][pcmHistLen]float64
+	pcmHist [2][pcmHistLen]float32
 
 	// held reports whether pcmHist's held region holds a real frame ready
 	// to code: false only before the very first EncodeFrame call, which
@@ -237,7 +238,7 @@ type Encoder struct {
 
 	// bt is this frame's decided block types, granule-major: bt[g][ch].
 	// Decided once per codeFrame call (decision 10's state machine) before
-	// the DSP chain runs, since MDCTGranuleBlock and layoutFor both need it.
+	// the DSP chain runs, since MDCTGranule and layoutFor both need it.
 	bt [2][2]int
 
 	pad         paddingState
@@ -345,9 +346,6 @@ func (e *Encoder) Reset(cfg Config) error {
 	} else {
 		e.mode = 3
 	}
-	for ch := range e.fb {
-		e.fb[ch].Reset()
-	}
 	// Reset every representation's psymodel (repL/repR for the physical
 	// channels, repM/repS for the M/S windows); mono only ever drives repL.
 	for rep := range e.psy {
@@ -401,6 +399,8 @@ func (e *Encoder) Drained() bool { return e.drained }
 // stream. Once the scan passes, every finite sample is clamped to [-1, 1]
 // at ingest, which also guarantees global_gain 255 keeps every quantized
 // line within maxQuant, so loud input cannot drive the quantizer out of range.
+// A channel whose 1152 samples all stay below 2^-29 (-175 dBFS) is encoded as
+// silence for that call (see ingest).
 func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 	if e.poisoned {
 		return dst, ErrInvalidAudio
@@ -461,9 +461,7 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 		// coding (design decision 11: there is no lookahead yet, since
 		// held granule 1's wantNext needs a NEXT frame's granule 0).
 		for ch := range samples {
-			for i := range 1152 {
-				e.pcmHist[ch][pcmPrevTailLen+i] = clamp(float64(samples[ch][i]))
-			}
+			ingest(e.pcmHist[ch][pcmPrevTailLen:], samples[ch])
 		}
 		e.held = true
 		return dst, nil
@@ -473,9 +471,7 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 	// sitting in held since the previous call, now that next supplies its
 	// lookahead.
 	for ch := range samples {
-		for i := range 1152 {
-			e.pcmHist[ch][pcmPrevTailLen+pcmHeldLen+i] = clamp(float64(samples[ch][i]))
-		}
+		ingest(e.pcmHist[ch][pcmPrevTailLen+pcmHeldLen:], samples[ch])
 	}
 	dst = e.codeFrame(dst)
 	e.slidePcmHist()
@@ -559,19 +555,45 @@ func (e *Encoder) layFor(i int) *bandLayout {
 	return layoutFor(e.bt[g][ch], e.srIndex)
 }
 
-// clamp restricts x to [-1, 1], the documented input domain: it bounds
-// |xr| so quantCache.minGain plus the quantizer's maxQuant clamp guarantee
-// every |ix| <= 8206, which the two linbits-13 escape tables (23 and 31)
-// can always represent (maxDirect 15 + 2^13 - 1 = 8206), regardless of how
-// loud the finite input was.
-func clamp(x float64) float64 {
-	if x > 1 {
-		return 1
+// silentPeak is 1/64 of a 24-bit PCM step (-175 dBFS). A channel's call that
+// nowhere reaches it is stored as silence, because the float32 analysis of much
+// weaker input runs into subnormal numbers, which x86 handles in microcode at a
+// cost of a hundred cycles or more per operation. The rule looks at all 1152
+// samples: clearing single ones would cut the zero crossings of a quiet tone
+// and give the rate loop distortion to code. tinySample clears samples of
+// louder input, for the same reason, where they are far below anything the
+// rest of the call leaves audible (the end of a decay).
+const (
+	silentPeak = 0x1p-29
+	tinySample = 0x1p-66
+)
+
+// ingest stores one channel's samples of one EncodeFrame call in dst, limited
+// to [-1, 1], the documented input domain: it bounds |xr| so quantCache.minGain
+// plus the quantizer's maxQuant clamp guarantee every |ix| <= 8206, which the two
+// linbits-13 escape tables (23 and 31) can always represent (maxDirect 15 +
+// 2^13 - 1 = 8206), regardless of how loud the finite input was.
+func ingest(dst, src []float32) {
+	dst = dst[:len(src)]
+	// Magnitudes are compared as bits: without the sign bit, they order like
+	// the numbers, and the sign of the sample costs no branch.
+	one, silent, tiny := math.Float32bits(1), math.Float32bits(silentPeak), math.Float32bits(tinySample)
+	var peak uint32
+	for i, x := range src {
+		sign := math.Float32bits(x) & (1 << 31)
+		mag := math.Float32bits(x) ^ sign
+		peak = max(peak, mag)
+		if mag > one {
+			mag = one
+		}
+		if mag < tiny {
+			sign, mag = 0, 0
+		}
+		dst[i] = math.Float32frombits(sign | mag)
 	}
-	if x < -1 {
-		return -1
+	if peak < silent {
+		clear(dst)
 	}
-	return x
 }
 
 // forceLRForTest, when true, pins codeFrame's DECIDE outcome to L/R
@@ -596,9 +618,8 @@ var forceLRForTest bool
 // granule 0 and 1, next granule 0 and 1) to get this frame's wantShort
 // verdicts, decideBlockTypes turns those into bt[g][ch] (design decision
 // 10), then for each granule and channel the DSP chain
-// (AnalyzeGranule -> FlipOddSubbands -> MDCTGranuleBlock -> save prev ->
-// AliasReduce for long/start/stop, or reorderShort into coding order for
-// short) produces the spectrum, and the four-way psychoacoustic analysis
+// (AnalyzeSubbands -> MDCTGranule, then reorderShort into coding order for a
+// short block) produces the spectrum, and the four-way psychoacoustic analysis
 // runs over the re-centered pcmHist window (design decision 11) to get
 // this granule's masking thresholds and perceptual entropy (analyzeRep).
 // e.xminXr and e.gr.peBits are NOT written here: they are wired from the
@@ -644,26 +665,20 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 
 	// ANALYZE: attack detection and the window-switching decision come
 	// first (design decisions 9/10), since the DSP chain below needs
-	// bt[g][ch] to pick MDCTGranuleBlock's window and reorderShort.
+	// bt[g][ch] to pick MDCTGranule's window and reorderShort.
 	e.analyzeAttacks()
 	e.decideBlockTypes()
 
 	for g := range 2 {
 		for ch := range e.nch {
-			bt := e.bt[g][ch]
-			for i := range 576 {
-				e.in[ch][i] = e.pcmHist[ch][pcmPrevTailLen+g*576+i] * PCMScale
-			}
-
-			e.fb[ch].AnalyzeGranule(e.in[ch][:], &e.cur)
-			FlipOddSubbands(&e.cur)
-			MDCTGranuleBlock(&e.prev[ch], &e.cur, &e.xr[g][ch], bt)
-			e.prev[ch] = e.cur
-			if bt == blockShort {
-				reorderShort(&e.xr[g][ch], &e.reorderScratch, &sfbWidthsShort[e.srIndex])
-				e.xr[g][ch] = e.reorderScratch
+			hist := (*[HistoryLen + 576]float32)(e.pcmHist[ch][pcmPrevTailLen+g*576-HistoryLen:])
+			cur, prev := &e.sub[g][ch], &e.sub[g^1][ch]
+			AnalyzeSubbands(hist, cur)
+			if e.bt[g][ch] == blockShort {
+				MDCTGranule(prev, cur, blockShort, &e.reorderScratch)
+				reorderShort(&e.reorderScratch, &e.xr[g][ch], &sfbWidthsShort[e.srIndex])
 			} else {
-				AliasReduce(&e.xr[g][ch])
+				MDCTGranule(prev, cur, e.bt[g][ch], &e.xr[g][ch])
 			}
 		}
 
@@ -672,13 +687,15 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 		// butterflies the two channels' windows into M/S and analyzes all
 		// four representations. bt is final here, so analyzeRep can leave
 		// out the short analysis wherever nothing will read its outputs.
-		winStart := pcmWindowStart(g)
-		lWin := (*[1024]float64)(e.pcmHist[0][winStart : winStart+1024])
-		e.analyzeRep(repL, g, lWin[:])
+		for ch := range e.nch {
+			for i, v := range e.pcmHist[ch][pcmWindowStart(g):][:1024] {
+				e.psyWin[ch][i] = float64(v)
+			}
+		}
+		e.analyzeRep(repL, g, e.psyWin[0][:])
 		if e.nch == 2 {
-			rWin := (*[1024]float64)(e.pcmHist[1][winStart : winStart+1024])
-			e.analyzeRep(repR, g, rWin[:])
-			butterflyWindows(lWin, rWin, &e.psyWinMS[0], &e.psyWinMS[1])
+			e.analyzeRep(repR, g, e.psyWin[1][:])
+			butterflyWindows(&e.psyWin[0], &e.psyWin[1], &e.psyWinMS[0], &e.psyWinMS[1])
 			e.analyzeRep(repM, g, e.psyWinMS[0][:])
 			e.analyzeRep(repS, g, e.psyWinMS[1][:])
 		}

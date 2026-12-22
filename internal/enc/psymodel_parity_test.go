@@ -17,7 +17,7 @@ import (
 // exactly the reference's places.
 func fillPsySpreadParity(seed *uint64, v []float64, n int, scale float64, inf bool) {
 	for i := range v {
-		v[i] = frontParitySample(seed, i, scale, false)
+		v[i] = frontParitySample(seed, i, scale)
 		if i >= n {
 			v[i] = math.NaN()
 		}

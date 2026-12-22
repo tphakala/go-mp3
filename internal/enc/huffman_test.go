@@ -217,6 +217,21 @@ func TestChooseRegionsExhaustiveDense(t *testing.T) {
 	}
 }
 
+// TestRegionsForPanicsOnOneBand requires regionsFor to refuse a long granule on a
+// layout without a region split instead of returning a coding of 0 bits for lines
+// that are not zero.
+func TestRegionsForPanicsOnOneBand(t *testing.T) {
+	lay := &bandLayout{nBands: 1}
+	lay.width[0] = 576
+	ix := [576]int32{2, 2}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("regionsFor returned a coding for a layout of one band")
+		}
+	}()
+	regionsFor(&ix, partitionSpectrum(&ix), lay, blockLong)
+}
+
 // count1Cost is the oracle for lineScan.count1Bits: the bits of the count1 region
 // of ix under the cheaper of table A and table B, quad by quad, and which table
 // that is (0 = A, 1 = B).

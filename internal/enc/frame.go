@@ -63,13 +63,17 @@ const maxPart23Length = 4095
 // gain 255 and codeGranule's truncation fallback). A window-switching granule
 // always gets the fixed two-table region split the decoder actually implies
 // (ISO 2.4.2.7, design decision 5) rather than the long-block search, whose
-// region counts its side info never carries.
+// region counts its side info never carries. It panics when no layout exists, which
+// takes a long granule on fewer than 2 bands: an empty coding would pass any budget.
 func regionsFor(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockType int) regionInfo {
 	var p codedPairs
 	p.load(ix)
 	p.loadClasses(ix, part, lay)
 	c1Bits, c1Table := p.scan.count1Bits(part)
-	ri, _ := p.regions(part, lay, blockType, c1Bits, c1Table, uncapped)
+	ri, ok := p.regions(part, lay, blockType, c1Bits, c1Table, uncapped)
+	if !ok {
+		panic("enc: regionsFor: the layout has no region split")
+	}
 	return ri
 }
 

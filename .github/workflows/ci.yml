@@ -67,7 +67,7 @@ jobs:
       - run: go test . -run 'TestThroughputGate' -count=1 -p 1 -v -timeout 5m
         env:
           MP3_THROUGHPUT_GATE: '1'
-      # SIMD_DISABLE=all routes simd's quantizer, filterbank, MDCT, FFT stage and spreading kernels to its portable Go path; output must not change.
+      # SIMD_DISABLE=all routes simd's quantizer, filterbank, MDCT, FFT stage and spreading kernels to its portable Go path, and on amd64 the encoder's own AVX2 kernels to their Go references; output must not change.
       - run: go test ./internal/enc -run 'Golden|Quantize|Parity' -timeout 20m
         env:
           SIMD_DISABLE: 'all'

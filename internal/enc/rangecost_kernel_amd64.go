@@ -2,9 +2,12 @@
 
 package enc
 
-import "golang.org/x/sys/cpu"
+import "github.com/tphakala/simd/cpu"
 
-var hasAVX2 = cpu.X86.HasAVX2
+// hasAVX2 selects the AVX2 kernels. simd's check also honours SIMD_DISABLE and
+// stays off on NetBSD, where a signal can lose the upper halves of the YMM
+// registers.
+var hasAVX2 = cpu.X86.AVX2
 
 // subMinReduce returns min over i of a[i]-b[i]. On amd64 it uses the fused AVX2
 // kernel when the CPU has AVX2 (default GOAMD64=v1 does not guarantee it, so the

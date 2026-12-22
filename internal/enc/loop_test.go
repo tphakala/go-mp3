@@ -896,6 +896,45 @@ func TestOuterLoopPatienceStop(t *testing.T) {
 	}
 }
 
+// TestOuterLoopReturnsBestPass requires outerLoop to return its best pass when
+// it ends on a worse one because no violator is fixable any more or because the
+// progress guard found nothing amplified, and to take nothing from the
+// best-pass buffer when no pass was coded. The Encoder shares that buffer
+// between granule-channels, so it then holds another one's coding.
+func TestOuterLoopReturnsBestPass(t *testing.T) {
+	qc := new(quantCache)
+	// Each seed was found by returning the last pass at that exit instead of
+	// the best one and listing the seeds whose result then changed; a change to
+	// the amplification rule needs them found again the same way.
+	for _, tc := range []struct {
+		name                string
+		c                   loopCase
+		gain, part23, iters int
+	}{
+		{"no fixable band left", denseCase(765), 255, 2519, 2},
+		{"progress guard", capCase(47), 229, 4011, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc, iters := tc.c.run(qc)
+			if gc.globalGain != tc.gain || gc.part23Length != tc.part23 || iters != tc.iters {
+				t.Errorf("gain %d part23Length %d iters %d, want %d %d %d", gc.globalGain, gc.part23Length, iters, tc.gain, tc.part23, tc.iters)
+			}
+		})
+	}
+	t.Run("budget 0", func(t *testing.T) {
+		c := denseCase(1)
+		best, _ := c.run(qc)
+		if best.part23Length == 0 {
+			t.Fatal("test setup: the other coding is empty")
+		}
+		gc := granuleCoding{blockType: c.blockType}
+		iters := outerLoop(&c.xr, &c.xmin, 0, c.lay, &gc, &best, qc)
+		if iters != 1 || gc.part23Length != 0 || gc.ix != [576]int32{} {
+			t.Errorf("%d iterations and part23Length %d, want 1 and no coding", iters, gc.part23Length)
+		}
+	})
+}
+
 // capSeeds are capCase seeds whose best pass is the last state the loop can
 // reach: every demanding band at its slen cap with scalefac_scale 1.
 var capSeeds = []uint64{1, 2, 3, 4, 6}

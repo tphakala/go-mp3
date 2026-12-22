@@ -200,8 +200,9 @@ func TestThroughputGate(t *testing.T) {
 						throughputAudioSeconds/elapsed.Seconds(), p.floor)
 					return
 				}
-				last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, over the %v budget for the %.2fx realtime floor",
-					p.name, attempt, done, total, elapsed.Round(time.Millisecond), budget.Round(time.Millisecond), p.floor)
+				encoded := float64(done*mp3.FrameSize) / float64(p.cfg.SampleRate)
+				last = fmt.Sprintf("%s: attempt %d aborted: %d of %d frames encoded in %v, partial realtime factor %.2fx, over the %v budget for the %.2fx realtime floor",
+					p.name, attempt, done, total, elapsed.Round(time.Millisecond), encoded/elapsed.Seconds(), budget.Round(time.Millisecond), p.floor)
 				t.Log(last)
 			}
 			t.Errorf("encoder below the realtime floor on every attempt: %s", last)

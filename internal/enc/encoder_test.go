@@ -958,7 +958,7 @@ func TestIngestSilence(t *testing.T) {
 		{"peak just below the floor", []float32{below, -below, 0x1p-40}, []float32{0, 0, 0}},
 		{"negative peak at the floor", []float32{0x1p-40, -0x1p-29, -0x1p-60}, []float32{0x1p-40, -0x1p-29, -0x1p-60}},
 		{"tiny samples of a louder frame", []float32{0.5, 0x1p-66, -0x1p-66, 0x1.fffffep-67, -0x1.fffffep-67}, []float32{0.5, 0x1p-66, -0x1p-66, 0, 0}},
-		{"limits", []float32{1, 1.5, -1, -3e38}, []float32{1, 1, -1, -1}},
+		{"limits", []float32{1, 0x1.000002p+00, 1.5, -1, -3e38}, []float32{1, 1, 1, -1, -1}},
 	} {
 		got := make([]float32, len(tc.src))
 		ingest(got, tc.src)

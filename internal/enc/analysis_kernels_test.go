@@ -41,7 +41,7 @@ func funcName(f any) string {
 func checkAnalysisKernels(t *testing.T, seed *uint64, special bool) {
 	t.Helper()
 	specials := []uint32{0, 1 << 31, 1, 0x80000001, 0x007fffff, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000}
-	const guard = 64 // more than one row of any kernel's output
+	const guard = 64 // eight of the widest vectors, so a batch too many starts inside it
 	for i, goForm := range goAnalysisKernels {
 		sig := reflect.TypeOf(goForm)
 		every := 64.0

@@ -9,7 +9,8 @@ package enc
 // the output is the same on every architecture.
 
 // Row lengths of the model's arrays: the bins of a long and a short window and
-// the partitions of each, padded to whole vectors. The padding is always zero.
+// the partitions of each, padded to whole vectors. Energies, weights and line
+// counts are zero in the padding; the thresholds hold any positive value there.
 const (
 	specLn  = 520
 	specLnS = 136
@@ -38,7 +39,8 @@ const psyNmtDB = 5.5
 
 var psyNoiseRatio = pexp2(-psyNmtDB * psyLog2TenOver10)
 
-// psyWindow and psyWindowShort are the Hann windows, with a mean square of 1.
+// psyWindow and psyWindowShort are the Hann windows with a mean square of 1,
+// times psyScale.
 var psyWindow, psyWindowShort = func() (long [1024]float32, short [256]float32) {
 	const norm = 0x1.a20bd700c2c3ep+00 // sqrt(8/3)
 	for i := range long {

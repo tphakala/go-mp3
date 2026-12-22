@@ -2,12 +2,13 @@ package enc
 
 import (
 	"math"
+	"sort"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// TestQuantizeKnownAnswers checks quantizeGranule against hand-computed
+// TestQuantizeKnownAnswers checks quantizeGranuleGo against hand-computed
 // expecteds: ix[i] = sign(xr) * floor((|xr| * invStep(gg))^0.75 - 0.0946 +
 // 0.5), each row computed independently with math.Pow (not sqrt(x*sqrt(x)),
 // the runtime implementation's substitution; that agreement is
@@ -39,9 +40,9 @@ func TestQuantizeKnownAnswers(t *testing.T) {
 			var xr [576]float64
 			xr[0] = c.xr
 			var ix [576]int32
-			quantizeGranule(&xr, c.gg, &sf, lay, &ix)
+			quantizeGranuleGo(&xr, c.gg, &sf, lay, &ix)
 			if ix[0] != c.want {
-				t.Fatalf("quantizeGranule(xr=%v, gg=%d) = %d, want %d", c.xr, c.gg, ix[0], c.want)
+				t.Fatalf("quantizeGranuleGo(xr=%v, gg=%d) = %d, want %d", c.xr, c.gg, ix[0], c.want)
 			}
 		})
 	}
@@ -50,7 +51,7 @@ func TestQuantizeKnownAnswers(t *testing.T) {
 // TestQuantizePowRef samples magnitudes log-uniformly over 1e-3..1e6 with a
 // fixed LCG (same PCG-style generator as TestMdctGolden, mdct_test.go) and
 // checks sqrt(x*sqrt(x)) against math.Pow(x, 0.75), documenting the runtime
-// substitution quantizeGranule relies on.
+// substitution quantizeGranuleGo relies on.
 //
 // The brief's stated tolerance is 2 ULP, but that does not hold as a
 // per-sample hard bound over a large sweep: sqrt(x*sqrt(x)) and math.Pow(x,
@@ -67,9 +68,9 @@ func TestQuantizeKnownAnswers(t *testing.T) {
 // diverge far more than a few ULP); it is not the tolerance the brief
 // cites.
 //
-// What the brief's parenthetical actually promises, and what quantizeGranule
+// What the brief's parenthetical actually promises, and what quantizeGranuleGo
 // actually depends on, is checked as the hard requirement instead: after
-// adding 0.4054 and truncating to int64 (the same nint step quantizeGranule
+// adding 0.4054 and truncating to int64 (the same nint step quantizeGranuleGo
 // applies), the two formulas' outputs agree on every sample. CI runs the
 // 5,000-sample sweep below on every commit; a separate one-off local sweep
 // (2,000,000 samples with this same generator, not part of CI) also saw
@@ -106,10 +107,10 @@ func TestQuantizePowRef(t *testing.T) {
 
 // TestQuantizeMonotone sweeps gg from 0 to 255 over a 576-line spectrum with
 // magnitudes spanning 1e-3..1e6 (including the region near gg=0 where invStep
-// is astronomically large and quantizeGranule's clamp engages) and requires
+// is astronomically large and quantizeGranuleGo's clamp engages) and requires
 // |ix[i]| to never increase as gg rises, for every line, on every layout and
 // under zero, maximum and random scalefactor states. The exact scan's
-// bisection on monoPairFloor relies on it.
+// search on pairBound relies on it.
 func TestQuantizeMonotone(t *testing.T) {
 	var seed uint64 = 99
 	next := func() float64 {
@@ -120,7 +121,7 @@ func TestQuantizeMonotone(t *testing.T) {
 		for si, sf := range sfs {
 			// Random magnitudes over nine decades, with the special values
 			// (signed zero, subnormals, NaN, infinities, overflowing lines)
-			// pinned at the first lines: the exact scan's bisection needs
+			// pinned at the first lines: the exact scan's search needs
 			// every one of them to be non-increasing in gg too.
 			var xr [576]float64
 			for i := range xr {
@@ -139,9 +140,9 @@ func TestQuantizeMonotone(t *testing.T) {
 			copy(xr[:], specials[:])
 
 			var prev, cur [576]int32
-			quantizeGranule(&xr, 0, &sf, lay, &prev)
+			quantizeGranuleGo(&xr, 0, &sf, lay, &prev)
 			for gg := 1; gg < 256; gg++ {
-				quantizeGranule(&xr, gg, &sf, lay, &cur)
+				quantizeGranuleGo(&xr, gg, &sf, lay, &cur)
 				for i := range 576 {
 					if abs32(cur[i]) > abs32(prev[i]) {
 						t.Fatalf("%s sf%d line %d (xr=%v): |ix| rose from gg=%d to gg=%d: %d -> %d",
@@ -156,7 +157,7 @@ func TestQuantizeMonotone(t *testing.T) {
 
 // rawQuant is an independent, unclamped reference for the quantized
 // magnitude at a given gg, used to test minGlobalGain's boundary without
-// relying on quantizeGranule's own hard clamp (which by design can never
+// relying on quantizeGranuleGo's own hard clamp (which by design can never
 // report a value "exceeding" maxQuant). It reuses invStep's own
 // quantGainBase constant (quantize.go) rather than a duplicated literal,
 // so this oracle cannot silently drift out of sync with the production
@@ -172,7 +173,7 @@ func rawQuant(xrAbs float64, gg int) float64 {
 // TestMinGlobalGain uses a spectrum with a single peak of 5e5 (the rest
 // zero). It checks that the raw (unclamped) quantized magnitude at the
 // returned gg is within maxQuant, that gg-1's raw magnitude would exceed
-// it, and that quantizeGranule agrees: no clamp at gg, clamp engaged
+// it, and that quantizeGranuleGo agrees: no clamp at gg, clamp engaged
 // (ix == maxQuant exactly) at gg-1.
 func TestMinGlobalGain(t *testing.T) {
 	var xr [576]float64
@@ -193,14 +194,14 @@ func TestMinGlobalGain(t *testing.T) {
 	}
 
 	var ix [576]int32
-	quantizeGranule(&xr, gg, &sf, lay, &ix)
+	quantizeGranuleGo(&xr, gg, &sf, lay, &ix)
 	if ix[300] > maxQuant {
-		t.Fatalf("quantizeGranule at gg=%d: ix[300]=%d > maxQuant %d", gg, ix[300], maxQuant)
+		t.Fatalf("quantizeGranuleGo at gg=%d: ix[300]=%d > maxQuant %d", gg, ix[300], maxQuant)
 	}
 
-	quantizeGranule(&xr, gg-1, &sf, lay, &ix)
+	quantizeGranuleGo(&xr, gg-1, &sf, lay, &ix)
 	if ix[300] != maxQuant {
-		t.Fatalf("quantizeGranule at gg-1=%d: ix[300]=%d, want the clamp to engage at %d",
+		t.Fatalf("quantizeGranuleGo at gg-1=%d: ix[300]=%d, want the clamp to engage at %d",
 			gg-1, ix[300], maxQuant)
 	}
 }
@@ -277,10 +278,10 @@ func TestPartitionSpectrum(t *testing.T) {
 	})
 }
 
-// legacyQuantize is a verbatim copy of the Phase 3 quantizeGranule body (no
+// legacyQuantize is a verbatim copy of the Phase 3 quantizeGranuleGo body (no
 // scfState, no per-band step, invStep(gg) applied uniformly to every line):
 // the equivalence reference TestQuantizeScaledKnownAnswers checks the
-// generalized quantizeGranule against, under the zero scfState.
+// generalized quantizeGranuleGo against, under the zero scfState.
 func legacyQuantize(xr *[576]float64, gg int, ix *[576]int32) {
 	is := invStep(gg)
 	for i := range 576 {
@@ -313,7 +314,7 @@ func TestQuantizeScaledKnownAnswers(t *testing.T) {
 	sf.scf[0] = 1
 	sf.scalefacScale = 1
 	xr[0] = 100
-	quantizeGranule(&xr, quantGainBase, &sf, lay, &ix)
+	quantizeGranuleGo(&xr, quantGainBase, &sf, lay, &ix)
 	if ix[0] != 53 {
 		t.Errorf("scaled quantize: ix[0] = %d, want 53", ix[0])
 	}
@@ -325,7 +326,7 @@ func TestQuantizeScaledKnownAnswers(t *testing.T) {
 		xr[i] = (float64(testsignal.LCG(&seed)) - 0.5) * 1e5
 	}
 	var ixA, ixB [576]int32
-	quantizeGranule(&xr, 180, &zero, lay, &ixA)
+	quantizeGranuleGo(&xr, 180, &zero, lay, &ixA)
 	legacyQuantize(&xr, 180, &ixB) // test-local copy of the Phase 3 body
 	if ixA != ixB {
 		t.Fatal("zero scfState diverges from the Phase 3 quantizer")
@@ -341,7 +342,7 @@ func TestQuantizeScaledKnownAnswers(t *testing.T) {
 		lo += lay.width[s]
 	}
 	xr[lo] = 100
-	quantizeGranule(&xr, quantGainBase, &pf, lay, &ix)
+	quantizeGranuleGo(&xr, quantGainBase, &pf, lay, &ix)
 	if ix[lo] != 53 { // same 100 -> 200 -> 53 arithmetic as above
 		t.Errorf("preflag quantize: ix[%d] = %d, want 53", lo, ix[lo])
 	}
@@ -355,7 +356,7 @@ func TestNoiseGranuleKnownAnswer(t *testing.T) {
 	sf.scf[0] = 1
 	sf.scalefacScale = 1
 	xr[0] = 100
-	quantizeGranule(&xr, quantGainBase, &sf, lay, &ix) // ix[0] = 53
+	quantizeGranuleGo(&xr, quantGainBase, &sf, lay, &ix) // ix[0] = 53
 	var noise [39]float64
 	noiseGranule(&xr, &ix, quantGainBase, &sf, lay, &noise)
 	// dequant = pow43[53] * 2^(-4/4) = 53^(4/3)/2 = 99.535...; noise in
@@ -390,7 +391,7 @@ func TestNoiseDecreasesWithAmplification(t *testing.T) {
 		var ix [576]int32
 		var noise [39]float64
 		gg := minGlobalGain(&xr, &sf, lay)
-		quantizeGranule(&xr, gg, &sf, lay, &ix)
+		quantizeGranuleGo(&xr, gg, &sf, lay, &ix)
 		noiseGranule(&xr, &ix, gg, &sf, lay, &noise)
 		total := 0.0
 		for _, n := range noise {
@@ -413,15 +414,15 @@ func TestMinGlobalGainScaled(t *testing.T) {
 	sf.scf[0] = 10
 	gg := minGlobalGain(&xr, &sf, lay)
 	var ix [576]int32
-	quantizeGranule(&xr, gg, &sf, lay, &ix)
+	quantizeGranuleGo(&xr, gg, &sf, lay, &ix)
 	if ix[0] > maxQuant {
 		t.Fatalf("ix[0] = %d exceeds maxQuant at returned gg", ix[0])
 	}
 	if gg > 0 {
 		sf2 := sf
 		var ix2 [576]int32
-		quantizeGranule(&xr, gg-1, &sf2, lay, &ix2)
-		// quantizeGranule's clamp guarantees ix2[0] <= maxQuant always,
+		quantizeGranuleGo(&xr, gg-1, &sf2, lay, &ix2)
+		// quantizeGranuleGo's clamp guarantees ix2[0] <= maxQuant always,
 		// whether or not gg-1 truly fits, so "does gg-1 fit" has to be
 		// read off the clamp engaging (ix2[0] == maxQuant exactly, the
 		// else branch's fixed value), the same idiom TestMinGlobalGain
@@ -496,7 +497,7 @@ func TestBandExtraQuartersScflessTriple(t *testing.T) {
 	}
 }
 
-// TestQuantizeShortKnownAnswers hand-checks quantizeGranule against a
+// TestQuantizeShortKnownAnswers hand-checks quantizeGranuleGo against a
 // synthetic coding-order xr under a short layout with nonzero
 // subblock_gain: band 4 (sfb 1, window 1 at 44.1kHz) gets
 // scalefacScale=1, scf=0, subblockGain[1]=2, so bandExtraQuarters(4) =
@@ -525,7 +526,7 @@ func TestQuantizeShortKnownAnswers(t *testing.T) {
 	xr[off] = 1000
 
 	var ix [576]int32
-	quantizeGranule(&xr, quantGainBase, &sf, lay, &ix)
+	quantizeGranuleGo(&xr, quantGainBase, &sf, lay, &ix)
 
 	const want = 1423
 	if ix[off] != want {
@@ -541,49 +542,26 @@ func TestQuantizeShortKnownAnswers(t *testing.T) {
 	}
 }
 
-// BenchmarkQuantizeGranule isolates the power-law quantizer's per-granule cost.
-// The dense case (gg = quantGainBase, every line non-zero) is dominated by the
-// two math.Sqrt per line and guards against a regression there; the sparse case
-// (a higher gg that pushes most of the spectrum below the zero boundary, the
-// low-bitrate escalation regime issue #62 targets) exercises the zero fast path.
-// Both are isolated here without the wall-clock noise of a whole frame encode.
-// It measures the build's dispatcher: simd by default, the Go loop under noasm.
-func BenchmarkQuantizeGranule(b *testing.B) {
+// BenchmarkQuantizeAt isolates the rate loop's quantizer: one pass over the
+// prepared lines of a granule at one gain. Its cost does not depend on the
+// lines.
+func BenchmarkQuantizeAt(b *testing.B) {
 	lay := &layoutLong[0]
-	var sf scfState
-	var xr [576]float64
 	seed := uint64(1)
-	for i := range xr {
-		xr[i] = (float64(testsignal.LCG(&seed))*2 - 1) * 2000
-	}
+	xr := probeSpectrum(&seed, 0, 2000)
+	qc := new(quantCache)
+	qc.reset(&xr, lay)
 	var ix [576]int32
-	// dense: gg=quantGainBase makes is~=1, so every line is non-zero, the worst
-	// case for the zero fast path (it must not regress here). sparse: a higher
-	// gg shrinks is until roughly half the spectrum falls below the zero
-	// boundary, the low-bitrate escalation regime the skip targets (issue #62).
-	cases := []struct {
-		name string
-		gg   int
-	}{
-		{"dense", quantGainBase},
-		{"sparse", quantGainBase + 44},
-	}
-	for _, c := range cases {
-		b.Run(c.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				quantizeGranule(&xr, c.gg, &sf, lay, &ix)
-			}
-		})
+	b.ReportAllocs()
+	for b.Loop() {
+		qc.quantizeAt(quantGainBase, &ix)
 	}
 }
 
 // quantizeGranuleGo is the pure-Go whole-granule quantizer the tests compare
 // against: it quantizes xr at global gain gg (0..255) under the scalefactor
 // state sf into ix, one quantizeBandGo call per band at the band's step. The
-// encoder never quantizes a whole granule (it fills the quantCache one band at
-// a time through quantizeBand); the noasm build's quantizeGranule is this, and
-// TestQuantizeGranuleParity gates the default build's against it.
+// encoder's float32 path (quantCache.quantizeAt) must give the same lines.
 func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, ix *[576]int32) {
 	i := 0
 	for sfb := range lay.nBands {
@@ -594,84 +572,41 @@ func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, 
 	}
 }
 
-// quantRefNoSkip is quantizeBandGo's exact per-line body WITHOUT the zero fast
-// path, the reference TestQuantizeZeroSkipExact checks the skip against.
-func quantRefNoSkip(x, is float64) int32 {
-	tt := math.Abs(x) * is
-	v := math.Sqrt(tt * math.Sqrt(tt))
-	var m int32
-	if nint := v + 0.4054; nint <= float64(maxQuant) {
-		m = int32(nint)
-	} else {
-		m = maxQuant
-	}
-	if x < 0 {
-		m = -m
-	}
-	return m
-}
-
-// TestQuantizeZeroSkipExact pins the zero fast path of whichever quantizer the
-// build links, bit-for-bit against the full sqrt chain: simd's proven bound on
-// the default build, quantZeroMax under noasm (the CI noasm job runs it on both
-// arches). Its quantZeroMax < t0 assertion guards the reference. The
-// reference skip is only bit-exact if quantZeroMax sits strictly below the true zero boundary t0 = 0.5946^(4/3), the scaled magnitude
-// at which the full chain first rounds to a nonzero value (v + 0.4054 reaches
-// 1). The test asserts that invariant directly, so a mutation raising
-// quantZeroMax to or past t0 (for example the round value 0.5) reddens it, then
-// sweeps scaled magnitudes and checks quantizeGranule matches quantRefNoSkip on
-// every line: a broad [0.35, 0.65] pass plus a fine pass densely straddling t0,
-// both signs, across global gains 150 to 255 (a range spanning is from about
-// 2^16 down to 2^-10). quantizeGranule and the
-// reference compute the identical t = math.Abs(x)*is, so any divergence would be
-// a line the skip zeroed that the full chain would not (issue #62).
-func TestQuantizeZeroSkipExact(t *testing.T) {
-	lay := &layoutLong[0]
-	var sf scfState
-
-	t0 := math.Pow(0.5946, 4.0/3.0) // ~= 0.4999960
-	if quantZeroMax >= t0 {
-		t.Fatalf("quantZeroMax %v must be < the zero boundary t0 %v", quantZeroMax, t0)
-	}
-
-	sweep := func(lo, step float64) {
-		for gg := 150; gg <= 255; gg++ {
-			is := stepQ(quantGainBase - gg) // sf zero: uniform is across bands
-			var xr [576]float64
-			for i := range xr {
-				tt := lo + float64(i)*step
-				mag := tt / is
-				if i&1 == 0 {
-					mag = -mag
-				}
-				xr[i] = mag
-			}
-			var got [576]int32
-			quantizeGranule(&xr, gg, &sf, lay, &got)
-			for i := range xr {
-				if want := quantRefNoSkip(xr[i], is); got[i] != want {
-					t.Fatalf("gg=%d i=%d xr=%g is=%g: got %d want %d", gg, i, xr[i], is, got[i], want)
-				}
-			}
-		}
-	}
-	sweep(0.35, 0.30/575.0)     // broad: both the skip bound and t0
-	sweep(0.4997, 0.0006/575.0) // fine: densely straddles t0 (~1e-6 step)
-}
-
-// minGlobalGainScan is the upward linear scan minGlobalGain replaced with a
-// binary search, kept as the oracle: the smallest gg in 0..255 whose every
-// band fits, 255 when none does.
-func minGlobalGainScan(xr *[576]float64, sf *scfState, lay *bandLayout) int {
-	var bandMax [39]float64
+// bandMaxima writes each band's largest |xr| into bandMax.
+func bandMaxima(xr *[576]float64, lay *bandLayout, bandMax *[39]float64) {
 	i := 0
 	for sfb := range lay.nBands {
 		m := 0.0
-		for end := i + lay.width[sfb]; i < end; i++ {
-			m = max(m, math.Abs(xr[i]))
+		end := i + lay.width[sfb]
+		for ; i < end; i++ {
+			if a := math.Abs(xr[i]); a > m {
+				m = a
+			}
 		}
 		bandMax[sfb] = m
 	}
+}
+
+// bandMinGain returns the smallest gg (0..254) at which a band whose largest
+// magnitude is bandMax and whose amplification is extra quarter-steps stays
+// within maxQuant, or 255 when none does. Every step of the test is monotone in
+// gg, so a binary search finds it.
+func bandMinGain(bandMax float64, extra int) int {
+	// gg = 255 is returned whether or not it fits, so the search covers 0..254.
+	return sort.Search(255, func(gg int) bool {
+		is := stepQ((quantGainBase - gg) + extra)
+		t := bandMax * is
+		v := math.Sqrt(t * math.Sqrt(t))
+		return !(v+quantRounding > float64(maxQuant))
+	})
+}
+
+// minGlobalGain is the oracle for quantCache.minGain, a linear scan: the
+// smallest gg in 0..255 at which every band's largest line stays within
+// maxQuant under sf, 255 when none does.
+func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
+	var bandMax [39]float64
+	bandMaxima(xr, lay, &bandMax)
 	for gg := range 256 {
 		fits := true
 		for sfb := range lay.nBands {
@@ -710,37 +645,34 @@ func randomScfState(seed *uint64, lay *bandLayout) scfState {
 	return sf
 }
 
-// TestMinGlobalGainMatchesScan requires the binary search to return exactly
-// what the upward scan does, over all six layouts, random scalefactor states
-// and log-uniform spectra, plus spectra whose loudest line sits a few ulps
-// either side of one band's fit threshold at a random gg. The same cache's
-// memoized minGain must agree on every one of them, across a sequence of
+// TestMinGainMatchesScan requires quantCache.minGain to return exactly what the
+// linear scan does, over all six layouts, random scalefactor states and
+// log-uniform spectra, plus spectra whose loudest line sits a few ulps either
+// side of one band's fit threshold at a random gg, across a sequence of
 // scalefactor states served from one reset, and across spectra that change in
 // place at one address (check resets the cache for each new content).
-func TestMinGlobalGainMatchesScan(t *testing.T) {
+func TestMinGainMatchesScan(t *testing.T) {
 	var seed uint64 = 99
 	qc := new(quantCache)
 	check := func(name string, xr *[576]float64, sf *scfState, lay *bandLayout) {
 		t.Helper()
-		want := minGlobalGainScan(xr, sf, lay)
-		if got := minGlobalGain(xr, sf, lay); got != want {
-			t.Fatalf("%s (short=%v nBands=%d): minGlobalGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
-		}
+		want := minGlobalGain(xr, sf, lay)
 		qc.reset(xr, lay)
-		if got := qc.minGain(sf, lay); got != want {
+		qc.setAmp(sf)
+		if got := qc.minGain(); got != want {
 			t.Fatalf("%s (short=%v nBands=%d): minGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
 		}
 	}
 	// checkSequence runs minGain over several scalefactor states on one reset,
-	// so a band's memo slot is filled by one state and read by the others, and
-	// the first state is asked for again once the memo is full.
+	// so each state only rescales the bands the previous one left different.
 	checkSequence := func(name string, xr *[576]float64, states []scfState, lay *bandLayout) {
 		t.Helper()
 		qc.reset(xr, lay)
 		for round := range 2 {
 			for i := range states {
-				want := minGlobalGainScan(xr, &states[i], lay)
-				if got := qc.minGain(&states[i], lay); got != want {
+				want := minGlobalGain(xr, &states[i], lay)
+				qc.setAmp(&states[i])
+				if got := qc.minGain(); got != want {
 					t.Fatalf("%s (short=%v nBands=%d) round %d state %d: minGain = %d, scan = %d", name, lay.short, lay.nBands, round, i, got, want)
 				}
 			}
@@ -763,22 +695,13 @@ func TestMinGlobalGainMatchesScan(t *testing.T) {
 			}
 			check("random spectrum", &xr, &sf, lay)
 
-			// Scalefactor states at the extremes of what the memo indexes
-			// (zero and the maximum amplification, extra = maxExtraQuarters
-			// on a short layout), plus two beyond it that no outerLoop state
-			// produces: past maxExtraQuarters, and below zero.
-			states := make([]scfState, 3, 9)
+			// The states include both extremes of the amplification: none, and
+			// maxExtraQuarters on a short layout.
+			states := make([]scfState, 3, 7)
 			states[0], states[2] = sf, quantizeMaxScf(lay)
 			for range 4 {
 				states = append(states, randomScfState(&seed, lay))
 			}
-			over, under := quantizeMaxScf(lay), scfState{}
-			for b := range over.scf {
-				over.scf[b] = 40
-				under.scf[b] = -1
-			}
-			over.subblockGain = [3]int{9, 12, 14}
-			states = append(states, over, under)
 			checkSequence("random spectrum, state sequence", &xr, states, lay)
 
 			// Put one band's loudest line at the exact fit threshold of a
@@ -807,10 +730,10 @@ func TestMinGlobalGainMatchesScan(t *testing.T) {
 	}
 }
 
-// TestMinGlobalGainEdges pins the cases the search's upper bound decides:
+// TestMinGainEdges pins the cases the gain range's upper end decides:
 // nothing in 0..254 fits (255 comes back whether or not 255 fits), only gg 255
 // fits, and an empty layout.
-func TestMinGlobalGainEdges(t *testing.T) {
+func TestMinGainEdges(t *testing.T) {
 	lay := &layoutLong[0]
 	var sf scfState
 	spectrum := func(v float64) *[576]float64 {
@@ -834,14 +757,12 @@ func TestMinGlobalGainEdges(t *testing.T) {
 	}
 	qc := new(quantCache)
 	for _, c := range cases {
-		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
-			t.Errorf("%s: minGlobalGain = %d, want %d", c.name, got, c.want)
-		}
 		qc.reset(c.xr, c.lay)
-		if got := qc.minGain(&sf, c.lay); got != c.want {
+		qc.setAmp(&sf)
+		if got := qc.minGain(); got != c.want {
 			t.Errorf("%s: minGain = %d, want %d", c.name, got, c.want)
 		}
-		if got := minGlobalGainScan(c.xr, &sf, c.lay); got != c.want {
+		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
 			t.Errorf("%s: oracle scan = %d, want %d (test case is wrong)", c.name, got, c.want)
 		}
 	}

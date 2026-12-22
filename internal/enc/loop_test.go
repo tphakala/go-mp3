@@ -611,10 +611,10 @@ func TestOuterLoopStepsWholeWindow(t *testing.T) {
 	}
 }
 
-// exactStepsOracle is exactSteps computed without the quantization cache:
+// exactStepsOracle is exactSteps computed without the quantCache:
 // each step d below the band's cap rebuilds the state, takes its
 // amplification from bandExtraQuarters, stops at the first step whose row
-// would clip at gg (bandMinGain, not the cache's memo), and measures the
+// would clip at gg (bandMinGain, not quantCache.qMax), and measures the
 // band's noise with the pure-Go quantizer.
 func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
 	lim := slenCap(b, lay) - sf.scf[b]
@@ -657,7 +657,8 @@ func TestExactSteps(t *testing.T) {
 		r := func(n int) int { return int(testsignal.LCG(&s) * float64(n)) }
 		for range 8 {
 			sf := randomScfState(&s, lay)
-			gmin := qc.minGain(&sf, lay)
+			qc.setAmp(&sf)
+			gmin := qc.minGain()
 			if gmin > 254 {
 				continue
 			}

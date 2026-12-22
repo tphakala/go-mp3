@@ -336,7 +336,7 @@ func TestChooseRegionsWithinCap(t *testing.T) {
 
 // TestWriteSpectrumBitsMatchCount runs the real partition -> chooseRegions
 // -> writeSpectrum pipeline (ix is built directly from the LCG, not via
-// quantizeGranule) over LCG-random granules across all three MPEG-1
+// the quantizer) over LCG-random granules across all three MPEG-1
 // rates, and requires writeSpectrum's returned bit count
 // always equals chooseRegions' predicted ri.bits: the two must never
 // diverge, or a real encoder would either overrun its declared part23
@@ -382,7 +382,7 @@ func TestWriteSpectrumBitsMatchCount(t *testing.T) {
 // TestHuffmanGolden freezes the coded bytes of a fixed, LCG-generated
 // granule against a golden SHA-256: a cross-arch determinism gate for the
 // partition -> chooseRegions -> writeSpectrum chain (ix is built directly
-// from the LCG, not via quantizeGranule), the same role
+// from the LCG, not via the quantizer), the same role
 // TestFBGolden/TestMdctGolden play for the DSP front end.
 func TestHuffmanGolden(t *testing.T) {
 	var seed uint64 = 42

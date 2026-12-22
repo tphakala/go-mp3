@@ -126,7 +126,7 @@ func TestPaddingAccumulator(t *testing.T) {
 
 // fullScaleSpectrum builds a 576-line LCG spectrum tapered toward the tail
 // (so partitionSpectrum sometimes finds a nonempty count1/rzero region) but
-// scaled to amp at the low-frequency end, which quantizeGranule and
+// scaled to amp at the low-frequency end, which the quantizer and
 // minGlobalGain can drive arbitrarily close to maxQuant.
 func fullScaleSpectrum(seed *uint64, amp float64) [576]float64 {
 	var xr [576]float64

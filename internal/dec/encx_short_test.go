@@ -78,7 +78,7 @@ func buildShortXr(seed *uint64, amp float64) [576]float64 {
 // looseShortXmin is generous enough (far above any noise a real granule
 // could produce) that outerLoop's very first pass satisfies every band
 // (over == 0 immediately): the granule keeps global_gain's own choice
-// from minGlobalGain and an all-zero scalefactor state (scf,
+// from the minimum gain and an all-zero scalefactor state (scf,
 // subblock_gain, scalefac_scale, preflag all 0). This makes the
 // encoder's per-band amplification intent (bandExtraQuarters) exactly 0
 // for every band of every granule-channel, a deterministic baseline the
@@ -286,7 +286,7 @@ func TestLegalBlockTransition(t *testing.T) {
 // largest magnitude any Huffman table encodes (15 + 2^13 - 1, the
 // linbits-13 escape family's capacity). Reproduced here (a documented
 // ISO/IEC 11172-3 Table B.7 constant, not proprietary decoder logic)
-// because checkSpectralRoundTrip needs to replicate quantizeBand's
+// because checkSpectralRoundTrip needs to replicate quantizeBandGo's
 // exact clamp to independently predict what index the encoder must have
 // produced.
 const maxQuantPin = 8206
@@ -578,7 +578,7 @@ func TestEncShortSubblockGainReadback(t *testing.T) {
 // Granule 0 channel 0 carries the identical asymmetric construction the
 // enc-side test uses: coding band 36 (sfb12, window0, the widest short
 // band, lines [408,464) at 44.1kHz) is a loud LCG-varied anchor that pins
-// minGlobalGain without ever needing its own scalefactor; coding band 16
+// the minimum gain without ever needing its own scalefactor; coding band 16
 // (sfb5, window1, lines [74,82)) is a much quieter LCG-varied signal whose
 // xmin (0.001) sits strictly above the scf+scalefac_scale-only ceiling
 // (0.0013373726902515585, independently measured on the enc side), so

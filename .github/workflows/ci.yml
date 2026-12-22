@@ -67,11 +67,11 @@ jobs:
       - run: go test . -run 'TestThroughputGate' -count=1 -p 1 -v -timeout 5m
         env:
           MP3_THROUGHPUT_GATE: '1'
-      # SIMD_DISABLE=all routes simd's quantizer, FFT stage and spreading kernels
-      # to its portable Go path and, on amd64, turns off internal/enc's own AVX2
-      # kernels, so the filterbank and MDCT run their SSE2 forms; output must
-      # not change.
-      - run: go test ./internal/enc -run 'Golden|Quantize|Parity|KernelDispatch' -timeout 20m
+      # SIMD_DISABLE=all routes simd's line scaling, FFT stage and spreading
+      # kernels to its portable Go path and, on amd64, turns off internal/enc's
+      # own AVX2 kernels, so the filterbank and MDCT run their SSE2 forms and the
+      # others their Go references; output must not change.
+      - run: go test ./internal/enc -run 'Golden|Quant|Parity|KernelDispatch' -timeout 20m
         env:
           SIMD_DISABLE: 'all'
 
@@ -81,13 +81,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both arches again: the noasm build drops the assembly region-cost,
-        # prefix-cost, filterbank and MDCT kernels and the simd quantizer, FFT
-        # stage and spreading kernels for their pure-Go references, and the
-        # encoder goldens must stay bit-exact without the SIMD path just as
-        # they do with it. The same build drops the decoder's SSE2/NEON
-        # synthesis and DCT-II kernels, and the decoder's frozen hashes must
-        # hold without them.
+        # Both arches again: the noasm build drops the assembly quantizer,
+        # pair-bound, region-cost, prefix-cost, filterbank and MDCT kernels and
+        # the simd line scaling, FFT stage and spreading kernels for their
+        # pure-Go references, and the encoder goldens must stay bit-exact
+        # without the SIMD path just as they do with it. The same build drops
+        # the decoder's SSE2/NEON synthesis and DCT-II kernels, and the
+        # decoder's frozen hashes must hold without them.
         # internal/enc and internal/dec are the only packages the tag changes,
         # so the suite is scoped to them.
         runner: [ubuntu-latest, ubuntu-24.04-arm]

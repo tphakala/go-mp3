@@ -536,6 +536,35 @@ func TestPsyCartesianMatchesPolar(t *testing.T) {
 	}
 }
 
+// TestPsyModelReset requires a model that is Reset in the middle of a steady
+// tone to go on as a new one does. The tone continues in phase, so spectra left
+// over from before would predict it, where a new model has nothing to predict
+// from. The channels differ in level, so that the side signal is not silent.
+func TestPsyModelReset(t *testing.T) {
+	granule := func(p *PsyModel, g int) (out [4]PsyOut) {
+		pcm := make([]float64, 1024)
+		sineGen(64, 0.5)(g, pcm)
+		l := samples32(pcm)
+		sineGen(64, 0.2)(g, pcm)
+		p.analyze(l, samples32(pcm), [4]bool{true, true, true, true}, [4]*PsyOut{&out[repL], &out[repR], &out[repM], &out[repS]})
+		return out
+	}
+	for rate, sr := range tstSampleRates {
+		var used, fresh PsyModel
+		used.Reset(0)
+		for g := range 5 { // an odd number: the row of thresholds that Reset fills is then the older one
+			granule(&used, g)
+		}
+		used.Reset(rate)
+		fresh.Reset(rate)
+		for g := 5; g < 8; g++ {
+			if got, want := granule(&used, g), granule(&fresh, g); got != want {
+				t.Fatalf("%d Hz: granule %d after Reset differs from a new model's", sr, g-5)
+			}
+		}
+	}
+}
+
 func TestPsySineUnpredictability(t *testing.T) {
 	// A steady exact-bin sine is perfectly predictable: after two warmup
 	// granules, the unpredictability at the tone's bin must be near 0. White

@@ -83,14 +83,14 @@ func maskingMetrics(noise, xmin *[39]float64, lay *bandLayout) (excess, ratio fl
 // re-expression (design decision 7): raise band w's window by one
 // subblock_gain unit (8 quarter-steps, ISO's dequant formula) and give back
 // the equivalent scf units from every scf-bearing band in the SAME window,
-// so the window's total effective amplification is unchanged except for
-// the extra headroom the new ssg step buys band w. The give-back is
+// so those bands keep their amplification while the window's band without a
+// scalefactor (36 to 38) rises by the whole unit. The give-back is
 // exactly 8/(2*(scalefacScale+1)) scf units per band (2 units at
 // scalefacScale 1, 4 at scalefacScale 0), floored at 0 (a band already
-// below the give-back keeps whatever headroom it has, it does not go
-// negative). amplifyBatch takes it for a short window holding a batch band
-// at its slen cap; it is unit-tested directly, without needing a full
-// outerLoop run to reach this exact state.
+// below the give-back does not go negative, so it rises too). amplifyBatch
+// takes it for a short window holding a batch band at its slen cap; it is
+// unit-tested directly, without needing a full outerLoop run to reach this
+// exact state.
 func escalateSubblockGain(sf *scfState, lay *bandLayout, w int) {
 	win := lay.win[w]
 	sf.subblockGain[win]++
@@ -152,9 +152,8 @@ func checkPending(noise *[39]float64, pending *[39]bool, pendingNoise *[39]float
 // gg, the judged pass's global gain, against the band's xmin (one step at gain
 // 255, where qc is not read). A batch band at its cap with no rung left
 // becomes unfixable. It marks the bands whose noise the next iteration must
-// check in pending (with that noise in pendingNoise), and reports whether it
-// took a subblock_gain step.
-func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout, qc *quantCache, gg int, xmin *[39]float64) (ssg bool) {
+// check in pending (with that noise in pendingNoise).
+func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout, qc *quantCache, gg int, xmin *[39]float64) {
 	switchScale := false
 	if sf.scalefacScale == 0 {
 		for b := range lay.nScf {
@@ -175,7 +174,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 				pending[b], pendingNoise[b] = true, noise[b]
 			}
 		}
-		return false
+		return
 	}
 
 	var winDone [3]bool
@@ -187,7 +186,6 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 			if w := lay.win[b]; !winDone[w] && sf.subblockGain[w] < 7 {
 				escalateSubblockGain(sf, lay, b)
 				winDone[w] = true
-				ssg = true
 			}
 		}
 	}
@@ -204,7 +202,6 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 			unfixable[b] = true
 		}
 	}
-	return ssg
 }
 
 // exactSteps returns how many scalefactor steps d to raise band b (lines
@@ -291,7 +288,10 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // effective per-band amplification (bandExtraQuarters over the coding bands
 // 0..nBands-1) is unchanged from the previous iteration, it breaks. The next
 // pass would code the same state again and then find no fixable violator, so
-// the guard only saves that coding.
+// the guard only saves that coding. A subblock_gain step always counts as a
+// change, because it raises the window's band without a scalefactor; the
+// comparison must therefore cover all nBands bands, since the give-back can
+// cancel the step in every other band of the window.
 //
 // gc is caller-owned working state that every pass overwrites; on return it
 // holds the best pass, if one was coded. best is caller-owned scratch (the
@@ -323,18 +323,13 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 	// their noise just before; this iteration checks them.
 	var pending [39]bool
 	var pendingNoise [39]float64
-	// ssgJustApplied exempts the iteration after a subblock_gain step from the
-	// progress guard: escalateSubblockGain leaves every band's
-	// bandExtraQuarters unchanged by construction, so without the exemption
-	// the guard would end the loop before the freed headroom is spent.
-	ssgJustApplied := false
 
 	for iters = 1; iters <= outerLoopMaxIters; iters++ {
 		var extra [39]int
 		for s := range lay.nBands {
 			extra[s] = sf.bandExtraQuarters(s, lay)
 		}
-		if extra == prevExtra && !ssgJustApplied {
+		if extra == prevExtra {
 			break // strict progress guard: the last iteration changed nothing
 		}
 		prevExtra = extra
@@ -372,7 +367,7 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		if !fixableViolators(&noise, xmin, &unfixable, lay, &take) {
 			break // every remaining violator is unfixable
 		}
-		ssgJustApplied = amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, qc, gc.globalGain, xmin)
+		amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, qc, gc.globalGain, xmin)
 
 		if !lay.short && sf.preflag == 0 && preflagReady(&sf) {
 			sf.preflag = 1

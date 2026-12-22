@@ -562,6 +562,50 @@ func capCase(seed uint64) (c loopCase) {
 	return c
 }
 
+// windowCase builds a short granule whose loudest band is window 0's band
+// without a scalefactor (36), which pins the gain, and whose window 1 has a
+// threshold of 0 in every scalefactor band. No other band has a demand on it.
+func windowCase(seed uint64) (c loopCase) {
+	s := seed*0x9E3779B97F4A7C15 + 11
+	r := func() float64 { return testsignal.LCG(&s) }
+	c.lay, c.blockType, c.budget = layoutFor(blockShort, int(r()*3)), blockShort, 2000+int(r()*2000)
+	amp, off := 1+500*r(), 0
+	for b := range c.lay.nBands {
+		w := c.lay.width[b]
+		c.xmin[b] = 1e30
+		for i := off; i < off+w; i++ {
+			switch {
+			case b == 36:
+				c.xr[i] = 4e6 * (1 + r())
+			case b < 36 && c.lay.win[b] == 1:
+				c.xr[i] = testsignal.LCGSigned(&s) * amp
+				c.xmin[b] = 0
+			}
+		}
+		off += w
+	}
+	return c
+}
+
+// TestOuterLoopStepsWholeWindow requires the loop to go on after a
+// subblock_gain step in a window whose every scalefactor band is demanded.
+// There the give-back cancels the step in all of those bands, so only the
+// window's band without a scalefactor changes its amplification: a progress
+// guard that compared the scalefactor bands alone would end the loop before
+// the pass after the step.
+func TestOuterLoopStepsWholeWindow(t *testing.T) {
+	qc := new(quantCache)
+	for _, seed := range []uint64{177, 185, 268} {
+		c := windowCase(seed)
+		gc := granuleCoding{blockType: c.blockType}
+		var best granuleCoding
+		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		if gc.sf.subblockGain[1] == 0 {
+			t.Errorf("seed %d: subblock_gain = %v, want window 1 raised: the loop ended at its first step", seed, gc.sf.subblockGain)
+		}
+	}
+}
+
 // exactStepsOracle is exactSteps computed without the quantization cache:
 // each step d below the band's cap rebuilds the state, takes its
 // amplification from bandExtraQuarters, stops at the first step whose row
@@ -930,9 +974,7 @@ func TestAmplifyBatchShortWindowStep(t *testing.T) {
 	sf, take, noise := setup(0)
 	var unfixable, pending [39]bool
 	var pendingNoise [39]float64
-	if !amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
-		t.Fatal("amplifyBatch did not report its subblock_gain step")
-	}
+	amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise)
 	if sf.subblockGain != [3]int{1, 0, 0} {
 		t.Errorf("subblock_gain = %v, want [1 0 0]: one step per window per iteration", sf.subblockGain)
 	}
@@ -950,9 +992,7 @@ func TestAmplifyBatchShortWindowStep(t *testing.T) {
 
 	sf, take, noise = setup(7)
 	unfixable, pending = [39]bool{}, [39]bool{}
-	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
-		t.Error("amplifyBatch reported a subblock_gain step in a window at 7")
-	}
+	amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise)
 	if sf.subblockGain[0] != 7 {
 		t.Errorf("subblock_gain = %d, want it left at 7", sf.subblockGain[0])
 	}
@@ -979,9 +1019,7 @@ func TestAmplifyBatchScaleSwitch(t *testing.T) {
 	}
 	var unfixable, pending [39]bool
 	var pendingNoise [39]float64
-	if amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise) {
-		t.Error("the scale switch reported a subblock_gain step")
-	}
+	amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, nil, 255, &noise)
 	if sf.scalefacScale != 1 || sf.scf[0] != 8 || sf.scf[1] != 2 || sf.scf[2] != 3 {
 		t.Errorf("after the switch scale=%d scf=%v, want 1 and [8 2 3 ...]", sf.scalefacScale, sf.scf[:3])
 	}

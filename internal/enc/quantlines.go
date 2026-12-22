@@ -14,7 +14,7 @@ import "math"
 // float32. Its error is far below one quantizer step but not zero, so the rule
 // tests how close it came to a rounding boundary and reports the lines it
 // cannot decide; the caller quantizes those with quantizeBandGo in float64. The
-// result is therefore quantizeBandGo's on every line.
+// result is therefore quantizeBandGo's on every line of a finite spectrum.
 //
 // Why a line that is not reported is right. Let u = 2^-24, V the real value of
 // the power above and N the float64 value quantizeBandGo truncates, which is
@@ -49,7 +49,7 @@ const (
 	// quantKeep is the 1-32u of the test in step 4.
 	quantKeep float32 = 1 - 0x1p-19
 
-	// roundBase rounds a value in [-0.25, 2^23) to the nearest integer, ties to
+	// roundBase rounds a value in [-0.25, 2^22) to the nearest integer, ties to
 	// even, when added to it: float32 has no fraction bits left at 2^23, and the
 	// integer is then in the low bits. No sum here is below quantLo.
 	roundBase float32 = 0x1p23
@@ -93,7 +93,9 @@ var (
 // of sgn, and reports whether some line lies too close to a rounding boundary
 // for float32 to decide; dst is then not to be used (see the comment above).
 // It is the reference the kernels are checked against and the code the other
-// builds run. len(dst) is even and y and sgn are at least as long.
+// builds run. y and sgn are at least as long as dst. No value of y is NaN or
+// negative and step is positive and finite; the kernels are required to agree
+// with this code on such input only.
 func quantizeLinesGo(dst []int32, y, sgn []float32, step float32) (unsure bool) {
 	y, sgn = y[:len(dst)], sgn[:len(dst)]
 	for i := range dst {

@@ -8,7 +8,8 @@ import (
 )
 
 // These are the generic vector steps the rate loop's preparation needs, from
-// simd on this build and in plain Go in lines_noasm.go, with the same bits.
+// simd on this build and in plain Go in lines_noasm.go, with the same bits when
+// src is at least as long as dst and no value is NaN.
 
 // absPow34 writes |src|^(3/4) as sqrt(a*sqrt(a)) in float32.
 func absPow34(dst, src []float32) { f32.AbsPow34(dst, src) }

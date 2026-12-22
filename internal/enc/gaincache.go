@@ -48,8 +48,8 @@ func maxExponent(m float64) int {
 // Lifetime: valid for one outer-loop call. xr is read-only inside it, but the
 // Encoder reuses the same xr array with new contents every frame, which a
 // pointer comparison cannot detect, so reset runs on entry to the outer loop
-// and at every direct codeGranule call site. A cache used with a different xr
-// or lay than the one it was reset for panics.
+// and at every direct codeGranule call site. codeGranule panics on a cache bound
+// to another xr or lay (check); noiseOf and noiseFor trust their caller.
 //
 // It is about 130 kB and lives by value in the Encoder (allocated once, so the
 // steady-state encode stays allocation-free).
@@ -88,6 +88,8 @@ type quantCache struct {
 const maxBandWidth = 192
 
 // reset binds the cache to xr and lay and prepares the spectrum. It keeps hint.
+// xr must be finite: EncodeFrame refuses NaN and Inf samples, and nothing after
+// it checks again.
 func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 	c.xr, c.lay = xr, lay
 	for i, x := range xr {
@@ -108,7 +110,9 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 
 // setAmp scales y for sf's amplifications. Across the iterations of one
 // outer-loop call the state changes in some bands at a time, so only the bands
-// whose amplification moved are scaled again, always from x34.
+// whose amplification moved are scaled again, always from x34. sf must hold values
+// its bitstream fields can carry, which keeps an amplification within
+// maxExtraQuarters.
 func (c *quantCache) setAmp(sf *scfState) {
 	lay, off := c.lay, 0
 	for b := range lay.nBands {
@@ -243,9 +247,10 @@ func (c *quantCache) firstAdmissibleGain(effBudget int) int {
 }
 
 // firstWithin returns the smallest gg in [lo, 254] with bound(gg) <= limit, else
-// 255, for a bound that never increases with gg. It probes hint first and then
-// goes where the last value points: one gain step takes about a twenty-fifth
-// off the bits, so the distance to the limit gives the distance to the answer.
+// 255, for a bound that is never negative and never increases with gg; lo is at
+// most 255. It probes hint first and then goes where the last value points: one
+// gain step takes about a twenty-fifth off the bits, so the distance to the
+// limit gives the distance to the answer.
 // Every probe narrows the interval that holds the answer, so hint and the
 // estimate only decide how many probes it takes; after a few it bisects.
 func firstWithin(lo, hint, limit int, bound func(gg int) int) int {

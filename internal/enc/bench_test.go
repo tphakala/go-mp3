@@ -146,9 +146,8 @@ func tonalSamples(nch int, amp float32) [][]float32 {
 // compares directly against that benchmark's stereo-128k-44100 cases.
 //
 // It exists because most of the other frame benchmarks are escape-heavy: the share of
-// big-values pairs that take the prefix-cost kernels' escape branch (a
-// magnitude above 15, prefixcost_kernel_amd64.s) is, measured on amd64
-// over 20 frames after the warmup:
+// big-values pairs with a magnitude above 15 is, measured on amd64 over 20
+// frames after the warmup:
 //
 //	BenchmarkEscalationFrame stereo-128k-44100        73.0%
 //	BenchmarkEscalationFrame stereo-32k-48000         99.6%

@@ -125,38 +125,36 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 // from there is the linear scan from minGain with its provably failing prefix cut
 // off: same gg, same gc.
 //
-// Each step then quantizes and partitions the spectrum and bounds the
-// Huffman bits from below with part3LowerBound, a cheaper-than-coding and
-// tighter bound (it depends on the partition, which is why it cannot drive the
-// search); the scan evaluates it in two parts, bigValuesLowerBound and then
-// count1Cost, so the count1 cost is computed once for the bound and the
-// search. A step whose bound already exceeds effBudget cannot fit, so the
+// Each step then quantizes and scans the spectrum (codedPairs.load), which gives
+// its partition and count1 bits. Those plus bigValuesFloor are a tighter bound
+// than pairBound (it depends on the partition, which is why it cannot drive the
+// search). A step whose bound already exceeds effBudget cannot fit, so the
 // region search is skipped for it; the result is identical to coding every
 // step. A long-block search is capped at what the step has left for the big
-// values after the count1 region, and chooseRegionsWithin stops costing
+// values after the count1 region, and codedPairs.chooseRegions stops costing
 // splits that cannot fit. gg 255 is never skipped and never capped: it takes
 // the uncapped regionsFor search.
 func searchGlobalGainExact(qc *quantCache, effBudget int, lay *bandLayout, gc *granuleCoding) int {
 	gg := qc.firstAdmissibleGain(effBudget)
 	for {
 		qc.quantizeAt(gg, &gc.ix)
-		gc.part = partitionSpectrum(&gc.ix)
+		qc.pairs.load(&gc.ix)
+		gc.part = qc.pairs.scan.partition()
 		if gg == 255 {
 			gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)
 			return gg
 		}
-		if lb := bigValuesLowerBound(&gc.ix, gc.part, effBudget); lb <= effBudget {
-			c1Bits, c1Table := count1Cost(&gc.ix, gc.part)
-			if lb+c1Bits <= effBudget {
-				if gc.blockType == blockLong {
-					if ri, ok := chooseRegionsWithin(&gc.ix, gc.part, lay, c1Bits, c1Table, effBudget-c1Bits); ok {
-						gc.ri = ri
-						return gg
-					}
-				} else if ri := chooseRegionsWSC1(&gc.ix, gc.part, lay, gc.blockType, c1Bits, c1Table); ri.bits <= effBudget {
+		c1Bits, c1Table := qc.pairs.scan.count1Bits(gc.part)
+		if c1Bits+qc.pairs.bigValuesFloor(gc.part.bigValues) <= effBudget {
+			qc.bandClasses(gg, gc.part)
+			if gc.blockType == blockLong {
+				if ri, ok := qc.pairs.chooseRegions(gc.part, lay, c1Bits, c1Table, effBudget-c1Bits); ok {
 					gc.ri = ri
 					return gg
 				}
+			} else if ri := qc.pairs.fixedRegions(gc.part, lay, gc.blockType, c1Bits, c1Table); ri.bits <= effBudget {
+				gc.ri = ri
+				return gg
 			}
 		}
 		gg++

@@ -15,7 +15,7 @@ func TestPairBoundTables(t *testing.T) {
 	for x := range int32(maxQuant + 1) {
 		for y := range int32(maxQuant + 1) {
 			c := pairCharge(x, y)
-			limit := gotPairMin(x, y)
+			limit := classPairMin[magClassOf(x)][magClassOf(y)]
 			if x <= 1 && y <= 1 {
 				limit = min(limit, int(x+y)+2)
 			}

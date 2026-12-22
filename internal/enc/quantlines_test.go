@@ -2,6 +2,7 @@ package enc
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
@@ -216,6 +217,14 @@ func TestReportedLinesAreRedone(t *testing.T) {
 				t.Fatalf("trial %d gain %d band %d: bandNoiseAt = %v, want %v", trial, gg, b, n, exact)
 			}
 			off += w
+		}
+		var ix [576]int32
+		qc.quantizeAt(gg, &ix)
+		qc.pairs.load(&ix)
+		part := qc.pairs.scan.partition()
+		qc.bandClasses(gg, part)
+		if !slices.Equal(qc.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]) {
+			t.Fatalf("trial %d gain %d: bandClasses differs from the lines' classes", trial, gg)
 		}
 	}
 	if reported < 300 {

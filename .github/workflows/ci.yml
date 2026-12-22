@@ -36,11 +36,9 @@ jobs:
       # Longer than the 10m per-package default: the full `go test ./...`
       # suite is compute-heavy (the Phase 4 encoder's masking-driven
       # escalation in internal/enc, plus internal/dec), so headroom is kept on
-      # shared CI runners across amd64 and arm64. Issue #37's
-      # bigValuesPrefixCost/rangeCost optimization cut the internal/enc
-      # escalation cost, but the suite total is dominated by packages it does
-      # not touch, so the slower shared amd64 runner still measures about
-      # 10-11 min here; 20m (down from 25m) keeps roughly 2x headroom over that.
+      # shared CI runners across amd64 and arm64. The suite total is dominated
+      # by packages other than internal/enc, and the slower shared amd64 runner
+      # measures about 10-11 min here; 20m keeps roughly 2x headroom over that.
       #
       # MP3_QUALITY_BASELINE=1 turns on the quality regression gate
       # (TestQualityBaseline in tools/quality): it re-measures go-mp3's own
@@ -82,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         # Both arches again: the noasm build drops the assembly quantizer,
-        # pair-bound, region-cost, prefix-cost, filterbank and MDCT kernels and
+        # pair-bound, line-scan, region-cost, filterbank and MDCT kernels and
         # the simd line scaling, FFT stage and spreading kernels for their
         # pure-Go references, and the encoder goldens must stay bit-exact
         # without the SIMD path just as they do with it. The same build drops

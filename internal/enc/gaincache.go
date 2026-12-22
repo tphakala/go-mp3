@@ -62,8 +62,12 @@ type quantCache struct {
 	y   [576]float32 // x34 times ampStep[amp[b]], for the band b of the line
 	amp [39]int      // the amplification y holds, in quarter-steps
 
-	// qMax is maxExponent of each band's largest |xr|.
-	qMax [39]int
+	// bandMax is each band's largest |xr| and qMax its maxExponent. top, top34
+	// and topY hold bandMax as sgn, x34 and y hold the lines: bandClasses
+	// quantizes the peaks like lines to learn each band's largest magnitude.
+	bandMax          [39]float64
+	qMax             [39]int
+	top, top34, topY [40]float32
 
 	// noise[b][k] is the quantization noise of band b at exponent index
 	// k = q - qMin, noiseGranule's per-band sum, valid where noiseValid has bit k
@@ -81,7 +85,8 @@ type quantCache struct {
 	// gain the next search probes, never the result, so it survives reset.
 	hint int
 
-	row [maxBandWidth]int32 // bandNoiseAt's lines
+	row   [maxBandWidth]int32 // bandNoiseAt's lines
+	pairs codedPairs          // the last quantization, for the bit counting
 }
 
 // maxBandWidth is the widest coding band of any layout (48 kHz long band 21).
@@ -101,24 +106,28 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 	off := 0
 	for b := range lay.nBands {
 		w := lay.width[b]
-		c.qMax[b] = maxExponent(maxAbs(xr[off : off+w]))
+		m := maxAbs(xr[off : off+w])
+		c.bandMax[b], c.qMax[b], c.top[b] = m, maxExponent(m), float32(m)
 		off += w
 	}
+	absPow34(c.top34[:], c.top[:])
+	c.topY = c.top34
 	c.noiseValid = [39][(qSpan + 63) / 64]uint64{}
 	c.coded = 0
 }
 
-// setAmp scales y for sf's amplifications. Across the iterations of one
-// outer-loop call the state changes in some bands at a time, so only the bands
-// whose amplification moved are scaled again, always from x34. sf must hold values
-// its bitstream fields can carry, which keeps an amplification within
-// maxExtraQuarters.
+// setAmp scales y and the band peaks in topY for sf's amplifications. Across the
+// iterations of one outer-loop call the state changes in some bands at a time, so
+// only the bands whose amplification moved are scaled again, always from the
+// unscaled values. sf must hold values its bitstream fields can carry, which keeps
+// an amplification within maxExtraQuarters.
 func (c *quantCache) setAmp(sf *scfState) {
 	lay, off := c.lay, 0
 	for b := range lay.nBands {
 		w := lay.width[b]
 		if e := sf.bandExtraQuarters(b, lay); e != c.amp[b] {
 			scaleLines(c.y[off:off+w], c.x34[off:off+w], ampStep[e])
+			c.topY[b] = c.top34[b] * ampStep[e]
 			c.amp[b] = e
 		}
 		off += w
@@ -168,6 +177,36 @@ func (c *quantCache) quantizeBand(dst []int32, y []float32, off int, step float3
 	end := off + len(dst)
 	if quantizeLines(dst, y, c.sgn[off:end], step) {
 		quantizeBandGo(dst, c.xr[off:end], stepQ(q))
+	}
+}
+
+// bandClasses fills c.pairs.class with the magClassOf the largest magnitude each
+// band has among the big values of part, for the lines quantizeAt wrote at gg
+// and c.pairs scanned. The quantizer never reverses an order, so a band's largest
+// line stays its largest when quantized, and only the band the big values end
+// in has to be looked at again: past them no line is above 1.
+func (c *quantCache) bandClasses(gg int, part spectrumPartition) {
+	var tops [40]int32
+	n := (c.lay.nBands + 1) &^ 1 // the kernels take even lengths
+	unsure := quantizeLines(tops[:n], c.topY[:n], c.top[:n], expStepHi[quantGainBase-gg-qMin])
+	first := 0
+	for b := range c.lay.nBands {
+		end := first + c.lay.width[b]/2
+		if unsure {
+			quantizeBandGo(tops[b:b+1], c.bandMax[b:b+1], stepQ(quantGainBase-gg+c.amp[b]))
+		}
+		m := tops[b]
+		if end > part.bigValues && m == 1 {
+			m = 0
+			for p := first; p < part.bigValues; p++ {
+				if c.pairs.idx[p] != 0 {
+					m = 1
+					break
+				}
+			}
+		}
+		c.pairs.class[b] = magClassOf(m)
+		first = end
 	}
 }
 

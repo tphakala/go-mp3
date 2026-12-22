@@ -114,9 +114,9 @@ func TestHuffLensSane(t *testing.T) {
 
 // bruteChooseRegions finds the minimum-cost region split independently of
 // chooseRegions' prefix-sum search: running per-table pair-cost sums built
-// straight from pairCost (not bigValuesPrefixCost or rangeCost), every
+// straight from pairCost (not prefixCosts or rangeTable), every
 // (region0Count, region1Count) the ISO bound allows, and the cheapest table of
-// each range with ties to the lowest table number, as rangeCost breaks them.
+// each range with ties to the lowest table number, as rangeTable breaks them.
 func bruteChooseRegions(ix *[576]int32, part spectrumPartition, lay *bandLayout) regionInfo {
 	pb := pairBoundaries(lay, part.bigValues)
 	var cum [32][]int
@@ -188,7 +188,7 @@ func TestChooseRegionsExhaustiveSmall(t *testing.T) {
 
 // TestChooseRegionsExhaustiveDense runs the brute-force comparison on random
 // dense granules over all six layouts, including the 39-band short layouts
-// whose pb and prefixCost indexes reach the end of their [40] dimension (a
+// whose pb and codedPairs indexes reach the end of their [40] dimension (a
 // blockLong-typed granule over them is what TestOuterLoopShortConverges
 // drives). Region counts, table selections, count1 table and total bits must
 // all match.
@@ -217,13 +217,35 @@ func TestChooseRegionsExhaustiveDense(t *testing.T) {
 	}
 }
 
-// TestCount1CostMatchesQuadWalk checks count1Cost against a per-quad walk of
-// count1A and the sign bits (the cost of each table, ties to table A), and the
-// bits it reports against what writeSpectrum emits for the table it picks. A
+// count1Cost is the oracle for lineScan.count1Bits: the bits of the count1 region
+// of ix under the cheaper of table A and table B, quad by quad, and which table
+// that is (0 = A, 1 = B).
+func count1Cost(ix *[576]int32, part spectrumPartition) (bitsCost int, table uint8) {
+	costA, costB := 0, 0
+	for q := range part.count1 {
+		quad := ix[2*part.bigValues+4*q:][:4]
+		signs := 0
+		for _, e := range quad {
+			if e != 0 {
+				signs++
+			}
+		}
+		costA += int(count1A[quadIndex(quad[0], quad[1], quad[2], quad[3])].len) + signs
+		costB += 4 + signs
+	}
+	if costB < costA {
+		return costB, 1
+	}
+	return costA, 0
+}
+
+// TestCount1BitsMatchesQuadWalk checks count1Bits against a per-quad walk of
+// count1A and the sign bits (count1Cost), and the bits it reports against what
+// writeSpectrum emits for the table it picks. A
 // region of one repeated presence pattern isolates each of the 16 table
 // entries; random quads with random signs mix them. Both tables must win in
 // some case.
-func TestCount1CostMatchesQuadWalk(t *testing.T) {
+func TestCount1BitsMatchesQuadWalk(t *testing.T) {
 	var seed uint64 = 99
 	lay := &layoutLong[0]
 	var tableWins [2]int
@@ -232,32 +254,18 @@ func TestCount1CostMatchesQuadWalk(t *testing.T) {
 		var ix [576]int32
 		copy(ix[:], quads)
 		part := spectrumPartition{count1: len(quads) / 4}
-		costA, costB := 0, 0
-		for q := range part.count1 {
-			v, w, x, y := ix[4*q], ix[4*q+1], ix[4*q+2], ix[4*q+3]
-			signs := 0
-			for _, e := range []int32{v, w, x, y} {
-				if e != 0 {
-					signs++
-				}
-			}
-			costA += int(count1A[quadIndex(v, w, x, y)].len) + signs
-			costB += 4 + signs
-		}
-		wantBits, wantTable := costA, uint8(0)
-		if costB < costA {
-			wantBits, wantTable = costB, 1
-		}
-		gotBits, gotTable := count1Cost(&ix, part)
-		if gotBits != wantBits || gotTable != wantTable {
-			t.Fatalf("%s: count1Cost = (%d, %d), want (%d, %d)", name, gotBits, gotTable, wantBits, wantTable)
+		var p codedPairs
+		p.load(&ix)
+		gotBits, gotTable := p.scan.count1Bits(part)
+		if wantBits, wantTable := count1Cost(&ix, part); gotBits != wantBits || gotTable != wantTable {
+			t.Fatalf("%s: count1Bits = (%d, %d), want (%d, %d)", name, gotBits, gotTable, wantBits, wantTable)
 		}
 		tableWins[gotTable]++
 
 		w := bits.NewWriter(nil)
 		ri := regionInfo{count1Table: gotTable}
 		if written := writeSpectrum(&w, &ix, part, ri, lay); written != gotBits {
-			t.Fatalf("%s: writeSpectrum emitted %d bits for table %d, count1Cost says %d", name, written, gotTable, gotBits)
+			t.Fatalf("%s: writeSpectrum emitted %d bits for table %d, count1Bits says %d", name, written, gotTable, gotBits)
 		}
 	}
 
@@ -297,13 +305,13 @@ func TestCount1CostMatchesQuadWalk(t *testing.T) {
 	}
 }
 
-// TestChooseRegionsWithinCap checks chooseRegionsWithin against the brute-force
+// TestChooseRegionsCap checks codedPairs.chooseRegions against the brute-force
 // winner at caps around its big-values cost m: below m no split fits, so it
 // must report no fit; at m (a split that fits exactly), above it and with the
 // never-binding cap it must return the brute-force winner, ties included. The
 // spectra are the dense ones of TestChooseRegionsExhaustiveDense, over every
 // layout, so the pruning sees 22 and 39 bands and sparse and dense tails.
-func TestChooseRegionsWithinCap(t *testing.T) {
+func TestChooseRegionsCap(t *testing.T) {
 	var seed uint64 = 2718
 	scales := []int32{1, 3, 15, 40, 700, maxQuant}
 	for _, lay := range prefixCostLayouts {
@@ -319,7 +327,7 @@ func TestChooseRegionsWithinCap(t *testing.T) {
 				c1Bits, c1Table := count1Cost(&ix, part)
 				m := want.bits - c1Bits
 				for _, capBits := range []int{m - 1, m, m + 1, impossibleCost - 1} {
-					got, ok := chooseRegionsWithin(&ix, part, lay, c1Bits, c1Table, capBits)
+					got, ok := loadPairs(&ix, part, lay).chooseRegions(part, lay, c1Bits, c1Table, capBits)
 					if wantOK := capBits >= m; ok != wantOK {
 						t.Fatalf("nBands=%d scale=%d trial=%d bigValues=%d cap=%d (m=%d): ok=%v, want %v",
 							lay.nBands, scale, trial, part.bigValues, capBits, m, ok, wantOK)
@@ -435,108 +443,13 @@ func sha256Sum(b []byte) []byte {
 	return sum[:]
 }
 
-// prefixCostMatchesRef reports whether the production band-major int32 result
-// got ([k][t], issue #57's transpose) holds, in every valid-table column, the
-// same value as the frozen table-major reference want ([t][k]). Only the
-// validBigTables columns are compared: the invalid slots 4 and 14 deliberately
-// diverge, since production fills them with the all-impossible ramp the SIMD
-// reduction needs while the reference leaves them zero. Comparing across the
-// transpose keeps bigValuesPrefixCostRef frozen and proves the layout change is
-// value-neutral where it matters.
-func prefixCostMatchesRef(got *[40][32]int32, want *[32][40]int) bool {
-	for _, t := range validBigTables {
-		for k := range 40 {
-			if int(got[k][t]) != want[t][k] {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// bigValuesPrefixCostRef is a frozen, never-optimized copy of
-// bigValuesPrefixCost as it stood before issue #37's inner-cost work. It is
-// the golden-neutral oracle for TestBigValuesPrefixCostEquivalence: every
-// optimization of the production function must reproduce this byte for byte.
-// It stays in the original table-major int ([t][k]) layout even after the
-// production function transposed to band-major int32 (issue #57);
-// prefixCostMatchesRef bridges the two over the valid-table columns.
-func bigValuesPrefixCostRef(ix *[576]int32, pb *[40]int, lay *bandLayout, prefixCost *[32][40]int) {
-	for _, t := range validBigTables {
-		bt := bigTables[t]
-		cost := 0
-		p := 0
-		for k := range lay.nBands {
-			end := pb[k+1]
-			for ; p < end; p++ {
-				cost += pairCost(bt, abs32(ix[2*p]), abs32(ix[2*p+1]))
-			}
-			prefixCost[t][k+1] = cost
-		}
-	}
-}
-
-// TestBigValuesPrefixCostEquivalence fuzzes ix across every long and short
-// layout and a spread of magnitude scales, requiring the production
-// bigValuesPrefixCost to equal the frozen reference over every valid-table
-// column (compared across the band-major transpose by prefixCostMatchesRef).
-// The high scales (255, maxQuant) sweep magnitudes continuously
-// through and past the escape threshold, so this catches most divergences.
-// Deterministic coverage of the exact escape boundary and the impossibleCost
-// branch lives in TestBigValuesPrefixCostEscapeBoundary; together they are
-// the bit-exact proof for issue #37's abs-hoist and escape-family-factor
-// refactors, well before the sha256 stream goldens would show a divergence.
-func TestBigValuesPrefixCostEquivalence(t *testing.T) {
-	layouts := []*bandLayout{
-		&layoutLong[0], &layoutLong[1], &layoutLong[2],
-		&layoutShort[0], &layoutShort[1], &layoutShort[2],
-	}
-	var seed uint64 = 20260827
-	next := func() float64 { return testsignal.LCG(&seed) }
-
-	// A spread of scales. testsignal.LCG returns [0,1) and the frac*frac
-	// taper is <= 1, so int32(next()*scale*frac*frac) is strictly below
-	// scale: the low scales stay under the escape threshold and only the high
-	// scales (255, maxQuant) sweep magnitudes through and past it. The exact
-	// boundary values are pinned deterministically in the companion test.
-	scales := []int32{1, 2, 15, 16, 255, maxQuant}
-
-	for li, lay := range layouts {
-		for _, scale := range scales {
-			for trial := range 40 {
-				var ix [576]int32
-				for i := range ix {
-					// Concentrate magnitude low, empty the tail, so
-					// partitionSpectrum yields varied bigValues counts.
-					frac := float64(576-i) / 576
-					v := int32(next() * float64(scale) * frac * frac)
-					if next() < 0.5 {
-						v = -v
-					}
-					ix[i] = v
-				}
-				part := partitionSpectrum(&ix)
-				pb := pairBoundaries(lay, part.bigValues)
-
-				var got [40][32]int32
-				var want [32][40]int
-				bigValuesPrefixCost(&ix, &pb, lay, &got)
-				bigValuesPrefixCostRef(&ix, &pb, lay, &want)
-				if !prefixCostMatchesRef(&got, &want) {
-					t.Fatalf("layout=%d (short=%v) scale=%d trial=%d: bigValuesPrefixCost diverged from frozen reference", li, lay.short, scale, trial)
-				}
-			}
-		}
-	}
-}
-
 // TestEscFamilyTablePartition asserts the hand-written big-value table
 // partitions in huffman.go stay in lockstep with the canonical bigTables /
 // validBigTables definitions in hufftables.go. nonEscBigTables, escFam16Tables/
 // escFam16Linbits, and escFam24Tables/escFam24Linbits are hand-maintained
 // copies with no compiler-enforced link to their sources, so a future reorder
-// or edit could silently desync them; today that is only covered indirectly by
-// TestBigValuesPrefixCostEquivalence. This pins the link directly.
+// or edit could silently desync them; TestRegionCosts covers that only
+// indirectly. This pins the link directly.
 func TestEscFamilyTablePartition(t *testing.T) {
 	// The three partitions must sum to the ISO split: 14 non-escape + 8 + 8.
 	if got := len(nonEscBigTables) + len(escFam16Tables) + len(escFam24Tables); got != len(validBigTables) {
@@ -580,14 +493,12 @@ func TestEscFamilyTablePartition(t *testing.T) {
 	// Non-escape members must be genuine non-escape codebooks: zero linbits and
 	// a populated codes slice (which also rejects the invalid slots 4 and 14,
 	// whose codes are nil).
-	// These three are also bigValuesPrefixCostGo's precondition for calling
-	// pairCostDirect rather than the general pairCost: that half has no escape
-	// handling at all, so a member that grew linbits would be mispriced
-	// silently, and dim < 1 would make its maxDirect negative.
+	// pairRows holds one cost per pair for these tables, so a member that grew
+	// linbits would be mispriced silently.
 	for _, tbl := range nonEscBigTables {
 		bt := bigTables[tbl]
 		if bt.linbits != 0 {
-			t.Errorf("nonEscBigTables table %d: linbits=%d, want 0 (pairCostDirect cannot escape)", tbl, bt.linbits)
+			t.Errorf("nonEscBigTables table %d: linbits=%d, want 0 (pairRows has no room for an escape)", tbl, bt.linbits)
 		}
 		if len(bt.codes) == 0 {
 			t.Errorf("nonEscBigTables table %d: empty codes slice", tbl)
@@ -618,58 +529,7 @@ func TestEscFamilyTablePartition(t *testing.T) {
 	checkFamily("escFam24", &escFam24Tables, &escFam24Linbits, table24Codes)
 }
 
-// pairCostRef is pairCost as it stood before the issue #48 split, transcribed
-// verbatim from main at 8944a7d: one function branching internally on linbits.
-// It exists so the split can be checked against an INDEPENDENT implementation.
-//
-// Checking the halves against pairCost instead would be tautological, because
-// pairCost is now defined as exactly that dispatch and would agree with them
-// however wrong their arithmetic became. The package's other frozen oracle,
-// bigValuesPrefixCostRef, cannot stand in either: it reaches the direct half
-// through pairCost, so production and reference now share that code and a
-// defect inside pairCostDirect cancels out of the comparison.
-//
-// Frozen on purpose. Never edit this to match a future pairCost.
-func pairCostRef(t huffTable, ax, ay int32) int {
-	if t.codes == nil {
-		return impossibleCost
-	}
-	maxDirect := int32(t.dim - 1)
-	ix, iy := ax, ay
-	if t.linbits > 0 {
-		maxVal := maxDirect + (int32(1)<<uint(t.linbits) - 1)
-		if ax > maxVal || ay > maxVal {
-			return impossibleCost
-		}
-		if ix > maxDirect {
-			ix = maxDirect
-		}
-		if iy > maxDirect {
-			iy = maxDirect
-		}
-	} else if ax > maxDirect || ay > maxDirect {
-		return impossibleCost
-	}
-
-	cost := int(t.codes[int(ix)*t.dim+int(iy)].len)
-	if t.linbits > 0 {
-		if ax >= maxDirect {
-			cost += t.linbits
-		}
-		if ay >= maxDirect {
-			cost += t.linbits
-		}
-	}
-	if ax != 0 {
-		cost++
-	}
-	if ay != 0 {
-		cost++
-	}
-	return cost
-}
-
-// pairCostSweep returns the magnitudes TestPairCostMatchesPreSplitReference
+// pairCostSweep returns the magnitudes TestPairCostMatchesWritePair
 // compares over. A hand-written list cannot do this job, because the
 // interesting magnitudes are per-table and a fixed list misses most of them
 // silently: bigTables carries dims 1, 2, 3, 4, 6, 8 and 16, so the
@@ -707,123 +567,25 @@ func pairCostSweep() []int32 {
 	return out
 }
 
-// TestPairCostMatchesPreSplitReference is the bit-exactness guard on the
-// issue #48 split. For every entry of bigTables, including the invalid
-// zero-value slots 4 and 14 that carry nil codes, and every magnitude pair
-// drawn from the derived sweep, the dispatcher and the half it dispatches to
-// must both return exactly what the pre-split implementation returned.
-//
-// The halves are exercised directly, not only through pairCost, because
-// production reaches pairCostDirect without going through the dispatcher at
-// all. Covering all 32 slots is also what reaches each half's nil-codes
-// guard, which no other test in the package can touch: every other caller
-// iterates validBigTables or nonEscBigTables, and both exclude slots 4 and 14.
-func TestPairCostMatchesPreSplitReference(t *testing.T) {
+// TestPairCostMatchesWritePair requires pairCost to be the bits writePair emits
+// for every pair a table can code, and impossibleCost for every other one,
+// whether a magnitude is beyond the table or the slot has no codes (4 and 14).
+func TestPairCostMatchesWritePair(t *testing.T) {
 	mags := pairCostSweep()
-	for ti := range bigTables {
-		bt := bigTables[ti]
+	for ti, bt := range bigTables {
+		top := int32(bt.dim-1) + int32(1)<<uint(bt.linbits) - 1
 		for _, ax := range mags {
 			for _, ay := range mags {
-				want := pairCostRef(bt, ax, ay)
+				want := impossibleCost
+				if bt.codes != nil && max(ax, ay) <= top {
+					w := bits.NewWriter(nil)
+					writePair(&w, bt, ax, -ay)
+					want = w.BitsWritten()
+				}
 				if got := pairCost(bt, ax, ay); got != want {
-					t.Fatalf("table %d, pair (%d,%d): pairCost = %d, pre-split reference = %d", ti, ax, ay, got, want)
-				}
-				got := pairCostDirect(bt, ax, ay)
-				if bt.linbits > 0 {
-					got = pairCostEsc(bt, ax, ay)
-				}
-				if got != want {
-					t.Fatalf("table %d, pair (%d,%d): half = %d, pre-split reference = %d", ti, ax, ay, got, want)
+					t.Fatalf("table %d, pair (%d,%d): pairCost = %d, want %d", ti, ax, ay, got, want)
 				}
 			}
-		}
-	}
-
-	// Each half's nil-codes guard IS reached through bigTables, since it is
-	// the first statement of both halves and slots 4 and 14 carry nil codes.
-	// What no bigTables pair can do is DETECT its removal: those slots are
-	// zero values, so with the guard gone dim == 0 makes maxDirect -1 and the
-	// magnitude test returns impossibleCost for every magnitude anyway.
-	// Deleting either guard therefore leaves the whole package green, which
-	// reads as dead code and invites exactly that deletion. Pin them here
-	// with synthetic tables that pair nil codes with a usable dim, where the
-	// magnitude test would pass, so each guard answers for the total contract
-	// pairCostRef states rather than for today's table data.
-	nilDirect := huffTable{dim: 1}
-	if got := pairCostDirect(nilDirect, 0, 0); got != impossibleCost {
-		t.Errorf("pairCostDirect(nil codes, 0, 0) = %d, want impossibleCost %d", got, impossibleCost)
-	}
-	nilEsc := huffTable{dim: escTableDim, linbits: 5}
-	if got := pairCostEsc(nilEsc, 0, 0); got != impossibleCost {
-		t.Errorf("pairCostEsc(nil codes, 0, 0) = %d, want impossibleCost %d", got, impossibleCost)
-	}
-	if got := pairCost(nilEsc, 0, 0); got != impossibleCost {
-		t.Errorf("pairCost(nil codes, 0, 0) = %d, want impossibleCost %d", got, impossibleCost)
-	}
-}
-
-// TestBigValuesPrefixCostEscapeBoundary deterministically exercises the
-// escape-table code paths that the fuzz test above only reaches incidentally.
-// testsignal.LCG returns [0,1), so the fuzz draws magnitudes strictly below
-// its scale and its scale=15/16 regimes top out at 14/15, never reliably
-// tripping the escape flag or the impossibleCost branch. This test pins exact
-// magnitudes that straddle every relevant boundary so the escape-family
-// factoring is proven bit-identical to the frozen reference on the values it
-// actually hinges on:
-//
-//	14           below the escape threshold: direct codeword, no linbits addend
-//	15           the boundary: index clamped to 15 AND the linbits addend applies
-//	16, 17, 18   at and just over escFam16 linbits=1 maxVal (16): representable, then impossibleCost
-//	30, 31, 32   straddle the linbits=4 maxVal (30) for both families
-//	255, 256     representable only by the higher-linbits members
-//	maxQuant     exactly the linbits=13 maxVal (8206): the representability ceiling
-func TestBigValuesPrefixCostEscapeBoundary(t *testing.T) {
-	mags := []int32{14, 15, 16, 17, 18, 30, 31, 32, 63, 255, 256, maxQuant}
-
-	var ix [576]int32
-	for i, m := range mags {
-		// Alternate the sign of the first slot to also exercise the sign-bit
-		// additions; both slots of the pair carry a boundary magnitude.
-		v := m
-		if i%2 == 1 {
-			v = -v
-		}
-		ix[2*i] = v
-		ix[2*i+1] = m
-	}
-	// Symmetric pairs alone cannot discriminate accumEscFamilyCost's
-	// "neither magnitude escapes" conjunction from a disjunction: with both
-	// slots equal, `ax < 15 && ay < 15` and `ax < 15 || ay < 15` agree on
-	// every pair. Append MIXED pairs, one slot below the escape marker and
-	// one at or above it, in both orders, so a conjunction silently weakened
-	// to a disjunction prices the escaping slot's linbits at zero and
-	// diverges from the frozen reference.
-	mixed := [][2]int32{{14, 15}, {15, 14}, {14, maxQuant}, {-maxQuant, 14}}
-	for j, mp := range mixed {
-		ix[2*(len(mags)+j)] = mp[0]
-		ix[2*(len(mags)+j)+1] = mp[1]
-	}
-	nPairs := len(mags) + len(mixed)
-	// The tail stays zero, so partitionSpectrum classifies these magnitudes
-	// (all > 1) as big values rather than count1/rzero. Guard that setup
-	// assumption so this test fails loudly if it ever stops covering them.
-	part := partitionSpectrum(&ix)
-	if part.bigValues < nPairs {
-		t.Fatalf("setup: bigValues %d < %d, boundary pairs not all in the big-values region", part.bigValues, nPairs)
-	}
-
-	layouts := []*bandLayout{
-		&layoutLong[0], &layoutLong[1], &layoutLong[2],
-		&layoutShort[0], &layoutShort[1], &layoutShort[2],
-	}
-	for _, lay := range layouts {
-		pb := pairBoundaries(lay, part.bigValues)
-		var got [40][32]int32
-		var want [32][40]int
-		bigValuesPrefixCost(&ix, &pb, lay, &got)
-		bigValuesPrefixCostRef(&ix, &pb, lay, &want)
-		if !prefixCostMatchesRef(&got, &want) {
-			t.Fatalf("lay.short=%v: bigValuesPrefixCost diverged from frozen reference on escape-boundary magnitudes", lay.short)
 		}
 	}
 }

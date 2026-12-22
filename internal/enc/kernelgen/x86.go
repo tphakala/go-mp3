@@ -60,7 +60,48 @@ func (x x86) operand(addr string, aligned bool) string {
 }
 
 func (x x86) arith(o op, a int, src string, dst int) string {
-	return x.ins(map[op]string{opAdd: "ADDPS", opSub: "SUBPS", opMul: "MULPS"}[o], a, src, dst)
+	return x.ins(map[op]string{opAdd: "ADDPS", opSub: "SUBPS", opMul: "MULPS",
+		opDiv: "DIVPS", opMin: "MINPS", opMax: "MAXPS"}[o], a, src, dst)
+}
+
+func (x x86) arithDistinct(op) bool { return false }
+
+func (x x86) unary(o op, src, dst int) string {
+	switch o {
+	case opSqrt:
+		return x.move("SQRTPS", x.reg(src), x.reg(dst))
+	case opExponent:
+		return x.shift("RL", 23, src, dst) + "\n" + x.toFloat(dst)
+	case opFraction: // shift the bits above it out and come back
+		return x.shift("LL", 9, src, dst) + "\n" + x.shift("RL", 9, dst, dst) + "\n" + x.toFloat(dst)
+	case opReverse:
+		if x.avx {
+			return fmt.Sprintf("VPERM2F128 $1, Y%d, Y%[1]d, Y%[2]d\nVPERMILPS $0x1b, Y%[2]d, Y%[2]d", src, dst)
+		}
+		return fmt.Sprintf("PSHUFD $0x1b, X%d, X%d", src, dst)
+	default:
+		panic(fmt.Sprint("x86: unary op ", o))
+	}
+}
+
+// shift shifts each lane left ("LL") or right ("RL").
+func (x x86) shift(dir string, bits, src, dst int) string {
+	if x.avx {
+		return fmt.Sprintf("VPS%sD $%d, Y%d, Y%d", dir, bits, src, dst)
+	}
+	s := fmt.Sprintf("PS%sL $%d, X%d", dir, bits, dst)
+	if src != dst {
+		s = x.copy(src, dst) + "\n" + s
+	}
+	return s
+}
+
+// toFloat converts each lane from a 32-bit integer.
+func (x x86) toFloat(r int) string {
+	if x.avx {
+		return fmt.Sprintf("VCVTDQ2PS Y%d, Y%[1]d", r)
+	}
+	return fmt.Sprintf("CVTPL2PS X%d, X%[1]d", r)
 }
 
 func (x x86) load(addr string, dst int) string  { return x.move("MOVUPS", addr, x.reg(dst)) }
@@ -74,11 +115,11 @@ func (x x86) loadRepeat4(addr string, dst int) string {
 	return x.load(addr, dst)
 }
 
-func (x x86) reverse(src, dst int) string {
+func (x x86) loadSame(addr string, dst int) string {
 	if x.avx {
-		return fmt.Sprintf("VPERM2F128 $1, Y%d, Y%[1]d, Y%[2]d\nVPERMILPS $0x1b, Y%[2]d, Y%[2]d", src, dst)
+		return fmt.Sprintf("VBROADCASTSS %s, Y%d", addr, dst)
 	}
-	return fmt.Sprintf("PSHUFD $0x1b, X%d, X%d", src, dst)
+	return fmt.Sprintf("MOVSS %s, X%d\nSHUFPS $0, X%[2]d, X%[2]d", addr, dst)
 }
 
 func (x x86) zip(high, pairs bool, a, b, dst int) string {

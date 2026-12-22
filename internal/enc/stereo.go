@@ -1,6 +1,6 @@
 package enc
 
-// Stereo representation indexes for the four-way psymodel bank.
+// Stereo representation indexes of the psychoacoustic model.
 const (
 	repL = 0
 	repR = 1
@@ -14,20 +14,8 @@ const (
 // bits per frame.
 const msPeMarginBits = 16.0
 
-// butterflyWindows fills the M and S analysis windows from the L and R
-// windows: m[i] = (l[i]+r[i])*sqrtHalf, s[i] = (l[i]-r[i])*sqrtHalf. The
-// sum/difference happens first and the sqrtHalf product is stored, never
-// fed into an addition, so no float64() wrap is needed (and adding one
-// would not change the bits).
-func butterflyWindows(l, r, m, s *[1024]float64) {
-	for i := range l {
-		m[i] = (l[i] + r[i]) * sqrtHalf
-		s[i] = (l[i] - r[i]) * sqrtHalf
-	}
-}
-
-// butterflyXr fills xrM/xrS from the two channels' MDCT spectra, the
-// coding-path butterfly (same arithmetic shape as butterflyWindows).
+// butterflyXr fills the M and S spectra from the two channels' MDCT spectra:
+// m[i] = (l[i]+r[i])*sqrtHalf, s[i] = (l[i]-r[i])*sqrtHalf.
 func butterflyXr(xrL, xrR, xrM, xrS *[576]float64) {
 	for i := range xrL {
 		xrM[i] = (xrL[i] + xrR[i]) * sqrtHalf

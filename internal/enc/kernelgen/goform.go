@@ -13,6 +13,7 @@ func (k *kernel) goForm() string {
 	elem := func(r ref, i int) string {
 		s := fmt.Sprintf("%s[%d", k.params[r.param].name, r.off+i)
 		switch r.step {
+		case 0:
 		case 1:
 			s += "+j"
 		case -1:
@@ -48,6 +49,18 @@ func (k *kernel) goForm() string {
 			define(n, "%s - %s", name(n.args[0]), name(n.args[1]))
 		case opMul:
 			define(n, "float32(%s * %s)", name(n.args[0]), name(n.args[1]))
+		case opDiv:
+			define(n, "%s / %s", name(n.args[0]), name(n.args[1]))
+		case opMin, opMax:
+			o := map[op]string{opMin: "<", opMax: ">"}[n.op]
+			define(n, "float32(%s)", name(n.args[1]))
+			fmt.Fprintf(&b, "if %s %s %s { %[3]s = %[1]s }\n", name(n.args[0]), o, names[n])
+		case opSqrt:
+			define(n, "float32(math.Sqrt(float64(%s)))", name(n.args[0]))
+		case opExponent:
+			define(n, "float32(math.Float32bits(%s) >> 23)", name(n.args[0]))
+		case opFraction:
+			define(n, "float32(math.Float32bits(%s) & (1<<23 - 1))", name(n.args[0]))
 		case opReverse:
 			names[n] = name(n.args[0])
 		case opStore:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"testing"
 )
@@ -28,8 +29,8 @@ func TestCommittedKernelsMatchGenerator(t *testing.T) {
 func TestCheckRefusesUntranslatable(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		n, step int // a step of 0 stands for groups of four, stride apart
-		stride  int
+		n, step int
+		stride  int // if not 0, of a load and a store of groups of four
 		inPlace bool
 		refused bool
 	}{
@@ -40,28 +41,58 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 		{"repeated table, whole batches", 16, repeat4, 0, false, false},
 		{"repeated table, last batch at its start", 12, repeat4, 0, false, false},
 		{"repeated table, last batch inside it", 18, repeat4, 0, false, true},
+		{"one element for all", 18, 0, 0, false, false},
 		{"every other element", 16, 2, 0, false, true},
 		{"groups of four, adjacent", 16, 0, 4, false, false},
 		{"groups of four, in place", 16, 0, 4, true, true},
 	} {
-		func() {
-			defer func() {
-				if refused := recover() != nil; refused != tc.refused {
-					t.Errorf("%s: refused = %v, want %v", tc.name, refused, tc.refused)
-				}
-			}()
-			from, to := "in", "out"
-			if tc.inPlace {
-				to = from
-			}
+		from, to := "in", "out"
+		if tc.inPlace {
+			to = from
+		}
+		got := refuses(func() {
 			k := newKernel("test", tc.n, arr("in", 64), arr("out", 64))
-			if tc.step == 0 {
+			if tc.stride == 0 {
+				k.store(to, 0, k.load(from, 0, tc.step))
+			} else {
 				v := k.load4(from, 0, tc.stride)
 				k.store4(to, 0, tc.stride, v[:])
-			} else {
-				k.store(to, 0, k.load(from, 0, tc.step))
 			}
 			assemble(avx2, k, &constPool{})
-		}()
+		})
+		if got != tc.refused {
+			t.Errorf("%s: refused = %v, want %v", tc.name, got, tc.refused)
+		}
+	}
+}
+
+// refuses reports whether build panics.
+func refuses(build func()) (refused bool) {
+	defer func() { refused = recover() != nil }()
+	build()
+	return false
+}
+
+// TestDescriptionRefusesConstants requires the operations that take constants to
+// refuse those for which the pure-Go form would compute something else.
+func TestDescriptionRefusesConstants(t *testing.T) {
+	k := newKernel("test", 8, arr("in", 8))
+	x, one := k.load("in", 0, 1), k.constant(1)
+	for _, tc := range []struct {
+		name    string
+		build   func()
+		refused bool
+	}{
+		{"zero", func() { k.constant(0) }, false},
+		{"negative zero", func() { k.constant(math.Copysign(0, -1)) }, true},
+		{"rounded to negative zero", func() { k.constant(-1e-300) }, true},
+		{"rounded to infinity", func() { k.constant(1e300) }, true},
+		{"NaN", func() { k.constant(math.NaN()) }, true},
+		{"constant and variable", func() { k.div(one, x) }, false},
+		{"two constants", func() { k.max(one, one) }, true},
+	} {
+		if got := refuses(tc.build); got != tc.refused {
+			t.Errorf("%s: refused = %v, want %v", tc.name, got, tc.refused)
+		}
 	}
 }

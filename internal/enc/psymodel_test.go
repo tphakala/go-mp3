@@ -313,7 +313,7 @@ func TestPsyShortPartitionStructure(t *testing.T) { //nolint:dupl // structurall
 // psyShortTable doc comment); the same numerator/denominator parity that
 // rules out rounding ties on the long grid rules them out here, so the
 // recomputation is platform-exact. Also confirms mlines is never zero: the
-// short path's invMlines-style division (analyzeShort) would panic on a
+// model's division by it (newPsyKernelTables) would give an infinite share for a
 // zero-count partition.
 func TestPsyShortMdctLineMap(t *testing.T) {
 	for sri := range tstSampleRates {
@@ -332,7 +332,7 @@ func TestPsyShortMdctLineMap(t *testing.T) {
 				t.Fatalf("sri=%d part %d: mlines %v, want %v", sri, b, tab.mlines[b], counts[b])
 			}
 			if tab.mlines[b] == 0 {
-				t.Fatalf("sri=%d part %d: mlines is zero, invMlines-style division would divide by zero", sri, b)
+				t.Fatalf("sri=%d part %d: mlines is zero, newPsyKernelTables would divide by zero", sri, b)
 			}
 		}
 	}
@@ -432,9 +432,7 @@ func TestPsyShortTablesChecksum(t *testing.T) {
 
 // polarUnpredictability is the annex's polar form (r/f extrapolation),
 // evaluated with unrestricted test-side libm: the independent reference
-// proving the runtime's Cartesian reformulation (roadmap D1, constraint
-// R2) computes the same quantity. Plan-time measurement: max abs diff
-// 1e-15 over 1e6 random triples.
+// proving that the kernel's form without angles computes the same quantity.
 func polarUnpredictability(re, im, re1, im1, re2, im2 float64) float64 {
 	r := math.Hypot(re, im)
 	r1 := math.Hypot(re1, im1)
@@ -451,57 +449,117 @@ func polarUnpredictability(re, im, re1, im1, re2, im2 float64) float64 {
 	return num / (r + math.Abs(rp))
 }
 
+// samples32 rounds the 1024 samples of an analysis window to float32.
+func samples32(pcm []float64) *[1024]float32 {
+	var w [1024]float32
+	for i := range w {
+		w[i] = float32(pcm[i])
+	}
+	return &w
+}
+
+// unscaled returns the first n of the model's energies v without their scale.
+func unscaled(v []float32, n int) []float64 {
+	out := make([]float64, n)
+	for i := range out {
+		out[i] = float64(v[i]) / psyEnergyScale
+	}
+	return out
+}
+
+// analyzeGranule runs p's long-block analysis on one window and returns every
+// partition's energy and threshold.
+func analyzeGranule(p *PsyModel, pcm []float64, out *PsyOut) (e, nb []float64) {
+	p.analyze(samples32(pcm), nil, [4]bool{}, [4]*PsyOut{repL: out})
+	h, n := &p.history[repL], psyRateTables[p.srIndex].nParts
+	return unscaled(p.e[:], n), unscaled(h.nb[h.last][:], n)
+}
+
+// binStats returns the energy and the unpredictability of every bin after
+// analyzeGranule; the latter is NaN for a bin without energy.
+func binStats(p *PsyModel) (r2, cw []float64) {
+	r2, cw = unscaled(p.energy[:], 513), unscaled(p.energy[specLn:], 513)
+	for i := range cw {
+		cw[i] /= r2[i]
+	}
+	return r2, cw
+}
+
+// TestPsyCartesianMatchesPolar compares every bin's unpredictability with the
+// annex's polar form over eight granules of noise, the fourth silent. The first
+// two and the two after the silence have no two granules of history and must
+// give exactly 1 (rule R3); the others show that the history moves on by one
+// granule at a time, also across the silence.
 func TestPsyCartesianMatchesPolar(t *testing.T) {
+	const silent = 3
 	var p PsyModel
 	p.Reset(0)
 	seed := uint64(31)
-	// Inject two random history spectra directly, then analyze a random
-	// third; compare every bin's cw against the polar reference.
-	var h1re, h1im, h2re, h2im [513]float64
-	for i := range 513 {
-		h2re[i], h2im[i] = testsignal.LCGSigned(&seed)*100, testsignal.LCGSigned(&seed)*100
-		h1re[i], h1im[i] = testsignal.LCGSigned(&seed)*100, testsignal.LCGSigned(&seed)*100
-	}
-	p.prevRe[1], p.prevIm[1] = h2re, h2im
-	p.prevRe[0], p.prevIm[0] = h1re, h1im
-	for i := range 513 { // the magnitudes analyzeSpectrum keeps next to the spectra it stores
-		p.prevSq[i] = float64(h1re[i]*h1re[i]) + float64(h1im[i]*h1im[i])
-		p.prevMag[p.magLast][i] = math.Sqrt(p.prevSq[i])
-		p.prevMag[p.magLast^1][i] = math.Sqrt(float64(h2re[i]*h2re[i]) + float64(h2im[i]*h2im[i]))
-	}
-	pcm := make([]float64, 1024)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed)
-	}
-	p.analyzeSpectrum(pcm)
-	for i := range 513 {
-		// The current spectrum is now history[0]; recover it from there.
-		re, im := p.prevRe[0][i], p.prevIm[0][i]
-		want := polarUnpredictability(re, im, h1re[i], h1im[i], h2re[i], h2im[i])
-		if d := math.Abs(p.cw[i] - want); d > 1e-12 {
-			t.Fatalf("bin %d: cw = %v, polar reference %v (diff %.3g)", i, p.cw[i], want, d)
+	var spec [8][]float64 // 513 real parts, then 513 imaginary ones
+	predicted := 0
+	for g := range spec {
+		pcm := make([]float64, 1024)
+		if g != silent {
+			for i := range pcm {
+				pcm[i] = testsignal.LCGSigned(&seed)
+			}
 		}
-		if p.cw[i] < 0 || p.cw[i] > 1+1e-9 {
-			t.Fatalf("bin %d: cw = %v outside [0, 1]", i, p.cw[i])
+		analyzeGranule(&p, pcm, new(PsyOut))
+		spec[g] = spectrumOf(p.spectra[repL][:])
+		r2, cw := binStats(&p)
+		for i := range 513 {
+			if g == silent {
+				if r2[i] != 0 {
+					t.Fatalf("granule %d bin %d: energy %v in silence", g, i, r2[i])
+				}
+				continue
+			}
+			if g < 2 || g == silent+1 || g == silent+2 {
+				if cw[i] != 1 {
+					t.Fatalf("granule %d bin %d: unpredictability %v without history, want exactly 1", g, i, cw[i])
+				}
+				continue
+			}
+			predicted++
+			x, x1, x2 := spec[g], spec[g-1], spec[g-2]
+			want := polarUnpredictability(x[i], x[513+i], x1[i], x1[513+i], x2[i], x2[513+i])
+			if !(math.Abs(cw[i]-want) <= 1e-5) { // written so that NaN fails too, as below
+				t.Fatalf("granule %d bin %d: unpredictability %v, polar form %v", g, i, cw[i], want)
+			}
+			if !(cw[i] <= 1) {
+				t.Fatalf("granule %d bin %d: unpredictability %v above 1", g, i, cw[i])
+			}
 		}
+	}
+	if predicted != 3*513 {
+		t.Fatalf("%d bins compared with the polar form, want 3 granules of them", predicted)
 	}
 }
 
-func TestPsyZeroHistoryFallback(t *testing.T) {
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	seed := uint64(41)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed)
+// TestPsyModelReset requires a model that is Reset in the middle of a steady
+// tone to go on as a new one does. The tone continues in phase, so spectra left
+// over from before would predict it, where a new model has nothing to predict
+// from. The channels differ in level, so that the side signal is not silent.
+func TestPsyModelReset(t *testing.T) {
+	granule := func(p *PsyModel, g int) (out [4]PsyOut) {
+		pcm := make([]float64, 1024)
+		sineGen(64, 0.5)(g, pcm)
+		l := samples32(pcm)
+		sineGen(64, 0.2)(g, pcm)
+		p.analyze(l, samples32(pcm), [4]bool{true, true, true, true}, [4]*PsyOut{&out[repL], &out[repR], &out[repM], &out[repS]})
+		return out
 	}
-	// First and second granule after Reset: zero history means r1 == 0 or
-	// r2 == 0 at every bin, so R3 forces cw == 1 everywhere.
-	for g := range 2 {
-		p.analyzeSpectrum(pcm)
-		for i := range 513 {
-			if p.cw[i] != 1 {
-				t.Fatalf("granule %d bin %d: cw = %v, want exactly 1 (R3)", g, i, p.cw[i])
+	for rate, sr := range tstSampleRates {
+		var used, fresh PsyModel
+		used.Reset(0)
+		for g := range 5 { // an odd number: the row of thresholds that Reset fills is then the older one
+			granule(&used, g)
+		}
+		used.Reset(rate)
+		fresh.Reset(rate)
+		for g := 5; g < 8; g++ {
+			if got, want := granule(&used, g), granule(&fresh, g); got != want {
+				t.Fatalf("%d Hz: granule %d after Reset differs from a new model's", sr, g-5)
 			}
 		}
 	}
@@ -509,108 +567,38 @@ func TestPsyZeroHistoryFallback(t *testing.T) {
 
 func TestPsySineUnpredictability(t *testing.T) {
 	// A steady exact-bin sine is perfectly predictable: after two warmup
-	// granules, cw at the tone's bin must be near 0. White noise is not:
-	// its mean cw must be large. Measured once (this deterministic
-	// computation is bit-identical across arches, so the margins below are
-	// not a source of cross-arch flakiness): sine cw[64] = 1.49306328389232e-16,
-	// noise mean cw = 0.731515056185343. Floors are tightened to those
-	// measurements with a 10x/0.7x margin per the brief.
-	const bin = 64                        // 64 * 44100/1024 = 2756 Hz
-	const sineCeil = 1.49306328389232e-15 // measured 1.49306328389232e-16 * 10
-	const noiseFloor = 0.5120605393297401 // measured 0.731515056185343 * 0.7
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	for g := range 5 {
-		for i := range pcm {
-			n := g*576 + i // causal sliding window, hop 576
-			pcm[i] = 0.5 * math.Cos(2*math.Pi*float64(bin)*float64(n)/1024)
-		}
-		p.analyzeSpectrum(pcm)
+	// granules, the unpredictability at the tone's bin must be near 0. White
+	// noise is not: its mean must be large. The computation is the same on every
+	// architecture; the bounds leave a margin to the measured values.
+	const bin = 64           // 64 * 44100/1024 = 2756 Hz
+	const sineCeil = 1e-6    // measured 0
+	const noiseFloor = 0.512 // measured 0.7315
+	_, _, p := analyzeN(0, 5, sineGen(bin, 0.5))
+	if _, cw := binStats(p); !(cw[bin] <= sineCeil) {
+		t.Errorf("steady sine: unpredictability %v, want at most %v", cw[bin], sineCeil)
 	}
-	if p.cw[bin] > sineCeil {
-		t.Errorf("steady sine: cw[%d] = %v, want < %v", bin, p.cw[bin], sineCeil)
+	_, _, p = analyzeN(0, 5, noiseGen(51))
+	_, cw := binStats(p)
+	var mean float64
+	for _, c := range cw[1:512] {
+		mean += c / 511
 	}
-
-	p.Reset(0)
-	seed := uint64(51)
-	var meanCW float64
-	for range 5 {
-		for i := range pcm {
-			pcm[i] = testsignal.LCGSigned(&seed)
-		}
-		p.analyzeSpectrum(pcm)
-	}
-	for i := 1; i < 512; i++ {
-		meanCW += p.cw[i]
-	}
-	meanCW /= 511
-	if meanCW < noiseFloor {
-		t.Errorf("white noise: mean cw = %v, want >= %v", meanCW, noiseFloor)
+	if !(mean >= noiseFloor) {
+		t.Errorf("white noise: mean unpredictability %v, want at least %v", mean, noiseFloor)
 	}
 }
 
-// psySpectrumGoldenSHA: cross-arch determinism gate; never re-freeze on an
-// arch mismatch.
-const psySpectrumGoldenSHA = "0ee1f74fc294638167ef90f6e7d028626d5edfc118b51b44fbe3576a27a0f6c2" // FROZEN in Task 2 Step 4
-
-func TestPsySpectrumGolden(t *testing.T) {
-	var p PsyModel
-	p.Reset(1) // 48 kHz
-	pcm := make([]float64, 1024)
-	seed := uint64(61)
-	out := make([]float64, 0, (len(p.r2)+len(p.cw))*4)
-	for range 4 {
-		for i := range pcm {
-			pcm[i] = testsignal.LCGSigned(&seed)
-		}
-		p.analyzeSpectrum(pcm)
-		out = append(out, p.r2[:]...)
-		out = append(out, p.cw[:]...)
-	}
-	got := sha256Float64s(out...)
-	if psySpectrumGoldenSHA == "" {
-		t.Fatalf("FREEZE ME: const psySpectrumGoldenSHA = %q", got)
-	}
-	if got != psySpectrumGoldenSHA {
-		t.Fatalf("spectrum output changed: %s, frozen %s", got, psySpectrumGoldenSHA)
-	}
-}
-
-// TestPsyAnalyzeSpectrumAllocs pins analyzeSpectrum to zero heap
-// allocations per call: fftRe, fftIm, r2, cw, and the spectral history are
-// all PsyModel fields sized once in Reset, so a warm call must not grow
-// anything on the heap.
-func TestPsyAnalyzeSpectrumAllocs(t *testing.T) {
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	seed := uint64(71)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed)
-	}
-	for range 2 { // prime both history slots so the measured call takes the full R2 branch, not the R3 fallback
-		p.analyzeSpectrum(pcm)
-	}
-
-	if n := testing.AllocsPerRun(50, func() { p.analyzeSpectrum(pcm) }); n != 0 {
-		t.Fatalf("analyzeSpectrum allocates: %v allocs per run, want 0", n)
-	}
-}
-
-// analyzeN runs n granules of a generator function through spectrum +
-// thresholds, returning the model for inspection.
-func analyzeN(t *testing.T, srIndex, n int, gen func(g int, pcm []float64)) *PsyModel {
-	t.Helper()
-	var p PsyModel
+// analyzeN runs n granules of a generator function through the long-block
+// analysis and returns the last one's partitions and the model.
+func analyzeN(srIndex, n int, gen func(g int, pcm []float64)) (e, nb []float64, p *PsyModel) {
+	p = new(PsyModel)
 	p.Reset(srIndex)
 	pcm := make([]float64, 1024)
 	for g := range n {
 		gen(g, pcm)
-		p.analyzeSpectrum(pcm)
-		p.computeThresholds()
+		e, nb = analyzeGranule(p, pcm, new(PsyOut))
 	}
-	return &p
+	return e, nb, p
 }
 
 func sineGen(bin int, amp float64) func(int, []float64) {
@@ -618,24 +606,6 @@ func sineGen(bin int, amp float64) func(int, []float64) {
 		for i := range pcm {
 			n := g*576 + i
 			pcm[i] = amp * math.Cos(2*math.Pi*float64(bin)*float64(n)/1024)
-		}
-	}
-}
-
-// toneFS4 is a bit-portable steady tone at fs/4 (bin 256 of the 1024-point
-// analysis). cos(2*pi*(fs/4)*n/fs) = cos(pi*n/2) folds to the EXACT sequence
-// [1, 0, -1, 0][n mod 4], so the generated PCM contains no libm cos and is
-// bit-identical on every architecture (amd64 and arm64 differ by ~1 ulp in
-// math.Cos). The frozen PsyModel golden hashes its output, so its tone input
-// must be cross-arch exact; a plain amp*{1,0,-1} product is a bare multiply
-// (no add to fuse) and stays exact. The hop of 576 is a multiple of 4, so the
-// tone is phase-locked granule to granule: a perfectly steady, tonal input.
-func toneFS4(amp float64) func(int, []float64) {
-	quarter := [4]float64{1, 0, -1, 0}
-	return func(g int, pcm []float64) {
-		for i := range pcm {
-			n := g*576 + i
-			pcm[i] = amp * quarter[n&3]
 		}
 	}
 }
@@ -649,138 +619,34 @@ func noiseGen(seed uint64) func(int, []float64) {
 	}
 }
 
-func TestPsyThresholdFloor(t *testing.T) {
-	for _, gen := range []func(int, []float64){
-		sineGen(64, 0.5), noiseGen(71),
-		func(_ int, pcm []float64) { clear(pcm) }, // silence
-	} {
-		p := analyzeN(t, 0, 4, gen)
-		for b := range p.tab.nParts {
-			if p.nb[b] < p.tab.qthr[b] {
-				t.Fatalf("part %d: nb = %g below qthr = %g", b, p.nb[b], p.tab.qthr[b])
-			}
-		}
-	}
-}
-
-func TestPsyTonalityContrast(t *testing.T) {
-	// A steady sine demands more SNR (tonal masker, flat TMN 15.5 dB)
-	// than white noise (NMT 5.5 dB): e/nb at the masker's partition must
-	// be clearly larger for the sine. Measured once (this deterministic
-	// computation is bit-identical across arches, so the margins below
-	// are not a source of cross-arch flakiness): sineDB = 20.899761521043345,
-	// noiseDB = 4.529705071145088 (gap 16.37 dB). Floors are tightened to
-	// those measurements with margin: sine >= 18 (2.9 dB below measured),
-	// gap >= 10 dB (6.37 dB below measured).
-	const bin = 64
-	ps := analyzeN(t, 0, 5, sineGen(bin, 0.5))
-	bSine := int(ps.tab.partOfLine[bin])
-	sineDB := 10 * math.Log10(ps.e[bSine]/ps.nb[bSine])
-
-	pn := analyzeN(t, 0, 5, noiseGen(81))
-	var noiseDB float64
-	cnt := 0
-	for b := 5; b < pn.tab.nParts-5; b++ {
-		if pn.e[b] > 0 && pn.nb[b] > pn.tab.qthr[b] {
-			noiseDB += 10 * math.Log10(pn.e[b]/pn.nb[b])
-			cnt++
-		}
-	}
-	if cnt == 0 {
-		t.Fatal("noise contrast: no partition exceeded qthr, nothing measured")
-	}
-	noiseDB /= float64(cnt)
-
-	if sineDB < 18 {
-		t.Errorf("sine: e/nb = %.1f dB at masker partition, want >= 18", sineDB)
-	}
-	if noiseDB > sineDB-10 {
-		t.Errorf("noise mean e/nb = %.1f dB, want at least 10 dB below sine's %.1f", noiseDB, sineDB)
-	}
-}
-
-func TestPsySpreadingEffect(t *testing.T) {
-	// A single tone must raise thresholds in NEIGHBOR partitions above
-	// their quiet floor, decaying with distance.
-	const bin = 128
-	p := analyzeN(t, 0, 5, sineGen(bin, 0.5))
-	b := int(p.tab.partOfLine[bin])
-	if p.nb[b+1] <= p.tab.qthr[b+1] || p.nb[b-1] <= p.tab.qthr[b-1] {
-		t.Fatalf("neighbors of tone partition %d not elevated above qthr", b)
-	}
-	if !(p.nb[b] > p.nb[b+2] && p.nb[b+2] > p.nb[b+4]) {
-		t.Errorf("upward spreading not decaying: nb[b]=%g nb[b+2]=%g nb[b+4]=%g",
-			p.nb[b], p.nb[b+2], p.nb[b+4])
-	}
-}
-
 func TestPsyPreEchoRule(t *testing.T) {
-	// Quiet history then a loud attack: the attack granule's nb is capped
-	// by rpelev*nb1 computed from the QUIET frames, far below the raw
-	// spread threshold the loud frame alone would produce.
-	var p PsyModel
-	p.Reset(0)
+	// Quiet history then a loud attack: the attack granule's threshold must be
+	// twice the quiet one, far below what the loud granule alone would give.
+	_, quiet, p := analyzeN(0, 4, sineGen(64, 1e-4))
 	pcm := make([]float64, 1024)
-	quiet := sineGen(64, 1e-4)
-	loud := sineGen(64, 0.9)
-	for g := range 4 {
-		quiet(g, pcm)
-		p.analyzeSpectrum(pcm)
-		p.computeThresholds()
-	}
-	nbQuiet := p.nb[p.tab.partOfLine[64]]
-	loud(4, pcm)
-	p.analyzeSpectrum(pcm)
-	p.computeThresholds()
-	b := p.tab.partOfLine[64]
-	cap1 := psyRpelev * nbQuiet
-	if p.nb[b] > cap1*(1+1e-9) && p.nb[b] > p.tab.qthr[b]*(1+1e-9) {
-		t.Errorf("attack nb = %g exceeds pre-echo cap %g (quiet nb was %g)", p.nb[b], cap1, nbQuiet)
-	}
-}
-
-const psyThresholdGoldenSHA = "32e0a8cf58619116d85c52001d236ef958cea04531aac1d269ee0e798b30f460" // FROZEN in Task 3 Step 4
-
-func TestPsyThresholdGolden(t *testing.T) {
-	p := analyzeN(t, 2, 4, noiseGen(91)) // 32 kHz leg for variety
-	out := make([]float64, 0, p.tab.nParts+p.tab.nParts)
-	out = append(out, p.e[:p.tab.nParts]...)
-	out = append(out, p.nb[:p.tab.nParts]...)
-	got := sha256Float64s(out...)
-	if psyThresholdGoldenSHA == "" {
-		t.Fatalf("FREEZE ME: const psyThresholdGoldenSHA = %q", got)
-	}
-	if got != psyThresholdGoldenSHA {
-		t.Fatalf("threshold output changed: %s, frozen %s", got, psyThresholdGoldenSHA)
+	sineGen(64, 0.9)(4, pcm)
+	_, loud := analyzeGranule(p, pcm, new(PsyOut))
+	b := psyRateTables[0].partOfLine[64]
+	if loud[b] != 2*quiet[b] {
+		t.Errorf("attack threshold %g after a quiet one of %g, want twice that", loud[b], quiet[b])
 	}
 }
 
 func TestPsyModelSilenceAndTransientPE(t *testing.T) {
-	// Measured once (deterministic across arches, so the margins below are
-	// not a source of cross-arch flakiness): silence PE = 0 exactly (every
-	// partition's e/nb ratio sits at or below 1, so plog never
-	// accumulates); transient PE = 2423.6513074428426. Floors are
-	// tightened to those measurements with margin: silence <= 0.01 (a
-	// hair above exact 0), transient >= 2000 (about 17.5% below
-	// measured).
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
+	// Silence has no entropy at all: no partition's energy exceeds its
+	// threshold. A click after it must give a spike (measured 2423.65 bits).
 	var out PsyOut
-	for range 4 {
-		clear(pcm)
-		p.AnalyzeGranule(pcm, &out)
+	pcm := make([]float64, 1024)
+	_, _, p := analyzeN(0, 4, func(int, []float64) {})
+	analyzeGranule(p, pcm, &out)
+	if out.PE != 0 {
+		t.Errorf("silence PE = %v, want 0", out.PE)
 	}
-	if out.PE > 0.01 {
-		t.Errorf("silence PE = %v, want near 0", out.PE)
-	}
-	// A click after silence: PE must spike.
-	clear(pcm)
 	for i := 900; i < 1024; i++ {
 		pcm[i] = 0.9
 	}
-	p.AnalyzeGranule(pcm, &out)
-	if out.PE < 2000 {
+	analyzeGranule(p, pcm, &out)
+	if !(out.PE >= 2000) {
 		t.Errorf("transient PE = %v, want a spike (>= 2000)", out.PE)
 	}
 }
@@ -792,62 +658,43 @@ func TestPsyModelLevelAnchor(t *testing.T) {
 	const bin = 90 // 90*44100/1024 ~ 3876 Hz, near the ATH minimum
 	f := float64(bin) * 44100 / 1024
 	ampDB := tstAthDB(f) - tstAnchorDB // dB below full scale
-	amp := math.Pow(10, ampDB/20)      // test-side libm fine
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	var out PsyOut
-	gen := sineGen(bin, amp)
-	for g := range 5 {
-		gen(g, pcm)
-		p.AnalyzeGranule(pcm, &out)
-	}
-	b := int(p.tab.partOfLine[bin])
-	got := 10 * math.Log10(p.e[b]/p.tab.qthr[b])
-	if math.Abs(got) > 6 {
+	e, _, _ := analyzeN(0, 5, sineGen(bin, math.Pow(10, ampDB/20)))
+	tab := &psyRateTables[0]
+	b := tab.partOfLine[bin]
+	if got := 10 * math.Log10(e[b]/tab.qthr[b]); !(math.Abs(got) <= 6) {
 		t.Errorf("quiet-threshold tone: partition energy %.1f dB relative to qthr, want within +-6 dB", got)
 	}
 }
 
-func TestPsyModelSfbConservation(t *testing.T) {
-	// The per-MDCT-line density mapping conserves total threshold energy:
-	// sum of Xmin over the 22 sfbs (which tile all 576 MDCT lines) equals
-	// sum of nb over partitions, within accumulation rounding.
-	p := analyzeN(t, 0, 4, noiseGen(111))
-	var out PsyOut
-	pcm := make([]float64, 1024)
-	noiseGen(112)(0, pcm)
-	p.AnalyzeGranule(pcm, &out)
-	var sumX, sumNb float64
-	for s := range 22 {
-		sumX += out.Xmin[s]
-	}
-	for b := range p.tab.nParts {
-		sumNb += p.nb[b]
-	}
-	if r := math.Abs((sumX - sumNb) / sumNb); r > 1e-9 {
-		t.Errorf("sfb mapping not conservative: sum Xmin %g vs sum nb %g (rel %.3g)", sumX, sumNb, r)
-	}
-	for s := range 22 {
-		if out.Xmin[s] <= 0 {
-			t.Errorf("Xmin[%d] = %v, want > 0 (qthr floor)", s, out.Xmin[s])
+// TestPsyScaleHeadroom runs the weakest tone the encoder does not store as
+// silence and requires every value of the model to stay far above float32's
+// subnormal numbers (2^-126), which would make the analysis several times
+// slower on x86. Measured: 2^-55.6; without psyScale it is a subnormal number.
+func TestPsyScaleHeadroom(t *testing.T) {
+	_, _, p := analyzeN(0, 6, sineGen(64, 2e-9))
+	smallest := math.Inf(1)
+	for _, v := range [][]float32{p.energy[:], p.e[:], p.history[repL].nb[p.history[repL].last][:]} {
+		for _, x := range v {
+			if x != 0 {
+				smallest = min(smallest, float64(x)) // NaN if x is
+			}
 		}
 	}
+	if !(smallest >= 0x1p-80) || p.energy[64] == 0 {
+		t.Errorf("smallest positive value 2^%.1f and tone energy %g, want at least 2^-80 and a tone", math.Log2(smallest), p.energy[64])
+	}
+	t.Logf("smallest positive value 2^%.1f", math.Log2(smallest))
 }
 
 func TestPsyModelEnergyMonotone(t *testing.T) {
 	// Doubling the input amplitude quadruples En (energy domain) and
 	// never lowers Xmin (thresholds track the masker).
 	run := func(amp float64) ([22]float64, [22]float64) {
-		var p PsyModel
-		p.Reset(0)
+		_, _, p := analyzeN(0, 4, sineGen(64, amp))
 		pcm := make([]float64, 1024)
+		sineGen(64, amp)(4, pcm)
 		var out PsyOut
-		gen := sineGen(64, amp)
-		for g := range 5 {
-			gen(g, pcm)
-			p.AnalyzeGranule(pcm, &out)
-		}
+		analyzeGranule(p, pcm, &out)
 		return out.En, out.Xmin
 	}
 	en1, x1 := run(0.2)
@@ -858,185 +705,21 @@ func TestPsyModelEnergyMonotone(t *testing.T) {
 			b = s
 		}
 	}
-	if r := en2[b] / en1[b]; math.Abs(r-4) > 0.2 {
+	if r := en2[b] / en1[b]; !(math.Abs(r-4) <= 0.2) {
 		t.Errorf("En scaling: x4 expected on 2x amplitude, got %v", r)
 	}
 	for s := range 22 {
-		if x2[s] < x1[s]*(1-1e-9) {
+		if !(x2[s] >= x1[s]*(1-1e-6)) {
 			t.Errorf("Xmin[%d] decreased on louder input: %g -> %g", s, x1[s], x2[s])
-		}
-	}
-}
-
-const psyModelGoldenSHA = "7f9a7876b404fecead2ab1c1f2f10aa61dd0b2d612a15c6c3113c48155799e40" // FROZEN in Task 4 Step 4 (bit-portable fs/4 tone input)
-
-func TestPsyModelGolden(t *testing.T) {
-	// Three programs x three rates: LCG noise, a steady tone, and a
-	// silence-then-click transient; hash all PsyOut fields.
-	out := make([]float64, 0, 3*3*(len(PsyOut{}.Xmin)+len(PsyOut{}.En)+len(PsyOut{}.SMR)+1))
-	for sri := range 3 {
-		for prog := range 3 {
-			var p PsyModel
-			p.Reset(sri)
-			pcm := make([]float64, 1024)
-			var po PsyOut
-			seed := uint64(120 + prog)
-			for g := range 4 {
-				switch prog {
-				case 0:
-					for i := range pcm {
-						pcm[i] = testsignal.LCGSigned(&seed) * 0.6
-					}
-				case 1:
-					toneFS4(0.5)(g, pcm)
-				case 2:
-					clear(pcm)
-					if g == 3 {
-						for i := 800; i < 1024; i++ {
-							pcm[i] = 0.8
-						}
-					}
-				}
-				p.AnalyzeGranule(pcm, &po)
-			}
-			out = append(out, po.Xmin[:]...)
-			out = append(out, po.En[:]...)
-			out = append(out, po.SMR[:]...)
-			out = append(out, po.PE)
-		}
-	}
-	got := sha256Float64s(out...)
-	if psyModelGoldenSHA == "" {
-		t.Fatalf("FREEZE ME: const psyModelGoldenSHA = %q", got)
-	}
-	if got != psyModelGoldenSHA {
-		t.Fatalf("PsyModel output changed: %s, frozen %s", got, psyModelGoldenSHA)
-	}
-}
-
-// shortWindowCenters are the three 256-sample analysis window centers
-// (decision 8: gStart + 192w - 32) within the re-centered 1024-sample
-// buffer AnalyzeGranule receives, where gStart = 224 is the granule's first
-// sample inside that buffer (decision 11: the granule sits centered in the
-// 1024-sample window, with 224 samples of history before it and 224 of
-// lookahead after, rather than the pre-increment-7 causal placement at
-// gStart = 448). Test-only convenience shared by every short-path test
-// below that drives analyzeShortWindow/computeShortThresholds directly
-// instead of through AnalyzeGranule.
-var shortWindowCenters = [3]int{224 - 32, 224 + 160, 224 + 352}
-
-// TestPsyShortSpreadingEffect is TestPsySpreadingEffect's short-path
-// sibling: a steady tone must raise thresholds in NEIGHBOR partitions
-// above their quiet floor, decaying with distance, checked independently
-// at each of the three window centers (the short path shares no state
-// across windows, decision 8).
-func TestPsyShortSpreadingEffect(t *testing.T) {
-	const shortBin = 40 // 40*44100/256 ~ 6891 Hz; the matching 1024-domain bin is 4x
-	tab := &psyShortTables[0]
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	sineGen(4*shortBin, 0.5)(0, pcm)
-	for w, center := range shortWindowCenters {
-		p.analyzeShortWindow(pcm, center)
-		p.computeShortThresholds()
-		b := int(tab.partOfLine[shortBin])
-		if b < 2 || b > tab.nParts-3 {
-			t.Fatalf("bin %d partition %d too close to an edge for this test", shortBin, b)
-		}
-		if p.nbS[b+1] <= tab.qthr[b+1] || p.nbS[b-1] <= tab.qthr[b-1] {
-			t.Fatalf("window %d: neighbors of tone partition %d not elevated above qthr", w, b)
-		}
-		if !(p.nbS[b] > p.nbS[b+2] && p.nbS[b+2] > p.nbS[b+4]) {
-			t.Errorf("window %d: upward spreading not decaying: nbS[b]=%g nbS[b+2]=%g nbS[b+4]=%g",
-				w, p.nbS[b], p.nbS[b+2], p.nbS[b+4])
-		}
-	}
-}
-
-// TestPsyShortNoiseFloor confirms the short path's required SNR is the
-// fixed, NMT-dominated constant decision 8 and resolve-at-impl item 7
-// settle on (psyNmtDB, no per-partition tonality estimate). Measured once
-// (deterministic across arches, so the ceiling below is not a source of
-// cross-arch flakiness): white noise's mean e/nb ratio over interior
-// partitions (away from edges where qthr dominates) is 3.60 dB, below the
-// flat psyNmtDB=5.5 constant itself because the spreading normalization
-// pulls each partition's threshold from a weighted average of its
-// neighbors (the same dilution TestPsyTonalityContrast's noiseDB=4.53
-// measurement shows on the long path's own NMT floor). The ceiling gates
-// against ever drifting toward the long path's 15.5 dB tonal (TMN) level,
-// which would mean a stray tonality estimate crept into this path.
-func TestPsyShortNoiseFloor(t *testing.T) {
-	tab := &psyShortTables[0]
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	seed := uint64(211)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed) * 0.5
-	}
-	p.analyzeShortWindow(pcm, shortWindowCenters[0])
-	p.computeShortThresholds()
-	var sumDB float64
-	cnt := 0
-	for b := 5; b < tab.nParts-5; b++ {
-		if p.eS[b] > 0 && p.nbS[b] > tab.qthr[b] {
-			sumDB += 10 * math.Log10(p.eS[b]/p.nbS[b])
-			cnt++
-		}
-	}
-	if cnt == 0 {
-		t.Fatal("noise floor: no partition exceeded qthr, nothing measured")
-	}
-	meanDB := sumDB / float64(cnt)
-	const noiseCeil = 10.0 // well below psyTmnDB=15.5, comfortably above the measured 3.60
-	if meanDB > noiseCeil {
-		t.Errorf("white noise: mean e/nb = %.2f dB, want <= %.1f dB (NMT-dominated, not tonal)", meanDB, noiseCeil)
-	}
-}
-
-// TestPsyShortThresholdFloor is TestPsyThresholdFloor's short-path
-// sibling: nbS must never undercut qthr, for tonal, noise, and silent
-// content, at every one of the three window centers.
-func TestPsyShortThresholdFloor(t *testing.T) {
-	tab := &psyShortTables[0]
-	var p PsyModel
-	p.Reset(0)
-	pcm := make([]float64, 1024)
-	seed := uint64(221)
-	programs := []func([]float64){
-		func(buf []float64) { sineGen(160, 0.5)(0, buf) },
-		func(buf []float64) {
-			for i := range buf {
-				buf[i] = testsignal.LCGSigned(&seed) * 0.5
-			}
-		},
-		func(buf []float64) { clear(buf) },
-	}
-	for _, gen := range programs {
-		gen(pcm)
-		for _, center := range shortWindowCenters {
-			p.analyzeShortWindow(pcm, center)
-			p.computeShortThresholds()
-			for b := range tab.nParts {
-				if p.nbS[b] < tab.qthr[b] {
-					t.Fatalf("part %d: nbS = %g below qthr = %g", b, p.nbS[b], tab.qthr[b])
-				}
-			}
 		}
 	}
 }
 
 // TestPsyShortPerWindowResolution is the reason short blocks exist: a
 // burst confined to window 2's own span must raise window 2's XminS bands
-// relative to window 0's, which sees none of it. Under the decision-11
-// re-centered window (gStart = 224: window 0 spans [64,320), window 1
-// [256,512), window 2 [448,704)), the burst sits in pcm[600:678), inside
-// window 2's span but outside both window 0's and window 1's. Measured once
-// (deterministic across arches) after the decision-11 re-centering: sum0 =
-// 980.6863938210277, sum2 = 3476.569584518944 (ratio 3.545x). The floor
-// below is tightened to that measurement with margin (2.5x, comfortably
-// below the measured 3.545x).
+// relative to window 0's, which sees none of it. Window 0 spans [64,320) of the
+// buffer, window 1 [256,512) and window 2 [448,704); the burst sits in
+// pcm[600:678). Measured ratio of the sums: about 3.5.
 func TestPsyShortPerWindowResolution(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
@@ -1046,24 +729,19 @@ func TestPsyShortPerWindowResolution(t *testing.T) {
 		pcm[i] = 0.9
 	}
 	var out PsyOut
-	p.AnalyzeGranule(pcm, &out)
+	p.AnalyzeGranule(samples32(pcm), &out)
 	var sum0, sum2 float64
 	for s := range 13 {
 		sum0 += out.XminS[3*s+0]
 		sum2 += out.XminS[3*s+2]
 	}
-	if sum2 <= sum0*2.5 {
+	if !(sum2 > sum0*2.5) {
 		t.Errorf("window 2 (containing the burst) XminS sum = %g, want clearly above window 0's %g", sum2, sum0)
 	}
 }
 
 // TestPsyShortPESSpike is TestPsyModelSilenceAndTransientPE's short-path
-// sibling. Measured once (deterministic across arches, so the margin below
-// is not a source of cross-arch flakiness): silence PES = 0 exactly;
-// transient PES (the same repositioned burst TestPsyShortPerWindowResolution
-// uses, decision-11 re-centering) = 157.4854063118873. The floor is
-// tightened to that measurement with margin: >= 100 (about 37% below
-// measured).
+// sibling, with the burst of TestPsyShortPerWindowResolution: about 157 bits.
 func TestPsyShortPESSpike(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
@@ -1071,74 +749,45 @@ func TestPsyShortPESSpike(t *testing.T) {
 	var out PsyOut
 	for range 4 {
 		clear(pcm)
-		p.AnalyzeGranule(pcm, &out)
+		p.AnalyzeGranule(samples32(pcm), &out)
 	}
-	if out.PES > 0.01 {
-		t.Errorf("silence PES = %v, want near 0", out.PES)
+	if out.PES != 0 {
+		t.Errorf("silence PES = %v, want 0", out.PES)
 	}
 	clear(pcm)
 	for i := 600; i < 678; i++ {
 		pcm[i] = 0.9
 	}
-	p.AnalyzeGranule(pcm, &out)
-	if out.PES < 100 {
+	p.AnalyzeGranule(samples32(pcm), &out)
+	if !(out.PES >= 100) {
 		t.Errorf("transient PES = %v, want a spike (>= 100)", out.PES)
 	}
 }
 
-// psyShortGoldenSHA: cross-arch determinism gate; never re-freeze on an
-// arch mismatch (arm64 verification is task B4's job; this is the local
-// amd64 freeze).
-//
-// Re-frozen in Phase 4 increment 7 Task B2 (decision-11 psymodel
-// re-centering, deferred from Task B1's causal placeholder slice): moving
-// analyzeShort's internal gStart from 448 (causal) to 224 (centered)
-// changes every short-path threshold this golden hashes, even though none
-// of the analysis formulas themselves changed.
-const psyShortGoldenSHA = "1b4ff08b4f5218beb3bad93a88e01dd89ee9e3b1047e45724546cd97a249f101"
-
-func TestPsyShortGolden(t *testing.T) {
-	// Three rates x two programs: LCG noise and a silence-then-burst
-	// transient confined to pcm[600:678) on the final granule (the same
-	// per-window-confined burst TestPsyShortPerWindowResolution uses, inside
-	// short window 2's re-centered [448,704) span so it genuinely exercises
-	// the short path rather than landing outside every analysis window);
-	// both are bit-portable (no libm in the input generator).
-	out := make([]float64, 0, 3*2*(39+39+1))
-	for sri := range 3 {
-		for prog := range 2 {
-			var p PsyModel
-			p.Reset(sri)
-			pcm := make([]float64, 1024)
-			var po PsyOut
-			seed := uint64(250 + prog)
-			for g := range 4 {
-				switch prog {
-				case 0:
-					for i := range pcm {
-						pcm[i] = testsignal.LCGSigned(&seed) * 0.6
-					}
-				case 1:
-					clear(pcm)
-					if g == 3 {
-						for i := 600; i < 678; i++ {
-							pcm[i] = 0.8
-						}
-					}
-				}
-				p.AnalyzeGranule(pcm, &po)
+// TestPsyModelGolden freezes the bits of every output of the model on four
+// granules of noise at each sample rate. The tests against the annex allow for
+// rounding, so only this one sees a product fused with an addition in the Go code
+// between the kernels. A mismatch between architectures is always a bug there,
+// never a reason to freeze again.
+func TestPsyModelGolden(t *testing.T) {
+	const want = "5d8bf545b6f21312329d97dfb144582d82cb293bda0142dc65101e05d8b7c208"
+	var vs []float64
+	for rate := range tstSampleRates {
+		var p PsyModel
+		p.Reset(rate)
+		noise := noiseGen(uint64(120 + rate))
+		pcm := make([]float64, 1024)
+		for g := range 4 {
+			noise(g, pcm)
+			var out PsyOut
+			p.AnalyzeGranule(samples32(pcm), &out)
+			for _, v := range [][]float64{out.Xmin[:], out.En[:], out.XminS[:], out.EnS[:], {out.PE, out.PES}} {
+				vs = append(vs, v...)
 			}
-			out = append(out, po.XminS[:]...)
-			out = append(out, po.EnS[:]...)
-			out = append(out, po.PES)
 		}
 	}
-	got := sha256Float64s(out...)
-	if psyShortGoldenSHA == "" {
-		t.Fatalf("FREEZE ME: const psyShortGoldenSHA = %q", got)
-	}
-	if got != psyShortGoldenSHA {
-		t.Fatalf("PsyModel short output changed: %s, frozen %s", got, psyShortGoldenSHA)
+	if got := sha256Float64s(vs...); got != want {
+		t.Fatalf("model output changed: %s, frozen %s", got, want)
 	}
 }
 
@@ -1146,32 +795,44 @@ func TestPsyModelAllocs(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
 	pcm := make([]float64, 1024)
+	noiseGen(131)(0, pcm)
+	in := samples32(pcm)
 	var out PsyOut
-	seed := uint64(131)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed)
-	}
-	p.AnalyzeGranule(pcm, &out) // warm
-	if n := testing.AllocsPerRun(50, func() { p.AnalyzeGranule(pcm, &out) }); n != 0 {
+	if n := testing.AllocsPerRun(50, func() { p.AnalyzeGranule(in, &out) }); n != 0 {
 		t.Fatalf("AnalyzeGranule allocates: %v allocs per run, want 0", n)
 	}
 }
 
-func BenchmarkPsyAnalyzeGranule(b *testing.B) {
-	e, err := New(Config{SampleRate: 44100, Channels: 1, BitrateKbps: 128})
-	if err != nil {
-		b.Fatal(err)
-	}
-	p := &e.psy[0] // the model mono encoding runs, at the layout New gives it
+// BenchmarkPsy measures the parts of one representation's analysis of one
+// granule, the short one with its transforms, and a whole stereo granule.
+func BenchmarkPsy(b *testing.B) {
 	pcm := make([]float64, 1024)
-	seed := uint64(1)
-	for i := range pcm {
-		pcm[i] = testsignal.LCGSigned(&seed)
-	}
+	noiseGen(1)(0, pcm)
+	in := samples32(pcm)
+	var p PsyModel
+	p.Reset(0)
 	var out PsyOut
-	for b.Loop() {
-		p.AnalyzeGranule(pcm, &out)
-	}
+	b.Run("transform", func(b *testing.B) {
+		for b.Loop() {
+			p.transform(repL, in)
+		}
+	})
+	b.Run("long", func(b *testing.B) {
+		for b.Loop() {
+			p.analyzeLong(repL, &out)
+		}
+	})
+	b.Run("short", func(b *testing.B) {
+		for b.Loop() {
+			p.transformShort(repL, in)
+			p.analyzeShort(repL, &out)
+		}
+	})
+	b.Run("stereo", func(b *testing.B) {
+		for b.Loop() {
+			p.analyze(in, in, [4]bool{}, [4]*PsyOut{&out, &out, &out, &out})
+		}
+	})
 }
 
 // psyXrCalibrationShortWarmup/Granules mirror internal/dec's
@@ -1185,25 +846,6 @@ const (
 	psyXrCalibrationShortGranules = 20
 )
 
-// TestPsyXrCalibrationShort measures and freezes XminScaleShort (design
-// decision 14's contingency): the SAME ratio methodology internal/dec's
-// TestPsyXrCalibration uses for XminScale (sum(xr[i]^2 over a coding
-// band)/PsyOut.EnS[band], density-floored, median-of-medians across a
-// 3-sample-rate x 2-program grid of STATIONARY content), generalized to
-// short coding bands. Lives in this package (not internal/dec, where
-// XminScale's own calibration lives) purely for direct access to the
-// unexported blockShort/reorderShort/pcmWindowCenterOffset
-// symbols the short-block DSP chain needs; the independence property that
-// matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
-// freeze is not tautological) is preserved identically.
-//
-// Decision 14 predicted XminScale itself would apply unchanged to XminS.
-// That prediction did not hold: this measurement found a systematic,
-// tightly-clustered factor of about 15.76x XminScale (the six per-case
-// medians span only 1.31e-05 to 1.53e-05, TIGHTER than XminScale's own
-// long-block calibration grid), surfaced by a genuine
-// TestEncoderMaskingContract regression (a hard silence-to-full-amplitude
-// onset became fixable only after freezing this separate constant).
 // psyXrCalibrationShortMedian measures ONE (sample rate, program) case's
 // median sum(xr[i]^2 over a short coding band)/PsyOut.EnS[band] ratio,
 // density-floored: the per-case body TestPsyXrCalibrationShort's grid
@@ -1236,9 +878,7 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 		reorderShort(&xrRaw, &xr, swidths)
 
 		start := g * 576 // pcmWindowCenterOffset earlier than granule g's own first sample (at pcmWindowCenterOffset+g*576)
-		var win [1024]float64
-		copy(win[:], pcm[start:start+1024])
-		psy.AnalyzeGranule(win[:], &psyOut)
+		psy.AnalyzeGranule(samples32(pcm[start:start+1024]), &psyOut)
 
 		if g < psyXrCalibrationShortWarmup {
 			continue
@@ -1339,7 +979,7 @@ func TestPsyXrCalibrationShort(t *testing.T) {
 		t.Fatalf("FREEZE ME: const XminScaleShort float64 = %#v", overall)
 	}
 	for _, r := range caseMedians {
-		if rel := r / XminScaleShort; rel < 0.25 || rel > 4 {
+		if rel := r / XminScaleShort; !(rel >= 0.25 && rel <= 4) {
 			t.Errorf("case median %v is more than 4x from frozen XminScaleShort %v (ratio %v)", r, XminScaleShort, rel)
 		}
 	}

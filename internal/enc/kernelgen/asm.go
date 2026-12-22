@@ -36,11 +36,14 @@ type isa interface {
 	// arith is dst = a o src. src is a register's name or what operand returned;
 	// it is not dst's unless it is a's too.
 	arith(o op, a int, src string, dst int) string
+	// arithDistinct reports whether arith needs a dst that is neither a nor src.
+	arithDistinct(o op) bool
+	unary(o op, src, dst int) string // opReverse included
 	load(addr string, dst int) string
 	store(src int, addr string) string
 	loadRepeat4(addr string, dst int) string
+	loadSame(addr string, dst int) string // one element into every lane
 	copy(src, dst int) string
-	reverse(src, dst int) string
 	// zip interleaves the low or high halves of a and b, by single lanes or by
 	// pairs, within every group of four lanes.
 	zip(high, pairs bool, a, b, dst int) string
@@ -127,13 +130,13 @@ func (e *emitter) emit(lines string) { e.out = append(e.out, lines) }
 func (e *emitter) node(n *node) {
 	switch n.op {
 	case opLoad, opPart: // fetched at first use; bound by opLoad4
-	case opAdd, opSub, opMul:
+	case opAdd, opSub, opMul, opDiv, opMin, opMax:
 		e.arithmetic(n)
-	case opReverse:
+	case opSqrt, opExponent, opFraction, opReverse:
 		a := e.inReg(n.args[0])
 		e.done(n.args[0])
 		d := e.alloc()
-		e.emit(e.reverse(a, d))
+		e.emit(e.unary(n.op, a, d))
 		e.bind(n, d)
 	case opLoad4:
 		e.loadFour(n)
@@ -157,9 +160,16 @@ func (e *emitter) arithmetic(n *node) {
 	if src == "" {
 		src = e.reg(e.inReg(b))
 	}
-	// a's register may be the result's, b's may not: b is released later.
-	e.done(a)
+	// a's register may be the result's unless the instructions rule that out;
+	// b's may not: b is released later.
+	distinct := e.arithDistinct(n.op)
+	if !distinct {
+		e.done(a)
+	}
 	d := e.alloc()
+	if distinct {
+		e.done(a)
+	}
 	e.done(b)
 	e.emit(e.arith(n.op, ra, src, d))
 	e.bind(n, d)
@@ -314,11 +324,13 @@ func (e *emitter) inReg(n *node) int {
 		return r
 	}
 	r := e.alloc()
+	load := e.load
 	if n.op == opLoad && n.ref.step == repeat4 {
-		e.emit(e.loadRepeat4(e.home(n), r))
-	} else {
-		e.emit(e.load(e.home(n), r))
+		load = e.loadRepeat4
+	} else if n.op == opLoad && n.ref.step == 0 {
+		load = e.loadSame
 	}
+	e.emit(load(e.home(n), r))
 	e.bind(n, r)
 	return r
 }
@@ -329,7 +341,7 @@ func (e *emitter) inMemory(n *node) string {
 	if _, ok := e.regOf[n]; ok {
 		return ""
 	}
-	if n.op == opLoad && (n.ref.step == repeat4 || !e.isLastUse(n)) {
+	if n.op == opLoad && (n.ref.step == repeat4 || n.ref.step == 0 || !e.isLastUse(n)) {
 		return ""
 	}
 	return e.operand(e.home(n), n.op != opLoad)
@@ -385,7 +397,7 @@ func (e *emitter) function() string {
 		for i, s := range e.streams {
 			bytes := elems * s.step * 4
 			switch {
-			case s.step == repeat4:
+			case s.step == repeat4: // stands still, as does a step of 0
 			case bytes > 0:
 				p("%s $%d, %s", e.add, bytes, e.pointers[i])
 			case bytes < 0:

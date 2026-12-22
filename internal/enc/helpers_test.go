@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"math"
 	"testing"
-
-	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
 // sha256Float64s hashes each float64 in vs, in order, as its IEEE-754 bit
@@ -23,24 +21,15 @@ func sha256Float64s(vs ...float64) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// frontParitySample draws one input value in (-scale, scale) and plants
-// special values at fixed spacings of i: signed zeros, subnormals and a
-// large magnitude.
-func frontParitySample(seed *uint64, i int, scale float64) float64 {
-	v := testsignal.LCGSigned(seed) * scale
-	switch i % 97 {
-	case 3:
-		v = math.Copysign(0, -1)
-	case 5:
-		v = 0
-	case 23:
-		v = math.Copysign(5e-324, v)
-	case 29:
-		v = math.Copysign(1e-310, v)
-	case 31:
-		v = math.Copysign(1e150, v)
+// sha256U16 hashes uint16s as 2-byte little-endian words.
+func sha256U16(vs ...uint16) string {
+	h := sha256.New()
+	var b [2]byte
+	for _, v := range vs {
+		binary.LittleEndian.PutUint16(b[:], v)
+		h.Write(b[:])
 	}
-	return v
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // sameFloatBits reports whether got and want are the same float64 bit for

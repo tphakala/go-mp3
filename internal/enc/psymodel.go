@@ -1,429 +1,368 @@
 package enc
 
-import "math"
+// This file is psychoacoustic model 2 (ISO/IEC 11172-3 D.2.4; Brandenburg and
+// Stoll, JAES 42(10), 1994; Painter and Spanias, Proc. IEEE 88(4), 2000) for
+// long blocks, and its history-free form for short ones. It runs in float32 on
+// the kernels kernelgen writes; their descriptions (kernelgen/kernels.go) name
+// the annex's steps. Every constant comes from the literal tables, every
+// product is rounded before it is added, and additions run in a fixed order, so
+// the output is the same on every architecture.
 
-// This file implements the analysis side of psychoacoustic model 2 for
-// long blocks (ISO/IEC 11172-3 informative annex; Brandenburg/Stoll;
-// Painter/Spanias), on the deterministic substrate of detmath.go and
-// fft.go: the only transcendentals on this path are plog and pexp2, all
-// other arithmetic is +,-,*,/ and sqrt with FMA fusion blocked, and every
-// nonlinear table (Bark geometry, ATH, spreading) is precomputed in
-// psytables.go. Output is bit-identical across architectures; the frozen
-// goldens in psymodel_test.go are the gate.
-//
-// The unpredictability measure uses the CARTESIAN reformulation (roadmap
-// D1): the annex extrapolates magnitude and phase (rpred = 2 r1 - r2,
-// fpred = 2 f1 - f2); cos/sin of fpred expand by double- and
-// difference-angle identities into rational functions of the stored
-// complex spectra, so no atan2/sin/cos runs at runtime.
-// TestPsyCartesianMatchesPolar proves the identity against the polar form.
-
-// psyNbInit initializes the pre-echo threshold history: large enough that
-// min(nb, rpelev*nb1, rpelev2*nb2) never binds before two real frames of
-// history exist.
-const psyNbInit = 1e30
-
-// Tone-masking-noise and noise-masking-tone constants, dB, and the
-// two-frame pre-echo rule factors. TMN is FLAT 15.5 dB across all
-// partitions: the ISO model 2 simplification, confirmed by the agy plan
-// review; the Johnston-style 14.5 + bval form is rejected because it
-// starves high frequencies (about 38.5 dB demanded at 24 Bark). NMT is
-// 5.5 dB (Brandenburg/Stoll).
+// Row lengths of the model's arrays: the bins of a long and a short window and
+// the partitions of each, padded to whole vectors. Energies, weights and line
+// counts are zero in the padding; the thresholds hold any positive value there.
 const (
-	psyTmnDB   = 15.5
-	psyNmtDB   = 5.5
-	psyRpelev  = 2.0
-	psyRpelev2 = 16.0
+	specLn  = 520
+	specLnS = 136
+	partLn  = 64
+	partLnS = 48
 )
 
-// psyLog2E is log2(e) = 1/ln2 as an exact hex literal: it converts the
-// plog-based (natural log) perceptual-entropy accumulation into BITS,
-// Johnston's PE convention, with a single FMA-blocked multiply and no new
-// transcendental.
-const psyLog2E = 0x1.71547652b82fep+00
+// The model runs on samples scaled by psyScale, and so on energies scaled by
+// its square. An exact power of two changes no result, but it keeps the squared
+// prediction errors of weak bins out of float32's subnormal numbers, which x86
+// computes very slowly. The windows and the thresholds in quiet carry the scale
+// in, the shares of the scalefactor bands take it out again.
+const (
+	psyScale       = 0x1p45
+	psyEnergyScale = psyScale * psyScale
+)
 
-// psyShortBC is the fixed power ratio the short path's required SNR
-// converts to: with only a single 256-point spectrum per window and no
-// cross-window unpredictability history, decision 8's model 2
-// simplification (resolve-at-impl item 7: short tonality) is a FIXED,
-// NMT-dominated required SNR rather than a per-partition tonality
-// estimate, so bc = 10^(-psyNmtDB/10) is the same constant for every
-// partition and every window; precomputing it once here means the short
-// path's per-partition loop needs no pexp2 call at all. Computed via
-// pexp2/psyLog2TenOver10 rather than math.Pow so it is exactly the value
-// the FMA-blocked runtime kit would produce, not a libm approximation of
-// it.
-var psyShortBC = pexp2(-psyNmtDB * psyLog2TenOver10)
+// psyNbInit starts the threshold history: so large that the pre-echo limit does
+// not bind before there is a granule to compare with, and still finite twice.
+const psyNbInit = 0x1p120
 
-// PsyModel is one channel's psychoacoustic model 2 state. See the plan
-// for field semantics. Not safe for concurrent use; all scratch is
-// preallocated here so AnalyzeGranule is allocation-free.
-type PsyModel struct {
-	// The FFT buffers come first so their offsets (0, 8192, 16384, 18432)
-	// stay multiples of 64 whatever the fields after them are; with the
-	// padding at the end and Encoder.psy at offset 0 this puts every
-	// model's buffers on a 64-byte boundary (TestPsyFFTBufferAlignment).
-	// fftReS and fftImS are short-path scratch (see below).
-	fftRe, fftIm   [1024]float64
-	fftReS, fftImS [256]float64
+// psyNmtDB is how far below noise its masking threshold lies, in dB; for tones
+// kernelgen's psyThreshold adds up to 10 dB. psyNoiseRatio is the same as a power
+// ratio.
+const psyNmtDB = 5.5
 
-	tab     *psyRateTable
-	srIndex int
+var psyNoiseRatio = pexp2(-psyNmtDB * psyLog2TenOver10)
 
-	// Long-path history: the previous two granules' spectra ([0] the most
-	// recent), the most recent one's squared magnitudes, and both
-	// granules' magnitudes, kept so the unpredictability measure does not
-	// recompute them. prevMag[magLast] belongs to prevRe[0]/prevIm[0],
-	// prevMag[magLast^1] to prevRe[1]/prevIm[1].
-	prevRe, prevIm [2][513]float64
-	prevSq         [513]float64
-	prevMag        [2][513]float64
-	magLast        int
-	nbPrev         [2][psyMaxParts]float64
+// psyWindow and psyWindowShort are the Hann windows with a mean square of 1,
+// times psyScale.
+var psyWindow, psyWindowShort = func() (long [1024]float32, short [256]float32) {
+	const norm = 0x1.a20bd700c2c3ep+00 // sqrt(8/3)
+	for i := range long {
+		long[i] = float32(0.5 * norm * psyScale * (1 - cosTurn(i)))
+	}
+	for i := range short {
+		short[i] = long[4*i]
+	}
+	return long, short
+}()
 
-	r2, cw       [513]float64
-	e, ct        [psyMaxParts]float64
-	ecb, cbs, nb [psyMaxParts]float64
-
-	// Short-path scratch (decision 8): reused across the granule's three
-	// windows in sequence, never held across granules, since the short
-	// path carries no cross-granule or cross-window history (unlike the
-	// long path's history above).
-	r2S     [129]float64
-	eS, nbS [psyMaxPartsS]float64
-	ecbS    [psyMaxPartsS]float64
-
-	// Pads the size to a multiple of 64 so every element of Encoder.psy
-	// starts on a 64-byte boundary, given 8-byte pointer and int fields (on
-	// a 32-bit target the size differs and the layout is not kept);
-	// TestPsyFFTBufferAlignment reports the size when a field change needs
-	// a new value here.
-	_ [40]byte
+// psyGeometry is what the tables of psytables.go hold for long and for short
+// windows alike.
+type psyGeometry struct {
+	partOfBin, partOfMdctLine     []uint8
+	widths                        []int     // MDCT lines of each scalefactor band
+	lines, mdctLines, quiet, norm []float64 // by partition
+	sprd                          func(b, bb int) float64
 }
 
-// Reset prepares the model for a fresh stream at srIndex (0 = 44100,
-// 1 = 48000, 2 = 32000, the project's srIndex order).
-func (p *PsyModel) Reset(srIndex int) {
-	*p = PsyModel{tab: &psyRateTables[srIndex], srIndex: srIndex}
-	for i := range p.nbPrev {
-		for b := range p.nbPrev[i] {
-			p.nbPrev[i][b] = psyNbInit
+func psyLongGeometry(rate int) *psyGeometry {
+	t := &psyRateTables[rate]
+	n := t.nParts
+	return &psyGeometry{t.partOfLine[:], t.partOfMdctLine[:], sfbWidthsLong[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
+		func(b, bb int) float64 { return t.sprd[b][bb] }}
+}
+
+func psyShortGeometry(rate int) *psyGeometry {
+	t := &psyShortTables[rate]
+	n := t.nParts
+	return &psyGeometry{t.partOfLine[:], t.partOfBand[:], sfbWidthsShort[rate][:], t.lines[:n], t.mlines[:n], t.qthr[:n], t.norm[:n],
+		func(b, bb int) float64 { return t.sprd[b][bb] }}
+}
+
+// psyKernelTables is a psyGeometry in the form the kernels read, in rows of
+// partLn or partLnS values.
+type psyKernelTables struct {
+	first  []int       // bin at which each partition starts, and the bin count
+	sprd   []float32   // spreading: row bb is the share of partition bb in each partition
+	weight []float32   // normalization of the spreading times psyNoiseRatio
+	quiet  []float32   // threshold in quiet
+	lines  []float32   // bins of each partition
+	bands  [][]psyPart // partitions that share MDCT lines with each scalefactor band
+}
+
+// psyPart is the share of a partition's energy or threshold that belongs to a
+// scalefactor band: the share of the partition's MDCT lines that lie in it.
+type psyPart struct {
+	part  int
+	share float64
+}
+
+var psyLongKernelTables, psyShortKernelTables = func() (long, short [3]psyKernelTables) {
+	for rate := range long {
+		long[rate] = newPsyKernelTables(partLn, psyLongGeometry(rate))
+		short[rate] = newPsyKernelTables(partLnS, psyShortGeometry(rate))
+	}
+	return long, short
+}()
+
+func newPsyKernelTables(row int, g *psyGeometry) psyKernelTables {
+	t := psyKernelTables{
+		sprd:   make([]float32, row*row),
+		weight: make([]float32, row),
+		quiet:  make([]float32, row),
+		lines:  make([]float32, row),
+	}
+	for b := range t.quiet {
+		t.quiet[b] = 1 // a divisor, also in the padding
+	}
+	for b, quiet := range g.quiet {
+		t.weight[b] = float32(g.norm[b] * psyNoiseRatio)
+		t.quiet[b] = float32(quiet * psyEnergyScale)
+		t.lines[b] = float32(g.lines[b])
+		for bb := range g.quiet {
+			t.sprd[bb*row+b] = float32(g.sprd(b, bb))
 		}
 	}
-}
 
-// analyzeSpectrum windows pcm (the most recent 1024 samples, oldest
-// first), transforms, and fills r2 (squared magnitudes) and cw
-// (unpredictability) for bins 0..512, rotating the spectral history.
-func (p *PsyModel) analyzeSpectrum(pcm []float64) {
-	_ = pcm[1023]
-	// Store each windowed sample at its bit-reversed index, the order the
-	// butterfly stages read, so no separate permutation pass runs. fftIm is
-	// all zeros, which the permutation leaves unchanged.
-	p.fftIm = [1024]float64{}
-	for i := range 1024 {
-		p.fftRe[fftBitrev1024[i]] = pcm[i] * hannWindow1024[i] // stored product: no fusion hazard
-	}
-	fftStages1024(&p.fftRe, &p.fftIm)
-
-	mag1 := &p.prevMag[p.magLast]   // magnitudes of the previous granule
-	mag2 := &p.prevMag[p.magLast^1] // two granules ago; overwritten with this granule's
-	for i := range 513 {
-		re, im := p.fftRe[i], p.fftIm[i]
-		re1, im1 := p.prevRe[0][i], p.prevIm[0][i]
-		re2, im2 := p.prevRe[1][i], p.prevIm[1][i]
-		// Bin i reads only index i of the history, so the rotation (current
-		// becomes [0], old [0] becomes [1]) happens in this loop.
-		p.prevRe[1][i], p.prevIm[1][i] = re1, im1
-		p.prevRe[0][i], p.prevIm[0][i] = re, im
-
-		rSq := float64(re*re) + float64(im*im)
-		r1Sq := p.prevSq[i]
-		p.r2[i] = rSq
-		p.prevSq[i] = rSq
-
-		r := math.Sqrt(rSq)
-		r1 := mag1[i]
-		r2m := mag2[i]
-		mag2[i] = r
-		rp := float64(2*r1) - r2m
-
-		if r1 == 0 || r2m == 0 || (r == 0 && rp == 0) {
-			p.cw[i] = 1 // R3: no history basis, maximal unpredictability
-		} else {
-			// cos(2 f1) and sin(2 f1) over the EXACT r1Sq (R2), cos/sin f2
-			// over the magnitude, combined by the angle-difference
-			// identities: fpred = 2 f1 - f2.
-			cos2f1 := (float64(re1*re1) - float64(im1*im1)) / r1Sq
-			sin2f1 := float64(2*re1) * im1 / r1Sq
-			cosf2 := re2 / r2m
-			sinf2 := im2 / r2m
-			cosfp := float64(cos2f1*cosf2) + float64(sin2f1*sinf2)
-			sinfp := float64(sin2f1*cosf2) - float64(cos2f1*sinf2)
-
-			dRe := re - float64(rp*cosfp)
-			dIm := im - float64(rp*sinfp)
-			num := math.Sqrt(float64(dRe*dRe) + float64(dIm*dIm))
-			c := num / (r + math.Abs(rp))
-			if c > 1 {
-				c = 1 // rounding can push a hair past the analytic bound
-			}
-			p.cw[i] = c
+	for i, b := range g.partOfBin {
+		if int(b) == len(t.first) {
+			t.first = append(t.first, i)
 		}
 	}
-	p.magLast ^= 1
-}
+	t.first = append(t.first, len(g.partOfBin))
 
-// computeThresholds derives the per-partition masking threshold nb from
-// the current spectrum (r2, cw): partition energies and energy-weighted
-// unpredictability, spreading convolution in fixed index order (spread,
-// build specific: psymodel_simd.go, psymodel_noasm.go), tonality
-// tb = clamp(-0.299 - 0.43*ln(cb/ecb), 0, 1) via plog, required SNR
-// tb*15.5 + (1-tb)*5.5 dB (flat TMN) converted through pexp2, spreading
-// normalization, the two-frame pre-echo cap min(raw, 2*nb1, 16*nb2), and
-// the absolute-threshold floor qthr. Rotates the threshold history.
-func (p *PsyModel) computeThresholds() {
-	tab := p.tab
-	n := tab.nParts
-
-	for b := range n {
-		p.e[b] = 0
-		p.ct[b] = 0
-	}
-	for i := range 513 {
-		b := tab.partOfLine[i]
-		p.e[b] += p.r2[i]
-		p.ct[b] += float64(p.cw[i] * p.r2[i])
-	}
-
-	p.spread()
-	for b := range n {
-		ecb, cbs := p.ecb[b], p.cbs[b]
-
-		tb := 0.0
-		if ecb > 0 {
-			cbb := cbs / ecb
-			switch {
-			case cbb <= 0:
-				tb = 1 // fully predictable in the limit: tonal
-			default:
-				if cbb > 1 {
-					cbb = 1
-				}
-				tb = -0.299 - float64(0.43*plog(cbb))
-				if tb < 0 {
-					tb = 0
-				}
-				if tb > 1 {
-					tb = 1
-				}
+	line := 0
+	for _, width := range g.widths {
+		count := make([]int, len(g.lines))
+		for _, b := range g.partOfMdctLine[line : line+width] {
+			count[b]++
+		}
+		line += width
+		var band []psyPart
+		for b, c := range count {
+			if c > 0 {
+				band = append(band, psyPart{b, float64(c) / g.mdctLines[b] / psyEnergyScale})
 			}
 		}
+		t.bands = append(t.bands, band)
+	}
+	return t
+}
 
-		snr := float64(tb*psyTmnDB) + float64((1-tb)*psyNmtDB)
-		bc := pexp2(-snr * psyLog2TenOver10)
-		raw := float64(float64(ecb*tab.norm[b]) * bc)
-
-		cap1 := float64(psyRpelev * p.nbPrev[0][b])
-		cap2 := float64(psyRpelev2 * p.nbPrev[1][b])
-		nb := min(raw, cap1, cap2)
-		if nb < tab.qthr[b] {
-			nb = tab.qthr[b]
+// sumPartitions adds the values x of each partition's bins to sumX, and the
+// values y of the same bins to sumY. Four sums of each run side by side while
+// four bins are left.
+func (t *psyKernelTables) sumPartitions(x, y, sumX, sumY []float32) {
+	parts := len(t.first) - 1
+	for b := range parts {
+		x, y := x[t.first[b]:t.first[b+1]], y[t.first[b]:t.first[b+1]]
+		var s0, s1, s2, s3, u0, u1, u2, u3 float32
+		for ; len(x) >= 4 && len(y) >= 4; x, y = x[4:], y[4:] {
+			s0 += x[0]
+			s1 += x[1]
+			s2 += x[2]
+			s3 += x[3]
+			u0 += y[0]
+			u1 += y[1]
+			u2 += y[2]
+			u3 += y[3]
 		}
-		p.nb[b] = nb
+		s, u := (s0+s1)+(s2+s3), (u0+u1)+(u2+u3)
+		for i, v := range x {
+			s += v
+			u += y[i]
+		}
+		sumX[b], sumY[b] = s, u
 	}
+	clear(sumX[parts:])
+	clear(sumY[parts:])
+}
 
-	// Rotate threshold history with the UNFLOORED spread threshold? No:
-	// the annex compares against the previous FINAL thresholds; keep nb.
-	for b := range n {
-		p.nbPrev[1][b] = p.nbPrev[0][b]
-		p.nbPrev[0][b] = p.nb[b]
+// toBands distributes the partitions' energies e and thresholds nb over the
+// scalefactor bands, band s to entry s*stride of en and xmin. The totals stay
+// the same.
+func (t *psyKernelTables) toBands(e, nb []float32, en, xmin []float64, stride int) {
+	for s, band := range t.bands {
+		var x, y float64
+		for _, p := range band {
+			x += float64(float64(e[p.part]) * p.share)
+			y += float64(float64(nb[p.part]) * p.share)
+		}
+		en[s*stride], xmin[s*stride] = x, y
 	}
+}
+
+// sum64 adds the values of v.
+func sum64(v []float32) (s float64) {
+	for _, x := range v {
+		s += float64(x)
+	}
+	return s
 }
 
 // PsyOut is one granule-channel's psychoacoustic model output over the 22
 // long scalefactor bands of the current sample rate. Xmin is the allowed
 // noise energy per band (the outer loop's distortion target), En the
-// model's signal energy per band, SMR their ratio (0 where En is 0), and
-// PE the perceptual entropy in BITS (Johnston's convention: line counts
-// times log2 of the energy-to-threshold ratio), so increment 7's
-// block-switch decision can compare against the literature's absolute
-// thresholds (about 1800 bits) directly.
+// model's signal energy per band, and PE the perceptual entropy in BITS
+// (Johnston's convention: line counts times log2 of the energy-to-threshold
+// ratio), so the block-switch decision can compare against the literature's
+// absolute thresholds (about 1800 bits) directly.
 type PsyOut struct {
 	Xmin [22]float64
 	En   [22]float64
-	SMR  [22]float64
 	PE   float64
 
 	// XminS, EnS, and PES are the short-path counterparts, written only by
-	// analyzeShort: AnalyzeGranule calls it, analyzeLong does not. Coding
-	// order: band b = 3*sfb + w for short sfb 0..12 and window 0..2
-	// (blocktypes.go's bandLayout convention), so XminS and EnS drop
-	// straight into a short granule's bandLayout without reordering.
+	// analyzeShort. Coding order: band b = 3*sfb + w for short sfb 0..12 and
+	// window 0..2 (blocktypes.go's bandLayout convention), so XminS and EnS
+	// drop straight into a short granule's bandLayout without reordering.
 	XminS [39]float64
 	EnS   [39]float64
 	PES   float64
 }
 
-// mapToSfb distributes partition thresholds and energies over the 22 long
-// scalefactor bands by per-MDCT-line density (nb[b]/mlines[b] per line),
-// which conserves totals across the 576-line domain, and computes PE in
-// bits (plog accumulation scaled once by the psyLog2E literal).
-func (p *PsyModel) mapToSfb(out *PsyOut) {
-	tab := p.tab
-	sfb := &sfbWidthsLong[p.srIndex]
-	line := 0
-	for s := range 22 {
-		var x, en float64
-		for range sfb[s] {
-			b := tab.partOfMdctLine[line]
-			x += tab.invMlinesTimes(p.nb[b], b)
-			en += tab.invMlinesTimes(p.e[b], b)
-			line++
-		}
-		out.Xmin[s] = x
-		out.En[s] = en
-		if x > 0 && en > 0 {
-			out.SMR[s] = en / x
-		} else {
-			out.SMR[s] = 0
-		}
-	}
-
-	pe := 0.0
-	for b := range tab.nParts {
-		if ratio := p.e[b] / p.nb[b]; ratio > 1 {
-			pe += float64(tab.lines[b] * plog(ratio))
-		}
-	}
-	out.PE = float64(pe * psyLog2E) // nats -> bits: one blocked multiply
+// psyHistory is what the long-block model of one representation remembers.
+type psyHistory struct {
+	// spectra holds the last two granules' spectra as rows of unit phasors
+	// (real, imaginary) and magnitudes, spectra[newest] the last one's; the
+	// third takes the next granule's.
+	spectra [3][3 * specLn]float32
+	newest  int
+	// nb[last] is the last granule's thresholds; the other takes the next one's.
+	nb   [2][partLn]float32
+	last int
 }
 
-// invMlinesTimes returns v/mlines[b]: a helper so the division appears
-// once (mlines is never zero: every partition receives at least one MDCT
-// line by construction, validated by TestPsyMdctLineMap).
-func (t *psyRateTable) invMlinesTimes(v float64, b uint8) float64 {
-	return v / t.mlines[b]
+// PsyModel is the psychoacoustic model of one stream: the history of up to four
+// representations (repL, repR, repM, repS) and the scratch they share. Not safe
+// for concurrent use; allocation-free after Reset.
+type PsyModel struct {
+	fft, fftShort *realFFT // built by the first Reset and kept
+	srIndex       int
+	history       [4]psyHistory
+
+	// The current granule's spectra by representation, a row of real and one of
+	// imaginary parts each; of the three short windows for spectraShort.
+	spectra      [4][2 * specLn]float32
+	spectraShort [4][3][2 * specLnS]float32
+
+	// Scratch of one analysis.
+	energy  [2 * specLn]float32 // bins' energies, then weighted by their unpredictability
+	e       [2 * partLn]float32 // the same per partition
+	bits    [partLn]float32
+	nbShort [partLnS]float32
 }
 
-// analyzeShortWindow windows the 256 samples of pcm centered at center
-// (pcm[center-128:center+128)), transforms, and fills r2S with squared
-// magnitudes over the non-negative-frequency bins 0..128. No spectral
-// history is kept (unlike analyzeSpectrum's prevRe/prevIm rotation): the
-// short path recomputes each window from scratch, decision 8.
-func (p *PsyModel) analyzeShortWindow(pcm []float64, center int) {
-	base := center - 128
-	for i := range 256 {
-		p.fftReS[i] = pcm[base+i] * hannWindow256[i] // stored product: no fusion hazard
-		p.fftImS[i] = 0
+// Reset prepares the model for a fresh stream at srIndex (0 = 44100,
+// 1 = 48000, 2 = 32000, the project's srIndex order). Only the transforms, which
+// hold nothing of the stream, are kept.
+func (p *PsyModel) Reset(srIndex int) {
+	fft, fftShort := p.fft, p.fftShort
+	if fft == nil {
+		fft, fftShort = newRealFFT(1024), newRealFFT(256)
 	}
-	fft256(&p.fftReS, &p.fftImS)
-	for i := range 129 {
-		re, im := p.fftReS[i], p.fftImS[i]
-		p.r2S[i] = float64(re*re) + float64(im*im)
+	*p = PsyModel{srIndex: srIndex}
+	p.fft, p.fftShort = fft, fftShort
+	for rep := range p.history {
+		nb := &p.history[rep].nb[0]
+		for b := range nb {
+			nb[b] = psyNbInit
+		}
 	}
 }
 
-// computeShortThresholds derives one window's per-partition energy eS and
-// masking threshold nbS from the current r2S, over the short table of the
-// model's own rate: partition energies, Schroeder spreading (spreadShort,
-// build specific like spread), the fixed NMT-dominated required SNR
-// (psyShortBC; decision 8, resolve-at-impl item 7: no unpredictability
-// measure exists at 256-line resolution, so there is no per-partition
-// tonality estimate to blend against TMN), and the absolute-threshold floor
-// qthr. There is no pre-echo cap here (contrast computeThresholds's
-// rpelev/rpelev2): a short granule's own existence IS the pre-echo
-// response, so there is no cross-window or cross-granule threshold history
-// to cap against.
-func (p *PsyModel) computeShortThresholds() {
-	tab := &psyShortTables[p.srIndex]
-	n := tab.nParts
-	for b := range n {
-		p.eS[b] = 0
-	}
-	for i := range 129 {
-		b := tab.partOfLine[i]
-		p.eS[b] += p.r2S[i]
-	}
-	p.spreadShort()
-	for b := range n {
-		nb := float64(p.ecbS[b]*tab.norm[b]) * psyShortBC
-		if nb < tab.qthr[b] {
-			nb = tab.qthr[b]
-		}
-		p.nbS[b] = nb
-	}
+// AnalyzeGranule runs the long-block and the short-block analysis on one channel
+// alone, as repL (see analyze), and fills all of out.
+func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
+	p.analyze(pcm, nil, [4]bool{repL: true}, [4]*PsyOut{repL: out})
 }
 
-// analyzeShort runs the short-block analysis over the granule's three
-// 256-sample windows and fills out.XminS, out.EnS, out.PES. pcm is the
-// re-centered 1024-sample buffer described at AnalyzeGranule (decision 11):
-// the granule's own 576 samples occupy pcm[gStart:gStart+576), with gStart
-// samples of history before it and 1024-gStart-576 samples of lookahead
-// after it (224 on each side, a window centered on the granule rather than
-// ending at it), so window w's center (gStart + 192w - 32, decision 8) and
-// its +-128 span fall inside the buffer the caller assembles from pcmHist.
-func (p *PsyModel) analyzeShort(pcm []float64, out *PsyOut) {
-	tab := &psyShortTables[p.srIndex]
-	const gStart = 224      // granule's first sample within the re-centered buffer (decision 11)
-	_ = pcm[gStart+352+127] // bounds check once: window 2's span reaches furthest
-	sfb := &sfbWidthsShort[p.srIndex]
-
-	var pes float64
-	for w := range 3 {
-		center := gStart + 192*w - 32
-		p.analyzeShortWindow(pcm, center)
-		p.computeShortThresholds()
-
-		freq := 0
-		for s := range 13 {
-			var x, en float64
-			for range sfb[s] {
-				b := tab.partOfBand[freq]
-				x += p.nbS[b] / tab.mlines[b]
-				en += p.eS[b] / tab.mlines[b]
-				freq++
-			}
-			out.XminS[3*s+w] = x
-			out.EnS[3*s+w] = en
-		}
-
-		for b := range tab.nParts {
-			if ratio := p.eS[b] / p.nbS[b]; ratio > 1 {
-				pes += float64(tab.lines[b] * plog(ratio))
-			}
-		}
-	}
-	out.PES = float64(pes * psyLog2E) // nats -> bits, same convention as PE
-}
-
-// AnalyzeGranule runs the full model 2 long-block analysis on a 1024-sample
-// window of one channel's PCM (float64 in [-1, 1], oldest first), plus the
-// short-path analysis, so every call fills all of out whatever the granule's
-// block type. Allocation-free after Reset. The encoder does not call it:
-// Encoder.analyzeRep runs analyzeLong on every granule and analyzeShort only
-// where the short outputs are read.
+// analyze runs the analysis of one granule: of repL alone when r is nil, else of
+// all four representations. M and S come from the spectra of L and R, since the
+// transform is linear. The long-block analysis carries history from granule to
+// granule, so analyze must see every granule in stream order. The short-block one
+// has none and runs only for the representations named in short; the others keep
+// their short-path outputs.
 //
-// pcm is CENTERED on the granule (design decision 11, increment 7): the
-// granule's own 576 samples occupy pcm[224:800), with 224 samples of
-// history before them and 224 samples of lookahead after, rather than the
-// pre-increment-7 causal window that ended at the granule's last sample.
-// Encoder.codeFrame assembles this window from pcmHist, which holds the
-// one-frame PCM lookahead the centering needs.
-func (p *PsyModel) AnalyzeGranule(pcm []float64, out *PsyOut) {
-	p.analyzeLong(pcm, out)
-	p.analyzeShort(pcm, out)
+// l and r are 1024 samples of the two channels, in [-1, 1], oldest first and
+// CENTERED on the granule (design decision 11, increment 7): the granule's own
+// 576 samples start at pcmWindowCenterOffset, with as many samples of history
+// before them as of lookahead after.
+func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, out [4]*PsyOut) {
+	p.transform(repL, l)
+	if short[repL] || short[repM] || short[repS] {
+		p.transformShort(repL, l)
+	}
+	reps := 1
+	if r != nil {
+		reps = 4
+		p.transform(repR, r)
+		s := &p.spectra
+		psyMidSide(&s[repL], &s[repR], &s[repM], &s[repS])
+		if short[repR] || short[repM] || short[repS] {
+			p.transformShort(repR, r)
+		}
+		if short[repM] || short[repS] {
+			s := &p.spectraShort
+			for w := range 3 {
+				psyMidSideShort(&s[repL][w], &s[repR][w], &s[repM][w], &s[repS][w])
+			}
+		}
+	}
+	for rep := range reps {
+		p.analyzeLong(rep, out[rep])
+		if short[rep] {
+			p.analyzeShort(rep, out[rep])
+		}
+	}
 }
 
-// analyzeLong runs the long-block analysis alone (pcm as for AnalyzeGranule):
-// it advances the spectral and threshold history and fills out.Xmin, out.En,
-// out.SMR and out.PE, leaving out's short-path fields untouched. The long
-// path carries state from one granule to the next (prevRe, prevIm, the kept
-// magnitudes, nbPrev), so it must run on every granule in stream order.
-// analyzeShort carries none and can be left out for a granule whose short
-// outputs nobody reads.
-func (p *PsyModel) analyzeLong(pcm []float64, out *PsyOut) {
-	p.analyzeSpectrum(pcm)
-	p.computeThresholds()
-	p.mapToSfb(out)
+// transform computes representation rep's spectrum of pcm.
+func (p *PsyModel) transform(rep int, pcm *[1024]float32) {
+	s := &p.spectra[rep]
+	p.fft.Forward(s[:513], s[specLn:specLn+513], pcm[:], psyWindow[:])
+}
+
+// transformShort computes representation rep's spectra of the granule's three
+// short windows, of which window w is centered 192w-32 samples after the
+// granule's first.
+func (p *PsyModel) transformShort(rep int, pcm *[1024]float32) {
+	for w := range 3 {
+		s := &p.spectraShort[rep][w]
+		p.fftShort.Forward(s[:129], s[specLnS:specLnS+129], pcm[pcmWindowCenterOffset+192*w-32-128:][:256], psyWindowShort[:])
+	}
+}
+
+// analyzeLong runs the long-block analysis on representation rep's spectrum and
+// fills out.Xmin, out.En and out.PE.
+func (p *PsyModel) analyzeLong(rep int, out *PsyOut) {
+	t, h := &psyLongKernelTables[p.srIndex], &p.history[rep]
+	before, next := (h.newest+2)%3, (h.newest+1)%3
+	psyUnpredict(&p.spectra[rep], &h.spectra[h.newest], &h.spectra[before], &h.spectra[next], &p.energy)
+	h.newest = next
+	t.sumPartitions(p.energy[:specLn], p.energy[specLn:], p.e[:partLn], p.e[partLn:])
+
+	prev, nb := &h.nb[h.last], &h.nb[h.last^1]
+	psyThreshold(&p.e, (*[psyMaxParts * partLn]float32)(t.sprd), (*[partLn]float32)(t.weight), (*[partLn]float32)(t.quiet), prev, nb)
+	h.last ^= 1
+
+	e := (*[partLn]float32)(p.e[:])
+	t.toBands(e[:], nb[:], out.En[:], out.Xmin[:], 1)
+	psyEntropy(e, nb, (*[partLn]float32)(t.lines), &p.bits)
+	out.PE = sum64(p.bits[:])
+}
+
+// analyzeShort runs the short-block analysis on the spectra of representation
+// rep's three short windows and fills out.XminS, out.EnS and out.PES. It keeps
+// nothing between calls: that a granule is coded short is itself the answer to
+// a pre-echo, so there is no threshold history either.
+func (p *PsyModel) analyzeShort(rep int, out *PsyOut) {
+	t := &psyShortKernelTables[p.srIndex]
+	energy, e := (*[specLnS]float32)(p.energy[:]), (*[partLnS]float32)(p.e[:])
+	nb, bits := &p.nbShort, (*[partLnS]float32)(p.bits[:])
+	out.PES = 0
+	for w := range 3 {
+		psyEnergyShort(&p.spectraShort[rep][w], energy)
+		t.sumPartitions(energy[:], energy[:], e[:], e[:]) // there is only one row to sum
+		psyThresholdShort(e, (*[psyMaxPartsS * partLnS]float32)(t.sprd), (*[partLnS]float32)(t.weight), (*[partLnS]float32)(t.quiet), nb)
+		t.toBands(e[:], nb[:], out.EnS[w:], out.XminS[w:], 3)
+		psyEntropyShort(e, nb, (*[partLnS]float32)(t.lines), bits)
+		out.PES += sum64(bits[:])
+	}
 }

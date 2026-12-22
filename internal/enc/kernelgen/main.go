@@ -1,6 +1,6 @@
 // Command kernelgen writes the analysis kernels of internal/enc. Each kernel is
-// described once, in kernels.go, as a straight-line sequence of additions,
-// subtractions and multiplications; from that description come the pure-Go form
+// described once, in kernels.go, as a straight-line sequence of the operations
+// that kernel.go lists; from that description come the pure-Go form
 // (analysis_kernels.go) and the AVX2, SSE2 and NEON assembly
 // (analysis_kernels_amd64.s, analysis_kernels_arm64.s) with their dispatchers.
 // All forms run the same single float32 operations in the same order, never
@@ -27,12 +27,14 @@
 // method in kernel.go, a case in goform.go and in emitter.node, and its
 // instructions in x86.go and neon.go.
 //
-// The generator refuses (panics on) four things it cannot translate: a load
-// with another step than 1, -1 or repeat4; a kernel that loads from an array it
+// The generator refuses (panics on) six things it cannot translate: a load
+// with another step than 0, 1, -1 or repeat4; a kernel that loads from an array it
 // stores to, because loads may be repeated and the last batch may recompute
-// elements; one with fewer elements than a vector has lanes; and one that reads
+// elements; one with fewer elements than a vector has lanes; one that reads
 // a repeat4 table when its element count is no multiple of four, because its
-// last batch would start inside the table. It does not see a missing or surplus
+// last batch would start inside the table; and a constant that is a negative
+// zero or not finite, and an operation on two constants, because Go would not
+// compute the same in the pure-Go form. It does not see a missing or surplus
 // reverse, which leaves the lanes of the assembly forms in the wrong order; the
 // comparison of step 3 does.
 package main
@@ -84,7 +86,11 @@ func goFile(constraint, body string) []byte {
 	if constraint != "" {
 		s += "//go:build " + constraint + "\n\n"
 	}
-	out, err := format.Source([]byte(s + "package enc\n" + body))
+	s += "package enc\n"
+	if strings.Contains(body, "math.") {
+		s += "\nimport \"math\"\n"
+	}
+	out, err := format.Source([]byte(s + body))
 	if err != nil {
 		panic(err)
 	}

@@ -8,16 +8,16 @@ import (
 )
 
 func TestButterflyExactness(t *testing.T) {
-	var l, r, m, s [1024]float64
+	var l, r, m, s [576]float64
 	seed := uint64(91)
 	for i := range l {
 		l[i] = testsignal.LCGSigned(&seed)
 		r[i] = testsignal.LCGSigned(&seed)
 	}
 	// Identical channels: the difference is EXACTLY zero (l-l == 0 in
-	// IEEE-754), so the S window is exactly zero.
+	// IEEE-754), so the S spectrum is exactly zero.
 	r2 := l
-	butterflyWindows(&l, &r2, &m, &s)
+	butterflyXr(&l, &r2, &m, &s)
 	for i := range s {
 		if s[i] != 0 {
 			t.Fatalf("identical channels: s[%d] = %v, want exactly 0", i, s[i])
@@ -36,9 +36,9 @@ func TestButterflyExactness(t *testing.T) {
 	// seed. 8 ulp leaves headroom while staying about 2^49x tighter than
 	// any factor/sign/constant error (~2^52 ulp), so it still catches
 	// every real bug.
-	var m2, s2 [1024]float64
-	butterflyWindows(&l, &r, &m, &s)
-	butterflyWindows(&m, &s, &m2, &s2) // m2 ~= l, s2 ~= r
+	var m2, s2 [576]float64
+	butterflyXr(&l, &r, &m, &s)
+	butterflyXr(&m, &s, &m2, &s2) // m2 ~= l, s2 ~= r
 	for i := range l {
 		if d := ulpDistance(m2[i], l[i]); d > 8 {
 			t.Fatalf("round trip: m2[%d] %d ulp from l", i, d)
@@ -56,28 +56,6 @@ func TestButterflyExactness(t *testing.T) {
 	}
 	if rel := math.Abs(eOut-eIn) / eIn; rel > 1e-12 {
 		t.Fatalf("butterfly not energy-preserving: rel %.3g", rel)
-	}
-}
-
-func TestButterflyXrMatchesWindows(t *testing.T) {
-	// The xr butterfly must be the same arithmetic as the window butterfly
-	// (bit-identical per line for identical inputs): one definition, two
-	// array shapes.
-	var xl, xr576, xm, xs [576]float64
-	var wl, wr, wm, ws [1024]float64
-	seed := uint64(93)
-	for i := range xl {
-		v := testsignal.LCGSigned(&seed) * 100
-		w := testsignal.LCGSigned(&seed) * 100
-		xl[i], wl[i] = v, v
-		xr576[i], wr[i] = w, w
-	}
-	butterflyXr(&xl, &xr576, &xm, &xs)
-	butterflyWindows(&wl, &wr, &wm, &ws)
-	for i := range xm {
-		if xm[i] != wm[i] || xs[i] != ws[i] {
-			t.Fatalf("line %d: xr butterfly diverges from window butterfly", i)
-		}
 	}
 }
 

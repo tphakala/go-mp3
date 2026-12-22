@@ -65,10 +65,10 @@ jobs:
       - run: go test . -run 'TestThroughputGate' -count=1 -p 1 -v -timeout 5m
         env:
           MP3_THROUGHPUT_GATE: '1'
-      # SIMD_DISABLE=all routes simd's line scaling, FFT stage and spreading
-      # kernels to its portable Go path and, on amd64, turns off internal/enc's
-      # own AVX2 kernels, so the filterbank and MDCT run their SSE2 forms and the
-      # others their Go references; output must not change.
+      # SIMD_DISABLE=all routes simd's line scaling and real FFT to its portable
+      # Go path and, on amd64, turns off internal/enc's own AVX2 kernels, so the
+      # generated analysis kernels run their SSE2 forms and the others their Go
+      # references; output must not change.
       - run: go test ./internal/enc -run 'Golden|Quant|Parity|KernelDispatch' -timeout 20m
         env:
           SIMD_DISABLE: 'all'
@@ -80,10 +80,10 @@ jobs:
       fail-fast: false
       matrix:
         # Both arches again: the noasm build drops the assembly quantizer,
-        # pair-bound, line-scan, region-cost, band-noise, filterbank and MDCT kernels and
-        # the simd line scaling, FFT stage and spreading kernels for their
-        # pure-Go references, and the encoder goldens must stay bit-exact
-        # without the SIMD path just as they do with it. The same build drops
+        # pair-bound, line-scan, region-cost, band-noise and generated analysis kernels
+        # and simd's line scaling and real FFT for their pure-Go references, and
+        # the encoder goldens must stay bit-exact without the SIMD path just as
+        # they do with it. The same build drops
         # the decoder's SSE2/NEON synthesis and DCT-II kernels, and the
         # decoder's frozen hashes must hold without them.
         # internal/enc and internal/dec are the only packages the tag changes,

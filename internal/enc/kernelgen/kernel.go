@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -10,21 +11,28 @@ import (
 type op uint8
 
 const (
-	opConst   op = iota // imm in every lane
-	opLoad              // ref
-	opLoad4             // four consecutive elements at ref, taken apart by opPart
-	opPart              // element part of args[0], an opLoad4
-	opAdd               // args[0] + args[1]
-	opSub               // args[0] - args[1]
-	opMul               // args[0] * args[1], rounded before any use
-	opReverse           // args[0] with its lanes reversed; nothing in scalar terms
-	opStore             // ref = args[0]
-	opStore4            // four consecutive elements at ref = args
+	opConst    op = iota // imm in every lane
+	opLoad               // ref
+	opLoad4              // four consecutive elements at ref, taken apart by opPart
+	opPart               // element part of args[0], an opLoad4
+	opAdd                // args[0] + args[1]
+	opSub                // args[0] - args[1]
+	opMul                // args[0] * args[1], rounded before any use
+	opDiv                // args[0] / args[1]
+	opMin                // args[0] if args[0] < args[1], else args[1]: also for two zeros and for NaN
+	opMax                // args[0] if args[0] > args[1], else args[1]: also for two zeros and for NaN
+	opSqrt               // square root of args[0]
+	opExponent           // the bits of args[0] above its fraction, for a positive number its biased exponent, as a number
+	opFraction           // the 23 fraction bits of args[0] as a number
+	opReverse            // args[0] with its lanes reversed; nothing in scalar terms
+	opStore              // ref = args[0]
+	opStore4             // four consecutive elements at ref = args
 )
 
 // ref names an element of a parameter array: param[off + j*step], j being the
-// loop variable. A step of repeat4 stands for param[off + j%4], a table of four
-// entries used over and over.
+// loop variable. A step of 0 is the same element for every j, and a step of
+// repeat4 stands for param[off + j%4], a table of four entries used over and
+// over.
 type ref struct {
 	param, off, step int
 }
@@ -93,12 +101,12 @@ func (k *kernel) ref(name string, off, step int) ref {
 	panic(k.name + " has no parameter " + name)
 }
 
-// load is param[off + j*step]; a step other than 1, -1 or repeat4 panics, as the
+// load is param[off + j*step]; a step other than 0, 1, -1 or repeat4 panics, as the
 // assembly forms have no instruction for it. With -1 a vector register holds the
 // lanes in descending order of j; reverse turns that round before the value
 // meets one in ascending order or is stored.
 func (k *kernel) load(param string, off, step int) *node {
-	if step != 1 && step != -1 && step != repeat4 {
+	if step != 0 && step != 1 && step != -1 && step != repeat4 {
 		panic(fmt.Sprintf("%s: load with step %d", k.name, step))
 	}
 	return k.push(&node{op: opLoad, ref: k.ref(param, off, step)})
@@ -125,20 +133,43 @@ func (k *kernel) store4(param string, off, stride int, v []*node) {
 
 func (k *kernel) reverse(a *node) *node { return k.push(&node{op: opReverse, args: []*node{a}}) }
 
-func (k *kernel) add(a, b *node) *node { return k.push(&node{op: opAdd, args: []*node{a, b}}) }
-func (k *kernel) sub(a, b *node) *node { return k.push(&node{op: opSub, args: []*node{a, b}}) }
-func (k *kernel) mul(a, b *node) *node { return k.push(&node{op: opMul, args: []*node{a, b}}) }
+// binary appends an operation on two values. Two constants panic: Go would
+// evaluate the expression exactly instead of in float32.
+func (k *kernel) binary(o op, a, b *node) *node {
+	if a.op == opConst && b.op == opConst {
+		panic(k.name + ": an operation on two constants")
+	}
+	return k.push(&node{op: o, args: []*node{a, b}})
+}
 
-// scale is a times the constant c, rounded to float32.
-func (k *kernel) scale(a *node, c float64) *node {
+func (k *kernel) add(a, b *node) *node { return k.binary(opAdd, a, b) }
+func (k *kernel) sub(a, b *node) *node { return k.binary(opSub, a, b) }
+func (k *kernel) mul(a, b *node) *node { return k.binary(opMul, a, b) }
+func (k *kernel) div(a, b *node) *node { return k.binary(opDiv, a, b) }
+func (k *kernel) min(a, b *node) *node { return k.binary(opMin, a, b) }
+func (k *kernel) max(a, b *node) *node { return k.binary(opMax, a, b) }
+
+func (k *kernel) sqrt(a *node) *node     { return k.push(&node{op: opSqrt, args: []*node{a}}) }
+func (k *kernel) exponent(a *node) *node { return k.push(&node{op: opExponent, args: []*node{a}}) }
+func (k *kernel) fraction(a *node) *node { return k.push(&node{op: opFraction, args: []*node{a}}) }
+
+// constant is c rounded to float32. Go source has no literal for a negative
+// zero, an infinity or NaN, so these panic.
+func (k *kernel) constant(c float64) *node {
 	f := float32(c)
+	if v := float64(f); math.IsNaN(v) || math.IsInf(v, 0) || v == 0 && math.Signbit(v) {
+		panic(fmt.Sprintf("%s: constant %v", k.name, f))
+	}
 	n, ok := k.consts[f]
 	if !ok {
 		n = &node{op: opConst, imm: f}
 		k.consts[f] = n
 	}
-	return k.mul(a, n)
+	return n
 }
+
+// scale is a times the constant c, rounded to float32.
+func (k *kernel) scale(a *node, c float64) *node { return k.mul(a, k.constant(c)) }
 
 // check panics on a kernel the assembly forms could not compute.
 func (k *kernel) check(lanes int) {

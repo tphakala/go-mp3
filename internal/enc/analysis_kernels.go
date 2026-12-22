@@ -2,6 +2,8 @@
 
 package enc
 
+import "math"
+
 // fbFoldGo is the pure-Go form of fbFold. The array that fbFold writes must not
 // overlap one that it reads: the assembly forms may read elements again after
 // they have stored results.
@@ -1181,5 +1183,948 @@ func aliasOutGo(x *[720]float32, xr *[576]float32) {
 		xr[23+j*18] = t44
 		xr[24+j*18] = t52
 		xr[25+j*18] = t60
+	}
+}
+
+// psyMidSideGo is the pure-Go form of psyMidSide. The array that psyMidSide writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyMidSideGo(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32) {
+	for j := range 1040 {
+		t0 := l[0+j]
+		t1 := r[0+j]
+		t2 := t0 + t1
+		t3 := float32(t2 * 0x1.6a09e6p-01)
+		m[0+j] = t3
+		t4 := t0 - t1
+		t5 := float32(t4 * 0x1.6a09e6p-01)
+		s[0+j] = t5
+	}
+}
+
+// psyUnpredictGo is the pure-Go form of psyUnpredict. The array that psyUnpredict writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyUnpredictGo(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32) {
+	for j := range 520 {
+		t0 := spec[0+j]
+		t1 := spec[520+j]
+		t2 := h1[0+j]
+		t3 := h1[520+j]
+		t4 := h1[1040+j]
+		t5 := h2[0+j]
+		t6 := h2[520+j]
+		t7 := h2[1040+j]
+		t8 := float32(t0 * t0)
+		t9 := float32(t1 * t1)
+		t10 := t8 + t9
+		t11 := float32(math.Sqrt(float64(t10)))
+		t12 := float32(t7)
+		if t4 < t12 {
+			t12 = t4
+		}
+		t13 := float32(t12 * 0x1p+75)
+		t14 := float32(0x1p+00)
+		if t13 < t14 {
+			t14 = t13
+		}
+		t15 := t4 + t4
+		t16 := t15 - t7
+		t17 := float32(t16 * t14)
+		t18 := float32(t2 * t2)
+		t19 := float32(t3 * t3)
+		t20 := t18 - t19
+		t21 := t2 + t2
+		t22 := float32(t21 * t3)
+		t23 := float32(t20 * t5)
+		t24 := float32(t22 * t6)
+		t25 := t23 + t24
+		t26 := float32(t22 * t5)
+		t27 := float32(t20 * t6)
+		t28 := t26 - t27
+		t29 := float32(t17 * t25)
+		t30 := t0 - t29
+		t31 := float32(t17 * t28)
+		t32 := t1 - t31
+		t33 := float32(t30 * t30)
+		t34 := float32(t32 * t32)
+		t35 := t33 + t34
+		t36 := float32(math.Sqrt(float64(t35)))
+		t37 := 0x0p+00 - t17
+		t38 := float32(t37)
+		if t17 > t38 {
+			t38 = t17
+		}
+		t39 := t11 + t38
+		t40 := float32(0x1p-100)
+		if t39 > t40 {
+			t40 = t39
+		}
+		t41 := t36 / t40
+		t42 := float32(0x1p+00)
+		if t41 < t42 {
+			t42 = t41
+		}
+		energy[0+j] = t10
+		t43 := float32(t42 * t10)
+		energy[520+j] = t43
+		t44 := float32(0x1p-100)
+		if t11 > t44 {
+			t44 = t11
+		}
+		t45 := 0x1p+00 / t44
+		t46 := float32(t0 * t45)
+		h0[0+j] = t46
+		t47 := float32(t1 * t45)
+		h0[520+j] = t47
+		h0[1040+j] = t11
+	}
+}
+
+// psyThresholdGo is the pure-Go form of psyThreshold. The array that psyThreshold writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyThresholdGo(e *[128]float32, sprd *[3968]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+	for j := range 64 {
+		t0 := sprd[0+j]
+		t1 := e[0]
+		t2 := float32(t0 * t1)
+		t3 := sprd[64+j]
+		t4 := e[1]
+		t5 := float32(t3 * t4)
+		t6 := sprd[128+j]
+		t7 := e[2]
+		t8 := float32(t6 * t7)
+		t9 := sprd[192+j]
+		t10 := e[3]
+		t11 := float32(t9 * t10)
+		t12 := sprd[256+j]
+		t13 := e[4]
+		t14 := float32(t12 * t13)
+		t15 := t2 + t14
+		t16 := sprd[320+j]
+		t17 := e[5]
+		t18 := float32(t16 * t17)
+		t19 := t5 + t18
+		t20 := sprd[384+j]
+		t21 := e[6]
+		t22 := float32(t20 * t21)
+		t23 := t8 + t22
+		t24 := sprd[448+j]
+		t25 := e[7]
+		t26 := float32(t24 * t25)
+		t27 := t11 + t26
+		t28 := sprd[512+j]
+		t29 := e[8]
+		t30 := float32(t28 * t29)
+		t31 := t15 + t30
+		t32 := sprd[576+j]
+		t33 := e[9]
+		t34 := float32(t32 * t33)
+		t35 := t19 + t34
+		t36 := sprd[640+j]
+		t37 := e[10]
+		t38 := float32(t36 * t37)
+		t39 := t23 + t38
+		t40 := sprd[704+j]
+		t41 := e[11]
+		t42 := float32(t40 * t41)
+		t43 := t27 + t42
+		t44 := sprd[768+j]
+		t45 := e[12]
+		t46 := float32(t44 * t45)
+		t47 := t31 + t46
+		t48 := sprd[832+j]
+		t49 := e[13]
+		t50 := float32(t48 * t49)
+		t51 := t35 + t50
+		t52 := sprd[896+j]
+		t53 := e[14]
+		t54 := float32(t52 * t53)
+		t55 := t39 + t54
+		t56 := sprd[960+j]
+		t57 := e[15]
+		t58 := float32(t56 * t57)
+		t59 := t43 + t58
+		t60 := sprd[1024+j]
+		t61 := e[16]
+		t62 := float32(t60 * t61)
+		t63 := t47 + t62
+		t64 := sprd[1088+j]
+		t65 := e[17]
+		t66 := float32(t64 * t65)
+		t67 := t51 + t66
+		t68 := sprd[1152+j]
+		t69 := e[18]
+		t70 := float32(t68 * t69)
+		t71 := t55 + t70
+		t72 := sprd[1216+j]
+		t73 := e[19]
+		t74 := float32(t72 * t73)
+		t75 := t59 + t74
+		t76 := sprd[1280+j]
+		t77 := e[20]
+		t78 := float32(t76 * t77)
+		t79 := t63 + t78
+		t80 := sprd[1344+j]
+		t81 := e[21]
+		t82 := float32(t80 * t81)
+		t83 := t67 + t82
+		t84 := sprd[1408+j]
+		t85 := e[22]
+		t86 := float32(t84 * t85)
+		t87 := t71 + t86
+		t88 := sprd[1472+j]
+		t89 := e[23]
+		t90 := float32(t88 * t89)
+		t91 := t75 + t90
+		t92 := sprd[1536+j]
+		t93 := e[24]
+		t94 := float32(t92 * t93)
+		t95 := t79 + t94
+		t96 := sprd[1600+j]
+		t97 := e[25]
+		t98 := float32(t96 * t97)
+		t99 := t83 + t98
+		t100 := sprd[1664+j]
+		t101 := e[26]
+		t102 := float32(t100 * t101)
+		t103 := t87 + t102
+		t104 := sprd[1728+j]
+		t105 := e[27]
+		t106 := float32(t104 * t105)
+		t107 := t91 + t106
+		t108 := sprd[1792+j]
+		t109 := e[28]
+		t110 := float32(t108 * t109)
+		t111 := t95 + t110
+		t112 := sprd[1856+j]
+		t113 := e[29]
+		t114 := float32(t112 * t113)
+		t115 := t99 + t114
+		t116 := sprd[1920+j]
+		t117 := e[30]
+		t118 := float32(t116 * t117)
+		t119 := t103 + t118
+		t120 := sprd[1984+j]
+		t121 := e[31]
+		t122 := float32(t120 * t121)
+		t123 := t107 + t122
+		t124 := sprd[2048+j]
+		t125 := e[32]
+		t126 := float32(t124 * t125)
+		t127 := t111 + t126
+		t128 := sprd[2112+j]
+		t129 := e[33]
+		t130 := float32(t128 * t129)
+		t131 := t115 + t130
+		t132 := sprd[2176+j]
+		t133 := e[34]
+		t134 := float32(t132 * t133)
+		t135 := t119 + t134
+		t136 := sprd[2240+j]
+		t137 := e[35]
+		t138 := float32(t136 * t137)
+		t139 := t123 + t138
+		t140 := sprd[2304+j]
+		t141 := e[36]
+		t142 := float32(t140 * t141)
+		t143 := t127 + t142
+		t144 := sprd[2368+j]
+		t145 := e[37]
+		t146 := float32(t144 * t145)
+		t147 := t131 + t146
+		t148 := sprd[2432+j]
+		t149 := e[38]
+		t150 := float32(t148 * t149)
+		t151 := t135 + t150
+		t152 := sprd[2496+j]
+		t153 := e[39]
+		t154 := float32(t152 * t153)
+		t155 := t139 + t154
+		t156 := sprd[2560+j]
+		t157 := e[40]
+		t158 := float32(t156 * t157)
+		t159 := t143 + t158
+		t160 := sprd[2624+j]
+		t161 := e[41]
+		t162 := float32(t160 * t161)
+		t163 := t147 + t162
+		t164 := sprd[2688+j]
+		t165 := e[42]
+		t166 := float32(t164 * t165)
+		t167 := t151 + t166
+		t168 := sprd[2752+j]
+		t169 := e[43]
+		t170 := float32(t168 * t169)
+		t171 := t155 + t170
+		t172 := sprd[2816+j]
+		t173 := e[44]
+		t174 := float32(t172 * t173)
+		t175 := t159 + t174
+		t176 := sprd[2880+j]
+		t177 := e[45]
+		t178 := float32(t176 * t177)
+		t179 := t163 + t178
+		t180 := sprd[2944+j]
+		t181 := e[46]
+		t182 := float32(t180 * t181)
+		t183 := t167 + t182
+		t184 := sprd[3008+j]
+		t185 := e[47]
+		t186 := float32(t184 * t185)
+		t187 := t171 + t186
+		t188 := sprd[3072+j]
+		t189 := e[48]
+		t190 := float32(t188 * t189)
+		t191 := t175 + t190
+		t192 := sprd[3136+j]
+		t193 := e[49]
+		t194 := float32(t192 * t193)
+		t195 := t179 + t194
+		t196 := sprd[3200+j]
+		t197 := e[50]
+		t198 := float32(t196 * t197)
+		t199 := t183 + t198
+		t200 := sprd[3264+j]
+		t201 := e[51]
+		t202 := float32(t200 * t201)
+		t203 := t187 + t202
+		t204 := sprd[3328+j]
+		t205 := e[52]
+		t206 := float32(t204 * t205)
+		t207 := t191 + t206
+		t208 := sprd[3392+j]
+		t209 := e[53]
+		t210 := float32(t208 * t209)
+		t211 := t195 + t210
+		t212 := sprd[3456+j]
+		t213 := e[54]
+		t214 := float32(t212 * t213)
+		t215 := t199 + t214
+		t216 := sprd[3520+j]
+		t217 := e[55]
+		t218 := float32(t216 * t217)
+		t219 := t203 + t218
+		t220 := sprd[3584+j]
+		t221 := e[56]
+		t222 := float32(t220 * t221)
+		t223 := t207 + t222
+		t224 := sprd[3648+j]
+		t225 := e[57]
+		t226 := float32(t224 * t225)
+		t227 := t211 + t226
+		t228 := sprd[3712+j]
+		t229 := e[58]
+		t230 := float32(t228 * t229)
+		t231 := t215 + t230
+		t232 := sprd[3776+j]
+		t233 := e[59]
+		t234 := float32(t232 * t233)
+		t235 := t219 + t234
+		t236 := sprd[3840+j]
+		t237 := e[60]
+		t238 := float32(t236 * t237)
+		t239 := t223 + t238
+		t240 := sprd[3904+j]
+		t241 := e[61]
+		t242 := float32(t240 * t241)
+		t243 := t227 + t242
+		t244 := t239 + t243
+		t245 := t231 + t235
+		t246 := t244 + t245
+		t247 := sprd[0+j]
+		t248 := e[64]
+		t249 := float32(t247 * t248)
+		t250 := sprd[64+j]
+		t251 := e[65]
+		t252 := float32(t250 * t251)
+		t253 := sprd[128+j]
+		t254 := e[66]
+		t255 := float32(t253 * t254)
+		t256 := sprd[192+j]
+		t257 := e[67]
+		t258 := float32(t256 * t257)
+		t259 := sprd[256+j]
+		t260 := e[68]
+		t261 := float32(t259 * t260)
+		t262 := t249 + t261
+		t263 := sprd[320+j]
+		t264 := e[69]
+		t265 := float32(t263 * t264)
+		t266 := t252 + t265
+		t267 := sprd[384+j]
+		t268 := e[70]
+		t269 := float32(t267 * t268)
+		t270 := t255 + t269
+		t271 := sprd[448+j]
+		t272 := e[71]
+		t273 := float32(t271 * t272)
+		t274 := t258 + t273
+		t275 := sprd[512+j]
+		t276 := e[72]
+		t277 := float32(t275 * t276)
+		t278 := t262 + t277
+		t279 := sprd[576+j]
+		t280 := e[73]
+		t281 := float32(t279 * t280)
+		t282 := t266 + t281
+		t283 := sprd[640+j]
+		t284 := e[74]
+		t285 := float32(t283 * t284)
+		t286 := t270 + t285
+		t287 := sprd[704+j]
+		t288 := e[75]
+		t289 := float32(t287 * t288)
+		t290 := t274 + t289
+		t291 := sprd[768+j]
+		t292 := e[76]
+		t293 := float32(t291 * t292)
+		t294 := t278 + t293
+		t295 := sprd[832+j]
+		t296 := e[77]
+		t297 := float32(t295 * t296)
+		t298 := t282 + t297
+		t299 := sprd[896+j]
+		t300 := e[78]
+		t301 := float32(t299 * t300)
+		t302 := t286 + t301
+		t303 := sprd[960+j]
+		t304 := e[79]
+		t305 := float32(t303 * t304)
+		t306 := t290 + t305
+		t307 := sprd[1024+j]
+		t308 := e[80]
+		t309 := float32(t307 * t308)
+		t310 := t294 + t309
+		t311 := sprd[1088+j]
+		t312 := e[81]
+		t313 := float32(t311 * t312)
+		t314 := t298 + t313
+		t315 := sprd[1152+j]
+		t316 := e[82]
+		t317 := float32(t315 * t316)
+		t318 := t302 + t317
+		t319 := sprd[1216+j]
+		t320 := e[83]
+		t321 := float32(t319 * t320)
+		t322 := t306 + t321
+		t323 := sprd[1280+j]
+		t324 := e[84]
+		t325 := float32(t323 * t324)
+		t326 := t310 + t325
+		t327 := sprd[1344+j]
+		t328 := e[85]
+		t329 := float32(t327 * t328)
+		t330 := t314 + t329
+		t331 := sprd[1408+j]
+		t332 := e[86]
+		t333 := float32(t331 * t332)
+		t334 := t318 + t333
+		t335 := sprd[1472+j]
+		t336 := e[87]
+		t337 := float32(t335 * t336)
+		t338 := t322 + t337
+		t339 := sprd[1536+j]
+		t340 := e[88]
+		t341 := float32(t339 * t340)
+		t342 := t326 + t341
+		t343 := sprd[1600+j]
+		t344 := e[89]
+		t345 := float32(t343 * t344)
+		t346 := t330 + t345
+		t347 := sprd[1664+j]
+		t348 := e[90]
+		t349 := float32(t347 * t348)
+		t350 := t334 + t349
+		t351 := sprd[1728+j]
+		t352 := e[91]
+		t353 := float32(t351 * t352)
+		t354 := t338 + t353
+		t355 := sprd[1792+j]
+		t356 := e[92]
+		t357 := float32(t355 * t356)
+		t358 := t342 + t357
+		t359 := sprd[1856+j]
+		t360 := e[93]
+		t361 := float32(t359 * t360)
+		t362 := t346 + t361
+		t363 := sprd[1920+j]
+		t364 := e[94]
+		t365 := float32(t363 * t364)
+		t366 := t350 + t365
+		t367 := sprd[1984+j]
+		t368 := e[95]
+		t369 := float32(t367 * t368)
+		t370 := t354 + t369
+		t371 := sprd[2048+j]
+		t372 := e[96]
+		t373 := float32(t371 * t372)
+		t374 := t358 + t373
+		t375 := sprd[2112+j]
+		t376 := e[97]
+		t377 := float32(t375 * t376)
+		t378 := t362 + t377
+		t379 := sprd[2176+j]
+		t380 := e[98]
+		t381 := float32(t379 * t380)
+		t382 := t366 + t381
+		t383 := sprd[2240+j]
+		t384 := e[99]
+		t385 := float32(t383 * t384)
+		t386 := t370 + t385
+		t387 := sprd[2304+j]
+		t388 := e[100]
+		t389 := float32(t387 * t388)
+		t390 := t374 + t389
+		t391 := sprd[2368+j]
+		t392 := e[101]
+		t393 := float32(t391 * t392)
+		t394 := t378 + t393
+		t395 := sprd[2432+j]
+		t396 := e[102]
+		t397 := float32(t395 * t396)
+		t398 := t382 + t397
+		t399 := sprd[2496+j]
+		t400 := e[103]
+		t401 := float32(t399 * t400)
+		t402 := t386 + t401
+		t403 := sprd[2560+j]
+		t404 := e[104]
+		t405 := float32(t403 * t404)
+		t406 := t390 + t405
+		t407 := sprd[2624+j]
+		t408 := e[105]
+		t409 := float32(t407 * t408)
+		t410 := t394 + t409
+		t411 := sprd[2688+j]
+		t412 := e[106]
+		t413 := float32(t411 * t412)
+		t414 := t398 + t413
+		t415 := sprd[2752+j]
+		t416 := e[107]
+		t417 := float32(t415 * t416)
+		t418 := t402 + t417
+		t419 := sprd[2816+j]
+		t420 := e[108]
+		t421 := float32(t419 * t420)
+		t422 := t406 + t421
+		t423 := sprd[2880+j]
+		t424 := e[109]
+		t425 := float32(t423 * t424)
+		t426 := t410 + t425
+		t427 := sprd[2944+j]
+		t428 := e[110]
+		t429 := float32(t427 * t428)
+		t430 := t414 + t429
+		t431 := sprd[3008+j]
+		t432 := e[111]
+		t433 := float32(t431 * t432)
+		t434 := t418 + t433
+		t435 := sprd[3072+j]
+		t436 := e[112]
+		t437 := float32(t435 * t436)
+		t438 := t422 + t437
+		t439 := sprd[3136+j]
+		t440 := e[113]
+		t441 := float32(t439 * t440)
+		t442 := t426 + t441
+		t443 := sprd[3200+j]
+		t444 := e[114]
+		t445 := float32(t443 * t444)
+		t446 := t430 + t445
+		t447 := sprd[3264+j]
+		t448 := e[115]
+		t449 := float32(t447 * t448)
+		t450 := t434 + t449
+		t451 := sprd[3328+j]
+		t452 := e[116]
+		t453 := float32(t451 * t452)
+		t454 := t438 + t453
+		t455 := sprd[3392+j]
+		t456 := e[117]
+		t457 := float32(t455 * t456)
+		t458 := t442 + t457
+		t459 := sprd[3456+j]
+		t460 := e[118]
+		t461 := float32(t459 * t460)
+		t462 := t446 + t461
+		t463 := sprd[3520+j]
+		t464 := e[119]
+		t465 := float32(t463 * t464)
+		t466 := t450 + t465
+		t467 := sprd[3584+j]
+		t468 := e[120]
+		t469 := float32(t467 * t468)
+		t470 := t454 + t469
+		t471 := sprd[3648+j]
+		t472 := e[121]
+		t473 := float32(t471 * t472)
+		t474 := t458 + t473
+		t475 := sprd[3712+j]
+		t476 := e[122]
+		t477 := float32(t475 * t476)
+		t478 := t462 + t477
+		t479 := sprd[3776+j]
+		t480 := e[123]
+		t481 := float32(t479 * t480)
+		t482 := t466 + t481
+		t483 := sprd[3840+j]
+		t484 := e[124]
+		t485 := float32(t483 * t484)
+		t486 := t470 + t485
+		t487 := sprd[3904+j]
+		t488 := e[125]
+		t489 := float32(t487 * t488)
+		t490 := t474 + t489
+		t491 := t486 + t490
+		t492 := t478 + t482
+		t493 := t491 + t492
+		t494 := float32(0x1p-100)
+		if t246 > t494 {
+			t494 = t246
+		}
+		t495 := t493 / t494
+		t496 := float32(0x1.8f686ap-05)
+		if t495 > t496 {
+			t496 = t495
+		}
+		t497 := float32(0x1.fedfbep-02)
+		if t496 < t497 {
+			t497 = t496
+		}
+		t498 := float32(t497 * 0x1.b8d418p+08)
+		t499 := t498 + -0x1.126704p+10
+		t500 := float32(t497 * t499)
+		t501 := t500 + 0x1.2402a8p+10
+		t502 := float32(t497 * t501)
+		t503 := t502 + -0x1.5b685ap+09
+		t504 := float32(t497 * t503)
+		t505 := t504 + 0x1.fc16f8p+07
+		t506 := float32(t497 * t505)
+		t507 := t506 + -0x1.dad5d8p+05
+		t508 := float32(t497 * t507)
+		t509 := t508 + 0x1.212adap+03
+		t510 := float32(t497 * t509)
+		t511 := t510 + -0x1.eb4424p-01
+		t512 := float32(t497 * t511)
+		t513 := t512 + 0x1.0a7c5p+01
+		t514 := float32(t513 * t497)
+		t515 := weight[0+j]
+		t516 := float32(t246 * t515)
+		t517 := float32(t516 * t514)
+		t518 := prev[0+j]
+		t519 := t518 + t518
+		t520 := float32(t519)
+		if t517 < t520 {
+			t520 = t517
+		}
+		t521 := quiet[0+j]
+		t522 := float32(t521)
+		if t520 > t522 {
+			t522 = t520
+		}
+		nb[0+j] = t522
+	}
+}
+
+// psyEntropyGo is the pure-Go form of psyEntropy. The array that psyEntropy writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyEntropyGo(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32) {
+	for j := range 64 {
+		t0 := e[0+j]
+		t1 := nb[0+j]
+		t2 := t0 / t1
+		t3 := float32(0x1p+00)
+		if t2 > t3 {
+			t3 = t2
+		}
+		t4 := float32(math.Float32bits(t3) >> 23)
+		t5 := t4 - 0x1.fcp+06
+		t6 := float32(math.Float32bits(t3) & (1<<23 - 1))
+		t7 := float32(t6 * 0x1p-23)
+		t8 := lines[0+j]
+		t9 := float32(t7 * 0x1.e4aa42p-08)
+		t10 := t9 + -0x1.579d1p-05
+		t11 := float32(t7 * t10)
+		t12 := t11 + 0x1.ca106ep-04
+		t13 := float32(t7 * t12)
+		t14 := t13 + -0x1.91e5bap-03
+		t15 := float32(t7 * t14)
+		t16 := t15 + 0x1.19d396p-02
+		t17 := float32(t7 * t16)
+		t18 := t17 + -0x1.6ee5f4p-02
+		t19 := float32(t7 * t18)
+		t20 := t19 + 0x1.ec3716p-02
+		t21 := float32(t7 * t20)
+		t22 := t21 + -0x1.71536ap-01
+		t23 := float32(t7 * t22)
+		t24 := t23 + 0x1.715476p+00
+		t25 := float32(t24 * t7)
+		t26 := t5 + t25
+		t27 := float32(t8 * t26)
+		bits[0+j] = t27
+	}
+}
+
+// psyMidSideShortGo is the pure-Go form of psyMidSideShort. The array that psyMidSideShort writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyMidSideShortGo(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32) {
+	for j := range 272 {
+		t0 := l[0+j]
+		t1 := r[0+j]
+		t2 := t0 + t1
+		t3 := float32(t2 * 0x1.6a09e6p-01)
+		m[0+j] = t3
+		t4 := t0 - t1
+		t5 := float32(t4 * 0x1.6a09e6p-01)
+		s[0+j] = t5
+	}
+}
+
+// psyEnergyShortGo is the pure-Go form of psyEnergyShort. The array that psyEnergyShort writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyEnergyShortGo(spec *[272]float32, energy *[136]float32) {
+	for j := range 136 {
+		t0 := spec[0+j]
+		t1 := spec[136+j]
+		t2 := float32(t0 * t0)
+		t3 := float32(t1 * t1)
+		t4 := t2 + t3
+		energy[0+j] = t4
+	}
+}
+
+// psyThresholdShortGo is the pure-Go form of psyThresholdShort. The array that psyThresholdShort writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyThresholdShortGo(e *[48]float32, sprd *[2112]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+	for j := range 48 {
+		t0 := sprd[0+j]
+		t1 := e[0]
+		t2 := float32(t0 * t1)
+		t3 := sprd[48+j]
+		t4 := e[1]
+		t5 := float32(t3 * t4)
+		t6 := sprd[96+j]
+		t7 := e[2]
+		t8 := float32(t6 * t7)
+		t9 := sprd[144+j]
+		t10 := e[3]
+		t11 := float32(t9 * t10)
+		t12 := sprd[192+j]
+		t13 := e[4]
+		t14 := float32(t12 * t13)
+		t15 := t2 + t14
+		t16 := sprd[240+j]
+		t17 := e[5]
+		t18 := float32(t16 * t17)
+		t19 := t5 + t18
+		t20 := sprd[288+j]
+		t21 := e[6]
+		t22 := float32(t20 * t21)
+		t23 := t8 + t22
+		t24 := sprd[336+j]
+		t25 := e[7]
+		t26 := float32(t24 * t25)
+		t27 := t11 + t26
+		t28 := sprd[384+j]
+		t29 := e[8]
+		t30 := float32(t28 * t29)
+		t31 := t15 + t30
+		t32 := sprd[432+j]
+		t33 := e[9]
+		t34 := float32(t32 * t33)
+		t35 := t19 + t34
+		t36 := sprd[480+j]
+		t37 := e[10]
+		t38 := float32(t36 * t37)
+		t39 := t23 + t38
+		t40 := sprd[528+j]
+		t41 := e[11]
+		t42 := float32(t40 * t41)
+		t43 := t27 + t42
+		t44 := sprd[576+j]
+		t45 := e[12]
+		t46 := float32(t44 * t45)
+		t47 := t31 + t46
+		t48 := sprd[624+j]
+		t49 := e[13]
+		t50 := float32(t48 * t49)
+		t51 := t35 + t50
+		t52 := sprd[672+j]
+		t53 := e[14]
+		t54 := float32(t52 * t53)
+		t55 := t39 + t54
+		t56 := sprd[720+j]
+		t57 := e[15]
+		t58 := float32(t56 * t57)
+		t59 := t43 + t58
+		t60 := sprd[768+j]
+		t61 := e[16]
+		t62 := float32(t60 * t61)
+		t63 := t47 + t62
+		t64 := sprd[816+j]
+		t65 := e[17]
+		t66 := float32(t64 * t65)
+		t67 := t51 + t66
+		t68 := sprd[864+j]
+		t69 := e[18]
+		t70 := float32(t68 * t69)
+		t71 := t55 + t70
+		t72 := sprd[912+j]
+		t73 := e[19]
+		t74 := float32(t72 * t73)
+		t75 := t59 + t74
+		t76 := sprd[960+j]
+		t77 := e[20]
+		t78 := float32(t76 * t77)
+		t79 := t63 + t78
+		t80 := sprd[1008+j]
+		t81 := e[21]
+		t82 := float32(t80 * t81)
+		t83 := t67 + t82
+		t84 := sprd[1056+j]
+		t85 := e[22]
+		t86 := float32(t84 * t85)
+		t87 := t71 + t86
+		t88 := sprd[1104+j]
+		t89 := e[23]
+		t90 := float32(t88 * t89)
+		t91 := t75 + t90
+		t92 := sprd[1152+j]
+		t93 := e[24]
+		t94 := float32(t92 * t93)
+		t95 := t79 + t94
+		t96 := sprd[1200+j]
+		t97 := e[25]
+		t98 := float32(t96 * t97)
+		t99 := t83 + t98
+		t100 := sprd[1248+j]
+		t101 := e[26]
+		t102 := float32(t100 * t101)
+		t103 := t87 + t102
+		t104 := sprd[1296+j]
+		t105 := e[27]
+		t106 := float32(t104 * t105)
+		t107 := t91 + t106
+		t108 := sprd[1344+j]
+		t109 := e[28]
+		t110 := float32(t108 * t109)
+		t111 := t95 + t110
+		t112 := sprd[1392+j]
+		t113 := e[29]
+		t114 := float32(t112 * t113)
+		t115 := t99 + t114
+		t116 := sprd[1440+j]
+		t117 := e[30]
+		t118 := float32(t116 * t117)
+		t119 := t103 + t118
+		t120 := sprd[1488+j]
+		t121 := e[31]
+		t122 := float32(t120 * t121)
+		t123 := t107 + t122
+		t124 := sprd[1536+j]
+		t125 := e[32]
+		t126 := float32(t124 * t125)
+		t127 := t111 + t126
+		t128 := sprd[1584+j]
+		t129 := e[33]
+		t130 := float32(t128 * t129)
+		t131 := t115 + t130
+		t132 := sprd[1632+j]
+		t133 := e[34]
+		t134 := float32(t132 * t133)
+		t135 := t119 + t134
+		t136 := sprd[1680+j]
+		t137 := e[35]
+		t138 := float32(t136 * t137)
+		t139 := t123 + t138
+		t140 := sprd[1728+j]
+		t141 := e[36]
+		t142 := float32(t140 * t141)
+		t143 := t127 + t142
+		t144 := sprd[1776+j]
+		t145 := e[37]
+		t146 := float32(t144 * t145)
+		t147 := t131 + t146
+		t148 := sprd[1824+j]
+		t149 := e[38]
+		t150 := float32(t148 * t149)
+		t151 := t135 + t150
+		t152 := sprd[1872+j]
+		t153 := e[39]
+		t154 := float32(t152 * t153)
+		t155 := t139 + t154
+		t156 := sprd[1920+j]
+		t157 := e[40]
+		t158 := float32(t156 * t157)
+		t159 := t143 + t158
+		t160 := sprd[1968+j]
+		t161 := e[41]
+		t162 := float32(t160 * t161)
+		t163 := t147 + t162
+		t164 := sprd[2016+j]
+		t165 := e[42]
+		t166 := float32(t164 * t165)
+		t167 := t151 + t166
+		t168 := sprd[2064+j]
+		t169 := e[43]
+		t170 := float32(t168 * t169)
+		t171 := t155 + t170
+		t172 := t159 + t163
+		t173 := t167 + t171
+		t174 := t172 + t173
+		t175 := weight[0+j]
+		t176 := float32(t174 * t175)
+		t177 := quiet[0+j]
+		t178 := float32(t177)
+		if t176 > t178 {
+			t178 = t176
+		}
+		nb[0+j] = t178
+	}
+}
+
+// psyEntropyShortGo is the pure-Go form of psyEntropyShort. The array that psyEntropyShort writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
+func psyEntropyShortGo(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32) {
+	for j := range 48 {
+		t0 := e[0+j]
+		t1 := nb[0+j]
+		t2 := t0 / t1
+		t3 := float32(0x1p+00)
+		if t2 > t3 {
+			t3 = t2
+		}
+		t4 := float32(math.Float32bits(t3) >> 23)
+		t5 := t4 - 0x1.fcp+06
+		t6 := float32(math.Float32bits(t3) & (1<<23 - 1))
+		t7 := float32(t6 * 0x1p-23)
+		t8 := lines[0+j]
+		t9 := float32(t7 * 0x1.e4aa42p-08)
+		t10 := t9 + -0x1.579d1p-05
+		t11 := float32(t7 * t10)
+		t12 := t11 + 0x1.ca106ep-04
+		t13 := float32(t7 * t12)
+		t14 := t13 + -0x1.91e5bap-03
+		t15 := float32(t7 * t14)
+		t16 := t15 + 0x1.19d396p-02
+		t17 := float32(t7 * t16)
+		t18 := t17 + -0x1.6ee5f4p-02
+		t19 := float32(t7 * t18)
+		t20 := t19 + 0x1.ec3716p-02
+		t21 := float32(t7 * t20)
+		t22 := t21 + -0x1.71536ap-01
+		t23 := float32(t7 * t22)
+		t24 := t23 + 0x1.715476p+00
+		t25 := float32(t24 * t7)
+		t26 := t5 + t25
+		t27 := float32(t8 * t26)
+		bits[0+j] = t27
 	}
 }

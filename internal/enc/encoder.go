@@ -244,7 +244,6 @@ type Encoder struct {
 	gr          [2][2]granuleCoding
 	bestScratch granuleCoding // the outer loop's caller-owned best-pass scratch
 	qc          quantCache    // the outer loop's quantization cache (about 1.0 MB, reset per call)
-	memo        codingMemo    // the outer loop's coding memo (about 50 KB, begun per call)
 	esc         escState      // codeFrame's masking-driven escalation scratch (Stage 2)
 
 	resv reservoir // bit reservoir accountant: tracks main-data occupancy across frames
@@ -275,8 +274,7 @@ type Encoder struct {
 
 // maskEscalationMaxCalls bounds codeFrame's Stage 2 masking-driven budget
 // escalation (design decision 9, third revision): a cost ceiling on
-// escTryBudget calls (each a distinct outerLoop invocation, or a memo hit
-// once escTryBudget caches per (granule-channel, budget)), not a correctness
+// escTryBudget calls (each one outerLoop run), not a correctness
 // requirement. It is checked before each escalation attempt (escAttempt),
 // and an attempt makes at most two escTryBudget calls (the full-capacity
 // budget and the flat-budget probe when they differ), so a frame makes at
@@ -300,10 +298,9 @@ const maskEscalationMaxCalls = 2
 // triedHi/triedLo record the exact budget pair of the granule-channel's
 // most recent attempt, which the fixpoint sweep compares against a fresh
 // offer to decide whether a re-attempt is needed; calls counts escTryBudget
-// calls (outerLoop invocations plus memo hits) against
-// maskEscalationMaxCalls. Sized to the maximum nGC (4,
-// stereo); mono codeFrame calls use only the first two entries, indexed
-// g*nch+ch same as gr.
+// calls against maskEscalationMaxCalls. Sized to the maximum nGC (4, stereo);
+// mono codeFrame calls use only the first two entries, indexed g*nch+ch same
+// as gr.
 type escState struct {
 	best                  [4]granuleCoding
 	bestExcess, bestRatio [4]float64
@@ -311,57 +308,6 @@ type escState struct {
 	parked                [4]bool
 	triedHi, triedLo      [4]int
 	calls                 int
-
-	// memo caches each distinct outerLoop result within one frame's
-	// escalation, keyed by (granule-channel index i, budget). outerLoop is a
-	// pure function of (xr[i], xmin[i], budget, lay); those inputs are frozen
-	// for the whole escalation (codeFrame writes them in its CODE phase,
-	// strictly before escalateForMasking, which never rewrites them), so
-	// (i, budget) is an exact key. memoN is the live length, reset to 0 each
-	// frame; the backing array is preallocated once in Reset. See
-	// escMemoEntry and escTryBudget.
-	memo  []escMemoEntry
-	memoN int
-}
-
-// escMemoEntry is one cached outerLoop-plus-measure result for a distinct
-// (i, budget) pair within a single frame's escalation. gc is the raw
-// outerLoop result (the coded granule-channel BEFORE any accept/rollback);
-// excess/ratio/over are its masking metrics (its per-band noise from noiseOf, or
-// noiseGranule where noiseOf declines, through maskingMetrics),
-// stored so a cache hit reproduces betterPass's operands bit-for-bit without
-// recomputing them. granuleCoding is a fixed-size value type with no slices
-// (its only pointer, lay, addresses a frame-constant shared table), so a
-// by-value copy into the preallocated store never heap-allocates.
-type escMemoEntry struct {
-	i, budget int
-	over      int
-	excess    float64
-	ratio     float64
-	gc        granuleCoding
-}
-
-// escMemoCap bounds the per-frame memo store. Only cache MISSES insert an
-// entry, and the number of misses is at most the number of escTryBudget
-// calls. escalateForMasking checks maskEscalationMaxCalls before each attempt
-// and an attempt makes at most two calls, so the last attempt can make the
-// second of its calls just after the count reaches the cap: a frame makes at
-// most maskEscalationMaxCalls+1 calls (TestEscalationCallCap). The store
-// therefore never overflows, so insertion is unconditionally
-// zero-allocation. Defining it in terms of maskEscalationMaxCalls keeps it
-// correct if that cap ever changes.
-const escMemoCap = maskEscalationMaxCalls + 1
-
-// memoGet returns the cached (i, budget) result seen earlier this frame, or
-// (nil, false). Linear scan over memo[:memoN]: memoN is at most escMemoCap, so
-// the worst-case scan cost is trivial next to one outer-loop call.
-func (s *escState) memoGet(i, budget int) (*escMemoEntry, bool) {
-	for k := range s.memoN {
-		if s.memo[k].i == i && s.memo[k].budget == budget {
-			return &s.memo[k], true
-		}
-	}
-	return nil, false
 }
 
 // New returns a new Encoder for cfg, or an error if cfg is not a legal
@@ -417,10 +363,6 @@ func (e *Encoder) Reset(cfg Config) error {
 	huffCapBytes := (2*e.nch*maxPart23Length + 7) / 8
 	maxAreaBytes := mainAreaBytes(e.bitrateIndex, e.srIndex, 1, e.nch)
 	e.mainScratch = make([]byte, 0, max(huffCapBytes, maxAreaBytes)+mainScratchSlack)
-	// Preallocate the escalation memo store once (like mainScratch above): its
-	// length is reset to 0 per frame in escalateForMasking, never regrown, so
-	// the memoized outer loop stays zero-allocation in steady state.
-	e.esc.memo = make([]escMemoEntry, escMemoCap)
 	return nil
 }
 
@@ -977,10 +919,9 @@ func (e *Encoder) escOffer(i, nGC, hi int) int {
 
 // escNeediest returns the unsatisfied (bestOver != 0), unparked
 // granule-channel with the largest kept over-count, tie-broken by the
-// largest kept noise/xmin ratio (bit-portable float, the same class
-// betterPass and loop.go's worstViolators already compare), tie-broken by
-// lowest index via ascending scan with strict-greater-only replacement.
-// Returns -1 if none is eligible.
+// largest kept noise/xmin ratio (a bit-portable float, and the ratio
+// betterPass also compares), tie-broken by lowest index via ascending scan
+// with strict-greater-only replacement. Returns -1 if none is eligible.
 func (e *Encoder) escNeediest(nGC int) int {
 	best := -1
 	for i := range nGC {
@@ -995,12 +936,11 @@ func (e *Encoder) escNeediest(nGC int) int {
 	return best
 }
 
-// runOuterLoop runs outerLoop at loopPatience for one granule-channel with
-// the Encoder's shared scratch: the best-pass buffer, the quantization cache
-// and the coding memo. The loop is a pure function of its inputs, which the
-// escalation memo relies on.
+// runOuterLoop runs outerLoop for one granule-channel with the Encoder's
+// shared scratch: the best-pass buffer and the quantization cache. The loop is
+// a pure function of its inputs.
 func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, lay *bandLayout, gc *granuleCoding) {
-	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc, &e.memo, loopPatience)
+	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc)
 }
 
 // escTryBudget re-codes granule-channel i at budget, then keeps the
@@ -1011,36 +951,15 @@ func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, 
 // (the main loop, the fixpoint sweep) do that from the resulting
 // over-count (e.esc.bestOver[i] after the call).
 func (e *Encoder) escTryBudget(i, budget int) {
-	// Count every attempt (hit or miss). The memo changes cost, not control
-	// flow: the budgets tried, their order, and where the escalation cap
-	// binds all stay byte-identical to the pre-memo escalation.
 	e.esc.calls++
 	g, ch := i/e.nch, i%e.nch
 	gc := &e.gr[g][ch]
 	lay := e.layFor(i)
 
-	var excess, ratio float64
-	var over int
-	if rec, ok := e.esc.memoGet(i, budget); ok {
-		// outerLoop(i, budget) is pure within a frame, so its cached result and
-		// the metrics derived from it are exactly what a recompute would yield.
-		*gc = rec.gc
-		excess, ratio, over = rec.excess, rec.ratio, rec.over
-	} else {
-		e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
-		var noise [39]float64
-		e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
-		excess, ratio, over = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
-		// Store the RAW outerLoop result, captured before the accept/rollback
-		// below mutates *gc or best[i]. The memoN < len guard is provably
-		// always true (see escMemoCap); it only backstops a future change to
-		// the call accounting that could break that bound.
-		if e.esc.memoN < len(e.esc.memo) {
-			e.esc.memo[e.esc.memoN] = escMemoEntry{i: i, budget: budget, over: over, excess: excess, ratio: ratio, gc: *gc}
-			e.esc.memoN++
-		}
-	}
-
+	e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
+	var noise [39]float64
+	e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
+	excess, ratio, over := maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 	if betterPass(excess, ratio, over, e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i]) {
 		e.esc.best[i] = *gc
 		e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = excess, ratio, over
@@ -1155,10 +1074,6 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 	// negative), an unreachable sentinel that forces the fixpoint sweep
 	// to attempt any granule-channel the main loop never got to.
 	e.esc.calls = 0
-	// Drop the previous frame's memo: (i, budget) results are only valid for
-	// this frame's frozen xr/xmin. O(1); lookups scan only memo[:memoN], so
-	// stale entries below the old length are overwritten before they are read.
-	e.esc.memoN = 0
 	for i := range nGC {
 		g, ch := i/e.nch, i%e.nch
 		// bestExcess, bestRatio and bestOver were set from this coding by

@@ -77,15 +77,15 @@ type escPolicy struct {
 //     granule-channel at half the flat share, and every granule-channel at an
 //     equal share of the frame's spend ceiling), the escalation never to leave
 //     a granule-channel's coding worse than its Stage 1 coding, or worse than
-//     any coding it tried at another budget this frame (betterPass, measured
-//     with noiseGranule).
+//     any coding its last attempt tried (betterPass, measured with
+//     noiseGranule).
 //
 // The checks run after EncodeFrame returns, so after the reservoir's
 // commitFrame: the post-commit occupancy is a valid one to escalate from, and
 // gr[1].scfsi still holds the frame's scfsi mask, which neither the outer loop
 // nor the escalation reads. The Encoder is snapshotted before and restored
 // after each policy, so the policies do not disturb the stream. Each case
-// must make at least one escalation call, or the check would be empty.
+// must attempt at least one escalation, or the check would be empty.
 func TestEscalationKeepsBestCoding(t *testing.T) {
 	cases := []struct {
 		sr, kbps, nch int
@@ -127,7 +127,7 @@ func TestEscalationKeepsBestCoding(t *testing.T) {
 				}
 			}
 			if !escalated {
-				t.Fatal("no frame made an escalation call: the case no longer reaches the escalation")
+				t.Fatal("no attempt was replayed: the case no longer reaches the escalation, or it no longer records its budgets")
 			}
 		})
 	}
@@ -150,9 +150,10 @@ func checkEscCacheMatchesKept(t *testing.T, e *Encoder, frame int) {
 // checkEscPolicy codes e's current frame state at policy p's Stage 1 budgets,
 // seeds the escalation's metrics as codeFrame does, runs the escalation and
 // fails when it left a granule-channel worse than its Stage 1 coding or than a
-// coding it tried. It restores e before returning and reports whether the
-// escalation made a call.
-func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (escalated bool) {
+// coding of its last attempt. An earlier attempt on the same granule-channel is
+// not checked: the escalation records only the last budget pair. It restores e
+// before returning and reports whether it replayed an attempt.
+func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (replayed bool) {
 	t.Helper()
 	snap := *e
 	defer func() { *e = snap }()
@@ -186,26 +187,29 @@ func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (escalated
 			t.Errorf("frame %d policy %s gc %d: kept coding (%g,%g,%d) is worse than Stage 1's (%g,%g,%d)",
 				frame, p.name, i, fe, fr, fo, stage1E[i], stage1R[i], stage1O[i])
 		}
-		for k := range e.esc.memoN {
-			m := &e.esc.memo[k]
-			if m.i != i {
-				continue
-			}
-			if me, mr, mo := codingMetrics(&e.xr[g][ch], &e.xminXr[g][ch], &m.gc, lay); betterPass(me, mr, mo, fe, fr, fo) {
-				t.Errorf("frame %d policy %s gc %d: the coding tried at budget %d is better than the kept one", frame, p.name, i, m.budget)
+		// The outer loop is a pure function of its inputs, so coding the budgets
+		// of the granule-channel's last attempt again gives what it tried.
+		if e.esc.triedHi[i] < 0 {
+			continue // never attempted
+		}
+		replayed = true
+		for _, budget := range []int{e.esc.triedHi[i], e.esc.triedLo[i]} {
+			tried := granuleCoding{blockType: e.gr[g][ch].blockType}
+			e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, &tried)
+			if te, tr, to := codingMetrics(&e.xr[g][ch], &e.xminXr[g][ch], &tried, lay); betterPass(te, tr, to, fe, fr, fo) {
+				t.Errorf("frame %d policy %s gc %d: the coding tried at budget %d is better than the kept one", frame, p.name, i, budget)
 			}
 		}
 	}
-	return e.esc.calls > 0
+	return replayed
 }
 
 // TestEscalationCallCap requires a frame's escalation to make at most
 // maskEscalationMaxCalls+1 escTryBudget calls (the cap is checked before each
-// attempt and an attempt makes at most two calls), the bound escMemoCap relies
-// on, and requires this loop-bound noise input to reach the cap, so a cap that
-// stopped applying would fail. It reads e.esc.calls after each frame: every
-// non-drain call after the first codes exactly one frame and leaves its final
-// count.
+// attempt and an attempt makes at most two calls), and requires this
+// loop-bound noise input to reach the cap, so a cap that stopped applying
+// would fail. It reads e.esc.calls after each frame: every non-drain call
+// after the first codes exactly one frame and leaves its final count.
 func TestEscalationCallCap(t *testing.T) {
 	const frames = 12
 	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128})

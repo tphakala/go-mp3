@@ -350,10 +350,10 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // sample rate, both channel modes) for that bitrate. These are perceptual-
 // reservoir backstops, not quality claims: the psychoacoustic escalation is
 // checked per granule-channel by internal/enc's TestEscalationKeepsBestCoding
-// (never worse than its Stage 1 coding or any budget it tried), per-band noise
-// against the threshold end to end by TestOuterLoopPipelineContract (320
-// kbps, 44.1 kHz mono), and this coarse whole-stream SNR metric is only a
-// gross-regression tripwire on top of them.
+// (never worse than its Stage 1 coding or any coding of its last attempt),
+// per-band noise against the threshold end to end by
+// TestOuterLoopPipelineContract (320 kbps, 44.1 kHz mono), and this coarse
+// whole-stream SNR metric is only a gross-regression tripwire on top of them.
 //
 // Re-measured in Phase 4 increment 5 Task 3/4, after wiring the bit
 // reservoir and masking-driven budget escalation into codeFrame. 32/64/128

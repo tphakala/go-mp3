@@ -568,8 +568,8 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 
 // AppendFrameShortPin codes one self-contained frame (main_data_begin 0,
 // the AppendFramePin precedent) with each granule-channel's block type
-// FORCED from blockTypes, through the real production pipeline: outerLoop
-// at loopPatience, as the encoder runs it, picking
+// FORCED from blockTypes, through the real production pipeline: outerLoop,
+// as the encoder runs it, picking
 // scalefactors/subblock_gain/global_gain against xmin, codeGranule's
 // regionsFor dispatch routing a window-switching granule to
 // chooseRegionsWS, and the same render path (writeSideInfo,
@@ -585,7 +585,7 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes *[2][2]int, xr *[2][2][576]float64, xmin *[2][2][39]float64) []byte {
 	budget := granuleBudgetBits(bitrateIndex, srIndex, 0, nch)
 
-	qc, memo := new(quantCache), new(codingMemo)
+	qc := new(quantCache)
 	var gr [2][2]granuleCoding
 	for g := range 2 {
 		for ch := range nch {
@@ -595,7 +595,7 @@ func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes 
 			gc.blockType = bt
 
 			var best granuleCoding
-			outerLoop(&xr[g][ch], &xmin[g][ch], budget, lay, gc, &best, qc, memo, loopPatience)
+			outerLoop(&xr[g][ch], &xmin[g][ch], budget, lay, gc, &best, qc)
 		}
 	}
 

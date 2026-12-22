@@ -85,10 +85,10 @@ unchanged and the result gated bit-identical against the in-repo reference.
 The encoder's outer loop (internal/enc/loop.go) adjusts every scalefactor
 band whose quantization noise exceeds its allowed distortion and repeats the
 rate loop, the distortion control (outer) loop Brandenburg describes ("MP3 and
-AAC Explained", AES 17th International Conference, 1999). Its batch sizing, its
-exact step (raising a band by the scalefactor steps its quantization noise at
-the judged pass's gain needs), its futile-pass rule, its patience stop and its
-escalation cap are this project's own. No encoder source was consulted.
+AAC Explained", AES 17th International Conference, 1999). Its exact step
+(raising a band by the scalefactor steps its quantization noise at the judged
+pass's gain needs), its futile-pass rule, its patience stop and its escalation
+cap are this project's own. No encoder source was consulted.
 
 ## Float parity fallback sites
 

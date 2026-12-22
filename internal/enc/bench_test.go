@@ -9,9 +9,7 @@ import (
 
 // BenchmarkEscalationFrame measures per-frame encode wall time on the
 // escalation-heavy configurations issue #37 targets. Low-bitrate broadband
-// stereo pins the masking-driven budget escalation at its call cap, where the
-// per-frame outerLoop memoization (escTryBudget's memo) removes the most
-// redundant work (the repeated flat-budget probe and recurring hiB offers).
+// stereo pins the masking-driven budget escalation at its call cap.
 // ns/op is per-frame time. Run with a low benchtime, for example:
 //
 //	go test ./internal/enc -run x -bench BenchmarkEscalationFrame -benchtime 20x

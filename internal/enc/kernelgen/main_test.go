@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"testing"
 )
@@ -62,6 +63,35 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 				k.store(to, 0, k.load(from, 0, tc.step))
 			}
 			assemble(avx2, k, &constPool{})
+		}()
+	}
+}
+
+// TestDescriptionRefusesConstants requires the operations that take constants to
+// refuse those for which the pure-Go form would compute something else.
+func TestDescriptionRefusesConstants(t *testing.T) {
+	k := newKernel("test", 8, arr("in", 8))
+	x, one := k.load("in", 0, 1), k.constant(1)
+	for _, tc := range []struct {
+		name    string
+		build   func()
+		refused bool
+	}{
+		{"zero", func() { k.constant(0) }, false},
+		{"negative zero", func() { k.constant(math.Copysign(0, -1)) }, true},
+		{"rounded to negative zero", func() { k.constant(-1e-300) }, true},
+		{"rounded to infinity", func() { k.constant(1e300) }, true},
+		{"NaN", func() { k.constant(math.NaN()) }, true},
+		{"constant and variable", func() { k.div(one, x) }, false},
+		{"two constants", func() { k.max(one, one) }, true},
+	} {
+		func() {
+			defer func() {
+				if refused := recover() != nil; refused != tc.refused {
+					t.Errorf("%s: refused = %v, want %v", tc.name, refused, tc.refused)
+				}
+			}()
+			tc.build()
 		}()
 	}
 }

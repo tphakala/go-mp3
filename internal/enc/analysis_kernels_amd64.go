@@ -73,3 +73,115 @@ func aliasOut(x *[720]float32, xr *[576]float32) {
 	}
 	aliasOutSSE2(x, xr)
 }
+
+//go:noescape
+func psyMidSideAVX2(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32)
+
+//go:noescape
+func psyMidSideSSE2(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32)
+
+func psyMidSide(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32) {
+	if hasAVX2 {
+		psyMidSideAVX2(l, r, m, s)
+		return
+	}
+	psyMidSideSSE2(l, r, m, s)
+}
+
+//go:noescape
+func psyUnpredictAVX2(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32)
+
+//go:noescape
+func psyUnpredictSSE2(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32)
+
+func psyUnpredict(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32) {
+	if hasAVX2 {
+		psyUnpredictAVX2(spec, h1, h2, h0, energy)
+		return
+	}
+	psyUnpredictSSE2(spec, h1, h2, h0, energy)
+}
+
+//go:noescape
+func psyThresholdAVX2(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32)
+
+//go:noescape
+func psyThresholdSSE2(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32)
+
+func psyThreshold(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+	if hasAVX2 {
+		psyThresholdAVX2(e, sprd, weight, quiet, prev, nb)
+		return
+	}
+	psyThresholdSSE2(e, sprd, weight, quiet, prev, nb)
+}
+
+//go:noescape
+func psyEntropyAVX2(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32)
+
+//go:noescape
+func psyEntropySSE2(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32)
+
+func psyEntropy(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32) {
+	if hasAVX2 {
+		psyEntropyAVX2(e, nb, lines, bits)
+		return
+	}
+	psyEntropySSE2(e, nb, lines, bits)
+}
+
+//go:noescape
+func psyMidSideShortAVX2(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32)
+
+//go:noescape
+func psyMidSideShortSSE2(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32)
+
+func psyMidSideShort(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32) {
+	if hasAVX2 {
+		psyMidSideShortAVX2(l, r, m, s)
+		return
+	}
+	psyMidSideShortSSE2(l, r, m, s)
+}
+
+//go:noescape
+func psyEnergyShortAVX2(spec *[272]float32, energy *[136]float32)
+
+//go:noescape
+func psyEnergyShortSSE2(spec *[272]float32, energy *[136]float32)
+
+func psyEnergyShort(spec *[272]float32, energy *[136]float32) {
+	if hasAVX2 {
+		psyEnergyShortAVX2(spec, energy)
+		return
+	}
+	psyEnergyShortSSE2(spec, energy)
+}
+
+//go:noescape
+func psyThresholdShortAVX2(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32)
+
+//go:noescape
+func psyThresholdShortSSE2(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32)
+
+func psyThresholdShort(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+	if hasAVX2 {
+		psyThresholdShortAVX2(e, sprd, weight, quiet, nb)
+		return
+	}
+	psyThresholdShortSSE2(e, sprd, weight, quiet, nb)
+}
+
+//go:noescape
+func psyEntropyShortAVX2(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32)
+
+//go:noescape
+func psyEntropyShortSSE2(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32)
+
+func psyEntropyShort(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32) {
+	if hasAVX2 {
+		psyEntropyShortAVX2(e, nb, lines, bits)
+		return
+	}
+	psyEntropyShortSSE2(e, nb, lines, bits)
+}

@@ -700,7 +700,7 @@ func TestPsyXrCalibration(t *testing.T) {
 
 			var psy enc.PsyModel
 			psy.Reset(srIndex)
-			var psyWin [1024]float64
+			var psyWin [1024]float32
 			var psyOut enc.PsyOut
 
 			var sumXr, sumEn [22]float64
@@ -711,8 +711,8 @@ func TestPsyXrCalibration(t *testing.T) {
 				prev = cur
 
 				copy(psyWin[:len(psyWin)-576], psyWin[576:])
-				copy(psyWin[len(psyWin)-576:], pcm[g*576:g*576+576])
-				psy.AnalyzeGranule(psyWin[:], &psyOut)
+				copy(psyWin[len(psyWin)-576:], samples[enc.HistoryLen+g*576:][:576])
+				psy.AnalyzeGranule(&psyWin, &psyOut)
 
 				if g >= psyXrCalibrationWarmup {
 					i := 0

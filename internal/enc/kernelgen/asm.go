@@ -36,6 +36,9 @@ type isa interface {
 	// arith is dst = a o src. src is a register's name or what operand returned;
 	// it is not dst's unless it is a's too.
 	arith(o op, a int, src string, dst int) string
+	// arithDistinct reports whether arith needs a dst that is neither a nor src.
+	arithDistinct(o op) bool
+	unary(o op, src, dst int) string
 	load(addr string, dst int) string
 	store(src int, addr string) string
 	loadRepeat4(addr string, dst int) string
@@ -127,13 +130,17 @@ func (e *emitter) emit(lines string) { e.out = append(e.out, lines) }
 func (e *emitter) node(n *node) {
 	switch n.op {
 	case opLoad, opPart: // fetched at first use; bound by opLoad4
-	case opAdd, opSub, opMul:
+	case opAdd, opSub, opMul, opDiv, opMin, opMax:
 		e.arithmetic(n)
-	case opReverse:
+	case opSqrt, opExponent, opFraction, opReverse:
 		a := e.inReg(n.args[0])
 		e.done(n.args[0])
 		d := e.alloc()
-		e.emit(e.reverse(a, d))
+		if n.op == opReverse {
+			e.emit(e.reverse(a, d))
+		} else {
+			e.emit(e.unary(n.op, a, d))
+		}
 		e.bind(n, d)
 	case opLoad4:
 		e.loadFour(n)
@@ -157,9 +164,16 @@ func (e *emitter) arithmetic(n *node) {
 	if src == "" {
 		src = e.reg(e.inReg(b))
 	}
-	// a's register may be the result's, b's may not: b is released later.
-	e.done(a)
+	// a's register may be the result's unless the instructions rule that out;
+	// b's may not: b is released later.
+	distinct := e.arithDistinct(n.op)
+	if !distinct {
+		e.done(a)
+	}
 	d := e.alloc()
+	if distinct {
+		e.done(a)
+	}
 	e.done(b)
 	e.emit(e.arith(n.op, ra, src, d))
 	e.bind(n, d)

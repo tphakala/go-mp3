@@ -34,3 +34,57 @@ func mdctShort(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720]f
 func aliasOutNEON(x *[720]float32, xr *[576]float32)
 
 func aliasOut(x *[720]float32, xr *[576]float32) { aliasOutNEON(x, xr) }
+
+//go:noescape
+func psyMidSideNEON(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32)
+
+func psyMidSide(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32) {
+	psyMidSideNEON(l, r, m, s)
+}
+
+//go:noescape
+func psyUnpredictNEON(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32)
+
+func psyUnpredict(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32) {
+	psyUnpredictNEON(spec, h1, h2, h0, energy)
+}
+
+//go:noescape
+func psyThresholdNEON(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32)
+
+func psyThreshold(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+	psyThresholdNEON(e, sprd, weight, quiet, prev, nb)
+}
+
+//go:noescape
+func psyEntropyNEON(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32)
+
+func psyEntropy(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32) {
+	psyEntropyNEON(e, nb, lines, bits)
+}
+
+//go:noescape
+func psyMidSideShortNEON(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32)
+
+func psyMidSideShort(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32) {
+	psyMidSideShortNEON(l, r, m, s)
+}
+
+//go:noescape
+func psyEnergyShortNEON(spec *[272]float32, energy *[136]float32)
+
+func psyEnergyShort(spec *[272]float32, energy *[136]float32) { psyEnergyShortNEON(spec, energy) }
+
+//go:noescape
+func psyThresholdShortNEON(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32)
+
+func psyThresholdShort(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+	psyThresholdShortNEON(e, sprd, weight, quiet, nb)
+}
+
+//go:noescape
+func psyEntropyShortNEON(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32)
+
+func psyEntropyShort(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32) {
+	psyEntropyShortNEON(e, nb, lines, bits)
+}

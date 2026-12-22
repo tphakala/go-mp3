@@ -2802,8 +2802,8 @@ const psyMaxPartsS = 44
 // the last line k=191 lands exactly on bin 128, the Nyquist edge, mirroring
 // k=575 landing exactly on bin 512 in the long table). mlines is the
 // per-partition MDCT-line count (an addition beyond the long table's
-// exposed shape, for the same invMlines-style density division mapToSfb
-// uses); TestPsyShortMdctLineMap confirms no partition receives zero lines,
+// exposed shape, by which newPsyTables divides to distribute a partition over
+// its lines); TestPsyShortMdctLineMap confirms no partition receives zero lines,
 // so the division is always safe.
 type psyShortTable struct {
 	nParts     int

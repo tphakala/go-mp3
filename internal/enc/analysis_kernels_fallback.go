@@ -19,3 +19,33 @@ func mdctShort(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720]f
 }
 
 func aliasOut(x *[720]float32, xr *[576]float32) { aliasOutGo(x, xr) }
+
+func psyMidSide(l *[1040]float32, r *[1040]float32, m *[1040]float32, s *[1040]float32) {
+	psyMidSideGo(l, r, m, s)
+}
+
+func psyUnpredict(spec *[1040]float32, h1 *[1560]float32, h2 *[1560]float32, h0 *[1560]float32, energy *[1040]float32) {
+	psyUnpredictGo(spec, h1, h2, h0, energy)
+}
+
+func psyThreshold(e *[512]float32, sprd *[4096]float32, weight *[64]float32, quiet *[64]float32, prev *[64]float32, nb *[64]float32) {
+	psyThresholdGo(e, sprd, weight, quiet, prev, nb)
+}
+
+func psyEntropy(e *[64]float32, nb *[64]float32, lines *[64]float32, bits *[64]float32) {
+	psyEntropyGo(e, nb, lines, bits)
+}
+
+func psyMidSideShort(l *[272]float32, r *[272]float32, m *[272]float32, s *[272]float32) {
+	psyMidSideShortGo(l, r, m, s)
+}
+
+func psyEnergyShort(spec *[272]float32, energy *[136]float32) { psyEnergyShortGo(spec, energy) }
+
+func psyThresholdShort(e *[192]float32, sprd *[2304]float32, weight *[48]float32, quiet *[48]float32, nb *[48]float32) {
+	psyThresholdShortGo(e, sprd, weight, quiet, nb)
+}
+
+func psyEntropyShort(e *[48]float32, nb *[48]float32, lines *[48]float32, bits *[48]float32) {
+	psyEntropyShortGo(e, nb, lines, bits)
+}

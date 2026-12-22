@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // armv8 writes the NEON instructions of arm64.
 type armv8 struct{}
@@ -21,7 +24,33 @@ func (armv8) reg(r int) string { return fmt.Sprintf("V%d.S4", r) }
 func (armv8) operand(string, bool) string { return "" }
 
 func (v armv8) arith(o op, a int, src string, dst int) string {
-	return fmt.Sprintf("%s %s, %s, %s", map[op]string{opAdd: "VFADD", opSub: "VFSUB", opMul: "VFMUL"}[o], src, v.reg(a), v.reg(dst))
+	m := v.reg(a)
+	if v.arithDistinct(o) {
+		// FMIN and FMAX order the zeros and return NaN if either operand is
+		// one, so the minimum is a where src > a, else src, and the maximum a
+		// where a > src.
+		less, more := src, m
+		if o == opMin {
+			less, more = m, src
+		}
+		return fmt.Sprintf("VFCMGT %s, %s, V%d.S4\nVBSL %s, V%d.B16, V%[3]d.B16", less, more, dst, strings.Replace(src, "S4", "B16", 1), a)
+	}
+	name := map[op]string{opAdd: "VFADD", opSub: "VFSUB", opMul: "VFMUL", opDiv: "VFDIV"}[o]
+	return fmt.Sprintf("%s %s, %s, %s", name, src, m, v.reg(dst))
+}
+
+func (armv8) arithDistinct(o op) bool { return o == opMin || o == opMax }
+
+func (v armv8) unary(o op, src, dst int) string {
+	s, d := v.reg(src), v.reg(dst)
+	switch o {
+	case opSqrt:
+		return fmt.Sprintf("VFSQRT %s, %s", s, d)
+	case opExponent:
+		return fmt.Sprintf("VUSHR $23, %s, %s\nVUCVTF %[2]s, %[2]s", s, d)
+	default: // opFraction: shift the bits above it out and come back
+		return fmt.Sprintf("VSHL $9, %s, %s\nVUSHR $9, %[2]s, %[2]s\nVUCVTF %[2]s, %[2]s", s, d)
+	}
 }
 
 func (armv8) load(addr string, dst int) string  { return fmt.Sprintf("FMOVQ %s, F%d", addr, dst) }

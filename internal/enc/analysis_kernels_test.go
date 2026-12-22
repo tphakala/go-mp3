@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,11 +14,14 @@ import (
 // The generated analysis kernels, one list per form in the same order; the
 // build-specific test files hold the assembly forms this machine can run
 // (asmAnalysisKernels) and the ending of the form the dispatchers must reach
-// (dispatchedForm). Every parameter is a pointer to a float32 array, the last
-// one the output.
+// (dispatchedForm). Every parameter is a pointer to a float32 array.
 var (
-	analysisKernels   = []any{fbFold, fbDCT, mdctLong, mdctShort, aliasOut}
-	goAnalysisKernels = []any{fbFoldGo, fbDCTGo, mdctLongGo, mdctShortGo, aliasOutGo}
+	analysisKernels = []any{fbFold, fbDCT, mdctLong, mdctShort, aliasOut,
+		psyMidSide, psyUnpredict, psyThreshold, psyEntropy,
+		psyMidSideShort, psyEnergyShort, psyThresholdShort, psyEntropyShort}
+	goAnalysisKernels = []any{fbFoldGo, fbDCTGo, mdctLongGo, mdctShortGo, aliasOutGo,
+		psyMidSideGo, psyUnpredictGo, psyThresholdGo, psyEntropyGo,
+		psyMidSideShortGo, psyEnergyShortGo, psyThresholdShortGo, psyEntropyShortGo}
 )
 
 // funcName is the name of the function f, without its package.
@@ -26,49 +30,56 @@ func funcName(f any) string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
-// checkAnalysisKernels runs every assembly form of every kernel on random input
-// and requires the pure-Go form's result. The whole buffer around the output is
-// compared, so a store outside the array, or to a part of it that the pure-Go
-// form leaves alone, fails too. With special set, one input value in 64 is a
-// signed zero, a subnormal, a huge number, an infinity or NaN: few enough that
-// most results stay finite and are compared bit for bit.
+// checkAnalysisKernels runs every assembly form of every kernel on random
+// arrays and requires the pure-Go form's results. All arrays are compared, the
+// inputs too, and with some guard values around each: a store outside an array,
+// to an input, or to a part of an output that the pure-Go form leaves alone
+// fails as well. With special set, some values are signed zeros, subnormals,
+// huge numbers, infinities or NaN: for half of the kernels one in 64, few enough
+// that many results stay finite and are compared bit for bit, for the others one
+// in 4, so that they meet each other in one operation.
 func checkAnalysisKernels(t *testing.T, seed *uint64, special bool) {
 	t.Helper()
 	specials := []uint32{0, 1 << 31, 1, 0x80000001, 0x007fffff, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000}
 	const guard = 64 // more than one row of any kernel's output
 	for i, goForm := range goAnalysisKernels {
 		sig := reflect.TypeOf(goForm)
-		array := func(param int, s []float32) reflect.Value {
-			return reflect.ValueOf(s).Convert(sig.In(param))
+		every := 64.0
+		if testsignal.LCG(seed) < 0.5 {
+			every = 4
 		}
-		size := func(param int) int { return sig.In(param).Elem().Len() }
-		last := sig.NumIn() - 1
-
-		args := make([]reflect.Value, last+1)
-		for p := range last {
-			in := make([]float32, size(p))
-			for j := range in {
-				in[j] = float32(testsignal.LCGSigned(seed))
-				if k := int(testsignal.LCG(seed) * 64 * float64(len(specials))); special && k < len(specials) {
-					in[j] = math.Float32frombits(specials[k])
+		arrays := make([][]float32, sig.NumIn())
+		for p := range arrays {
+			size := sig.In(p).Elem().Len()
+			arrays[p] = make([]float32, guard+size+guard)
+			for j := range arrays[p] {
+				v := float32(testsignal.LCGSigned(seed))
+				if k := int(testsignal.LCG(seed) * every * float64(len(specials))); special && k < len(specials) {
+					v = math.Float32frombits(specials[k])
 				}
+				if j < guard || j >= guard+size {
+					v = 12345
+				}
+				arrays[p][j] = v
 			}
-			args[p] = array(p, in)
 		}
-		run := func(kernel any) []float32 {
-			buf := make([]float32, guard+size(last)+guard)
-			for j := range buf {
-				buf[j] = 12345
+		run := func(kernel any) [][]float32 {
+			after := make([][]float32, len(arrays))
+			args := make([]reflect.Value, len(arrays))
+			for p, a := range arrays {
+				after[p] = slices.Clone(a)
+				args[p] = reflect.ValueOf(after[p][guard:]).Convert(sig.In(p))
 			}
-			args[last] = array(last, buf[guard:])
 			reflect.ValueOf(kernel).Call(args)
-			return buf
+			return after
 		}
 		want := run(goForm)
 		for _, form := range asmAnalysisKernels() {
-			for j, got := range run(form[i]) {
-				if !sameFloatBits(float64(got), float64(want[j])) {
-					t.Fatalf("%s out[%d] = %x, want %x", funcName(form[i]), j-guard, got, want[j])
+			for p, got := range run(form[i]) {
+				for j, g := range got {
+					if !sameFloatBits(float64(g), float64(want[p][j])) {
+						t.Fatalf("%s parameter %d [%d] = %x, want %x", funcName(form[i]), p, j-guard, g, want[p][j])
+					}
 				}
 			}
 		}

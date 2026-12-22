@@ -143,10 +143,9 @@ func pcmWindowStart(g int) int {
 // for concurrent use.
 type Encoder struct {
 	// Four-way psychoacoustic model bank: repL/repR analyze the two
-	// physical channels' windows, repM/repS the butterflied M/S windows.
-	// Mono uses repL only. It is the first field so its offset is 0
-	// (TestPsyFFTBufferAlignment).
-	psy [4]PsyModel // psychoacoustic model 2 state, one per representation
+	// physical channels, repM/repS their mid and side signals. Mono uses
+	// repL only.
+	psy PsyModel
 
 	cfg          Config
 	bitrateIndex int
@@ -175,12 +174,10 @@ type Encoder struct {
 	// fields (XminS, EnS, PES) are current only where repShort(rep, g) holds
 	// for the frame being coded; elsewhere they are not computed for the
 	// frame and must not be read, so a new reader of them needs that guard
-	// (see analyzeRep).
-	psyWin   [2][1024]float64 // the two channels' windows from pcmHist, widened
-	psyWinMS [2][1024]float64 // M (index 0) and S (index 1) windows: butterflied per-granule from psyWin
-	psyOuts  [4][2]PsyOut     // [representation][granule] psymodel output
-	xrM, xrS [576]float64     // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)
-	msFrame  bool             // this frame codes M/S joint stereo (mode 01, mode_extension 10)
+	// (see analyzePsy).
+	psyOuts  [4][2]PsyOut // [representation][granule] psymodel output
+	xrM, xrS [576]float64 // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)
+	msFrame  bool         // this frame codes M/S joint stereo (mode 01, mode_extension 10)
 
 	// reorderScratch holds a short granule's spectrum in MDCT order:
 	// reorderShort cannot work in place (coding order interleaves the
@@ -331,13 +328,16 @@ const mainScratchSlack = 8
 // Reset clears all stream state (filterbank history, MDCT overlap, padding
 // accumulator, bit reservoir, pending FIFO, poison, drain, and Stats) and
 // revalidates cfg, as at the start of a fresh stream. It is the only way to
-// clear a poisoned Encoder.
+// clear a poisoned Encoder. Only the plans of the psychoacoustic model's
+// transforms, which hold nothing of the stream, are kept.
 func (e *Encoder) Reset(cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
 
+	fft, fftShort := e.psy.fft, e.psy.fftShort
 	*e = Encoder{cfg: cfg}
+	e.psy.fft, e.psy.fftShort = fft, fftShort
 	e.srIndex = srIndexForRate[cfg.SampleRate]
 	e.bitrateIndex = bitrateIndexForKbps[cfg.BitrateKbps]
 	e.nch = cfg.Channels
@@ -346,11 +346,7 @@ func (e *Encoder) Reset(cfg Config) error {
 	} else {
 		e.mode = 3
 	}
-	// Reset every representation's psymodel (repL/repR for the physical
-	// channels, repM/repS for the M/S windows); mono only ever drives repL.
-	for rep := range e.psy {
-		e.psy[rep].Reset(e.srIndex)
-	}
+	e.psy.Reset(e.srIndex)
 	// renderMainData reuses this buffer for two renders: the coded Huffman
 	// bytes (bounded by the part_2_3_length ceiling) and the ancillary pad
 	// up to spendMin==lo, which reaches the frame's main-data area when
@@ -621,7 +617,7 @@ var forceLRForTest bool
 // (AnalyzeSubbands -> MDCTGranule, then reorderShort into coding order for a
 // short block) produces the spectrum, and the four-way psychoacoustic analysis
 // runs over the re-centered pcmHist window (design decision 11) to get
-// this granule's masking thresholds and perceptual entropy (analyzeRep).
+// this granule's masking thresholds and perceptual entropy (analyzePsy).
 // e.xminXr and e.gr.peBits are NOT written here: they are wired from the
 // chosen representation in the CODE phase, strictly after DECIDE, so an L/R
 // PE can never budget an M/S frame.
@@ -682,23 +678,7 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 			}
 		}
 
-		// Four-way psychoacoustic analysis over the re-centered window
-		// (design decision 11). Mono drives repL alone; stereo also
-		// butterflies the two channels' windows into M/S and analyzes all
-		// four representations. bt is final here, so analyzeRep can leave
-		// out the short analysis wherever nothing will read its outputs.
-		for ch := range e.nch {
-			for i, v := range e.pcmHist[ch][pcmWindowStart(g):][:1024] {
-				e.psyWin[ch][i] = float64(v)
-			}
-		}
-		e.analyzeRep(repL, g, e.psyWin[0][:])
-		if e.nch == 2 {
-			e.analyzeRep(repR, g, e.psyWin[1][:])
-			butterflyWindows(&e.psyWin[0], &e.psyWin[1], &e.psyWinMS[0], &e.psyWinMS[1])
-			e.analyzeRep(repM, g, e.psyWinMS[0][:])
-			e.analyzeRep(repS, g, e.psyWinMS[1][:])
-		}
+		e.analyzePsy(g)
 	}
 
 	// DECIDE: choose L/R or M/S from the four PEs, each summed over both
@@ -736,7 +716,7 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 			e.gr[g][ch].blockType = bt
 			lay := layoutFor(bt, e.srIndex)
 			rep := e.chosenRep(ch)
-			// The short branch reads only outputs analyzeRep computed this
+			// The short branch reads only outputs analyzePsy computed this
 			// frame: for L/R the chosen representation's reference channel
 			// is ch itself, and an M/S frame has the same block type on both
 			// channels (blockTypesAgree), so bt is channel 0's type.
@@ -865,7 +845,7 @@ func (e *Encoder) repPE(rep, g int) float64 {
 // as a short block in granule g. repL, repM and repS reference physical
 // channel 0 (repM and repS are only ever coded when both channels already
 // agree, per blockTypesAgree's veto, so channel 0's type is as good a
-// reference as channel 1's); repR references channel 1. analyzeRep computes
+// reference as channel 1's); repR references channel 1. analyzePsy computes
 // rep's short-path outputs under this condition and repPE reads them under
 // it; codeFrame's CODE phase reads them under an equivalent block-type test.
 func (e *Encoder) repShort(rep, g int) bool {
@@ -876,18 +856,42 @@ func (e *Encoder) repShort(rep, g int) bool {
 	return e.bt[g][ch] == blockShort
 }
 
-// analyzeRep runs representation rep's psychoacoustic analysis of granule g
-// over the 1024-sample window win, into psyOuts[rep][g]. The long analysis
-// always runs: it carries history from granule to granule. The short
-// analysis runs only when repShort(rep, g): its outputs are read under that
-// same condition, and it keeps no state between calls (PsyModel's short-path
-// scratch is rewritten by every call), so leaving it out cannot change the
-// stream.
-func (e *Encoder) analyzeRep(rep, g int, win []float64) {
-	out := &e.psyOuts[rep][g]
-	e.psy[rep].analyzeLong(win, out)
-	if e.repShort(rep, g) {
-		e.psy[rep].analyzeShort(win, out)
+// analyzePsy runs the psychoacoustic analysis of granule g over the re-centered
+// window (design decision 11) into psyOuts: of repL alone for mono, of all four
+// representations for stereo, M and S from the spectra of L and R, since the
+// transform is linear. The long analysis always runs: it carries history from
+// granule to granule. The short analysis runs only when repShort(rep, g): its
+// outputs are read under that same condition, and it keeps no state between
+// calls, so leaving it out cannot change the stream. The block types are final
+// before this runs.
+func (e *Encoder) analyzePsy(g int) {
+	reps := 1
+	if e.nch == 2 {
+		reps = 4
+	}
+	var short [4]bool
+	for rep := range reps {
+		short[rep] = e.repShort(rep, g)
+	}
+	for ch := range e.nch { // repL is channel 0, repR channel 1
+		pcm := (*[1024]float32)(e.pcmHist[ch][pcmWindowStart(g):])
+		e.psy.transform(ch, pcm)
+		if short[ch] || short[repM] {
+			e.psy.transformShort(ch, pcm)
+		}
+	}
+	if e.nch == 2 {
+		e.psy.midSide()
+		if short[repM] { // and with it repS
+			e.psy.midSideShort()
+		}
+	}
+	for rep := range reps {
+		out := &e.psyOuts[rep][g]
+		e.psy.analyzeLong(rep, out)
+		if short[rep] {
+			e.psy.analyzeShort(rep, out)
+		}
 	}
 }
 

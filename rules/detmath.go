@@ -8,7 +8,7 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 // PRODUCTION code. The encoder's byte output must be identical on amd64
 // and arm64 (a CI gate), and Go's math transcendentals are not cross-arch
 // bit-portable; the encode path must use the deterministic substitutes
-// instead: plog/pexp2 (internal/enc/detmath.go), literal hex-float tables
+// instead: pexp2 (internal/enc/detmath.go), literal hex-float tables
 // (fbtables.go, mdcttables.go, ffttables.go, detmathtables.go),
 // sqrt(x*sqrt(x)) for x^0.75, and Ldexp+pow2Quarter for 2^(q/4).
 //
@@ -37,7 +37,7 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 // purpose. Catching them needs a bare-identifier pattern (Sin($*_)), which
 // would flag any local function named Sin/Cos/... and so is high-noise for a
 // near-zero real risk here (dot-importing math is itself a red flag other
-// linters reject). The cross-arch golden tests (plog/pexp2/FFT digests on
+// linters reject). The cross-arch golden tests (pexp2, FFT and stream digests on
 // the amd64+arm64 matrix) are the ultimate backstop: any determinism leak
 // such a call introduced would change a digest and fail CI.
 func EncNoLibmTranscendentals(m dsl.Matcher) {
@@ -57,5 +57,5 @@ func EncNoLibmTranscendentals(m dsl.Matcher) {
 	).
 		Where(m.File().PkgPath.Matches(`internal/enc$`) &&
 			!m.File().Name.Matches(`_test\.go$`)).
-		Report("internal/enc encode path must not call libm transcendentals (cross-arch bit-exact output rule): use plog/pexp2 (detmath.go) or literal hex-float tables; the exact ops (Sqrt/Abs/Ldexp/Frexp/Floor/Trunc/Ceil/Mod/Copysign/... - see the rule doc) are allowed")
+		Report("internal/enc encode path must not call libm transcendentals (cross-arch bit-exact output rule): use pexp2 (detmath.go) or literal hex-float tables; the exact ops (Sqrt/Abs/Ldexp/Frexp/Floor/Trunc/Ceil/Mod/Copysign/... - see the rule doc) are allowed")
 }

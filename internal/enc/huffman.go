@@ -229,7 +229,9 @@ func (p *codedPairs) rangeTable(a, b int) (cost int, table uint8) {
 // fixed one for a window-switching granule (start, short, stop). load and the
 // classes come first; c1Bits and c1Table are what count1Bits returns for part. It
 // returns true when the big values cost at most capBits, and false otherwise (the
-// returned regionInfo is then not a coding to use).
+// returned regionInfo is then not a coding to use). capBits is at most uncapped, and
+// a long granule needs a layout of 2 bands or more, one for each region count its
+// side info carries: with fewer there is no split and the result is false.
 func (p *codedPairs) regions(part spectrumPartition, lay *bandLayout, blockType, c1Bits int, c1Table uint8, capBits int) (ri regionInfo, ok bool) {
 	pb := pairBoundaries(lay, part.bigValues)
 	prefixCosts(&p.idx, &pb, &p.class, lay.nBands, &p.cost, &p.floor)

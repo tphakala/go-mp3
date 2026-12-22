@@ -244,7 +244,7 @@ type Encoder struct {
 	pad         paddingState
 	gr          [2][2]granuleCoding
 	bestScratch granuleCoding // the outer loop's caller-owned best-pass scratch
-	qc          quantCache    // the outer loop's scaled lines and band noise (about 130 kB, reset per call)
+	ls          loopSpectrum  // the outer loop's scaled lines and band noise (about 130 kB, reset per call)
 	esc         escState      // codeFrame's masking-driven escalation scratch (Stage 2)
 
 	resv reservoir // bit reservoir accountant: tracks main-data occupancy across frames
@@ -569,7 +569,7 @@ const (
 )
 
 // ingest stores one channel's samples of one EncodeFrame call in dst, limited
-// to [-1, 1], the documented input domain: it bounds |xr| so quantCache.minGain
+// to [-1, 1], the documented input domain: it bounds |xr| so loopSpectrum.minGain
 // plus the quantizer's maxQuant clamp guarantee every |ix| <= 8206, which the two
 // linbits-13 escape tables (23 and 31) can always represent (maxDirect 15 +
 // 2^13 - 1 = 8206), regardless of how loud the finite input was.
@@ -803,12 +803,12 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 			gc := &e.gr[g][ch]
 			e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
 			// The escalation seeds its best-pass cache with this coding's
-			// masking metrics; the cache still holds the noise of the call
+			// masking metrics; the loop spectrum still holds the noise of the call
 			// that just coded it, so noiseOf serves it without measuring the
 			// 576 lines again.
 			i := g*e.nch + ch
 			var noise [39]float64
-			e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
+			e.ls.noiseFor(&e.xr[g][ch], gc, lay, &noise)
 			e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 		}
 	}
@@ -954,10 +954,10 @@ func (e *Encoder) escNeediest(nGC int) int {
 }
 
 // runOuterLoop runs outerLoop for one granule-channel with the Encoder's
-// shared scratch: the best-pass buffer and the quantCache. The loop is
+// shared scratch: the best-pass buffer and the loopSpectrum. The loop is
 // a pure function of its inputs.
 func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, lay *bandLayout, gc *granuleCoding) {
-	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc)
+	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.ls)
 }
 
 // escTryBudget re-codes granule-channel i at budget, then keeps the
@@ -975,7 +975,7 @@ func (e *Encoder) escTryBudget(i, budget int) {
 
 	e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
 	var noise [39]float64
-	e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
+	e.ls.noiseFor(&e.xr[g][ch], gc, lay, &noise)
 	excess, ratio, over := maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 	if betterPass(excess, ratio, over, e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i]) {
 		e.esc.best[i] = *gc
@@ -1160,7 +1160,7 @@ func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
 			atCap := diagAtCap(&gc.sf, lay)
 			var exempt [39]bool
 			for s := range lay.nBands {
-				exempt[s] = diagFloorBound(&e.xr[g][ch], lay, gc.part23Length, gc, &noise, s, atCap[s], &e.qc)
+				exempt[s] = diagFloorBound(&e.xr[g][ch], lay, gc.part23Length, gc, &noise, s, atCap[s], &e.ls)
 			}
 			e.diagHook(g, ch, DiagGranule{
 				Noise:     noise,
@@ -1316,9 +1316,9 @@ func diagAtCap(sf *scfState, lay *bandLayout) [39]bool {
 // scalefactor ever reaching the structural cap, exactly the scenario
 // the outer loop's futility rule exists to catch.
 //
-// qc is scratch: diagFloorBound resets it for xr and lay before its trial
-// coding, so the caller's cache contents do not matter.
-func diagFloorBound(xr *[576]float64, lay *bandLayout, budget int, gc *granuleCoding, noiseNow *[39]float64, s int, atCap bool, qc *quantCache) bool {
+// ls is scratch: diagFloorBound resets it for xr and lay before its trial
+// coding, so the caller's loopSpectrum contents do not matter.
+func diagFloorBound(xr *[576]float64, lay *bandLayout, budget int, gc *granuleCoding, noiseNow *[39]float64, s int, atCap bool, ls *loopSpectrum) bool {
 	if atCap {
 		return true
 	}
@@ -1337,8 +1337,8 @@ func diagFloorBound(xr *[576]float64, lay *bandLayout, budget int, gc *granuleCo
 		return true // no budget to even try the bump
 	}
 	huffBudget := min(budget, maxPart23Length) - part2
-	qc.reset(xr, lay)
-	codeGranule(xr, huffBudget, lay, &trial, qc)
+	ls.reset(xr, lay)
+	codeGranule(xr, huffBudget, lay, &trial, ls)
 	trial.scfCompress, trial.part2Bits = idx, part2
 
 	var noiseTrial [39]float64

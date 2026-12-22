@@ -58,10 +58,10 @@ var pairDirect = func() (t [256]uint8) {
 // pairBoundGo returns a lower bound, in eighths of a bit, on the part3 bits of
 // the lines y quantized at a gain whose gainStepLo is step. It never increases
 // with the gain, so a search on it finds the first gain that could fit
-// (quantCache.firstAdmissibleGain), and it needs no exactness check because
+// (loopSpectrum.firstAdmissibleGain), and it needs no exactness check because
 // boundMag only errs downward. It is the reference for the kernels and the code
 // the other builds run. Every product must lie in [0, 2^15), which holds for a
-// finite spectrum at every gain below 255 from quantCache.minGain up.
+// finite spectrum at every gain below 255 from loopSpectrum.minGain up.
 func pairBoundGo(y *[576]float32, step float32) int {
 	sum := 0
 	for p := 0; p < len(y); p += 2 {

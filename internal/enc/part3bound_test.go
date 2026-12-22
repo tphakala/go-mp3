@@ -8,32 +8,39 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// refPairMin is the oracle for the per-pair minimum: the cheapest valid table
-// for the pair, costed with pairCost (the general entry point every other
-// pair-cost helper is checked against).
-func refPairMin(ax, ay int32) int {
-	best := impossibleCost
-	for _, t := range validBigTables {
-		best = min(best, pairCost(bigTables[t], ax, ay))
+// classPairMin[a][b] is the fewest bits any table spends on a pair of magnitudes
+// of the classes a and b. TestMagClasses checks that the class decides them.
+var classPairMin = func() (m [nMagClasses][nMagClasses]int) {
+	for a := range m {
+		for b := range m[a] {
+			m[a][b] = impossibleCost
+			for _, t := range validBigTables {
+				m[a][b] = min(m[a][b], pairCost(bigTables[t], magClassRep(a), magClassRep(b)))
+			}
+		}
 	}
-	return best
-}
+	return m
+}()
 
-// gotPairMin is the per-pair minimum as part3LowerBound consumes it.
-func gotPairMin(ax, ay int32) int {
-	if ax < escTableDim && ay < escTableDim {
-		return int(pairMinDirect[ax][ay])
-	}
-	return pairMinCostEsc(ax, ay)
-}
-
-// TestMagClasses requires every magnitude up to maxQuant to be charged like the
-// representative of its class, which the scan-start model relies on.
+// TestMagClasses requires every magnitude up to maxQuant to cost what the
+// representative of its class does, in every table on either side of a pair and in
+// the pair bound: the range costs know a range's largest magnitude by class only,
+// and the scan-start model charges by class.
 func TestMagClasses(t *testing.T) {
 	for m := range int32(maxQuant + 1) {
 		c := int(magClassOf(m))
-		if rep := magClassRep(c); rep > m || magClassOf(rep) != uint8(c) || lineCost(rep) != lineCost(m) {
+		rep := magClassRep(c)
+		if rep > m || magClassOf(rep) != uint8(c) || lineCost(rep) != lineCost(m) {
 			t.Fatalf("magnitude %d: class %d, representative %d, charges %d and %d", m, c, rep, lineCost(m), lineCost(rep))
+		}
+		for _, tab := range validBigTables {
+			bt := bigTables[tab]
+			for o := range nMagClasses {
+				other := magClassRep(o)
+				if pairCost(bt, m, other) != pairCost(bt, rep, other) || pairCost(bt, other, m) != pairCost(bt, other, rep) {
+					t.Fatalf("table %d codes the magnitudes %d and %d of class %d at different costs beside %d", tab, m, rep, c, other)
+				}
+			}
 		}
 	}
 	if got := magClassOf(maxQuant); got != nMagClasses-1 {
@@ -65,50 +72,6 @@ func TestCount1Premise(t *testing.T) {
 	}
 }
 
-func TestPairMinCostMatchesReference(t *testing.T) {
-	check := func(ax, ay int32) {
-		t.Helper()
-		if got, want := gotPairMin(ax, ay), refPairMin(ax, ay); got != want {
-			t.Fatalf("pair (%d,%d): bound uses %d, minimum over tables is %d", ax, ay, got, want)
-		}
-	}
-	for x := range int32(200) {
-		for y := range int32(200) {
-			check(x, y)
-		}
-	}
-
-	// Escape capacity boundaries of both families, crossed with small, marker
-	// (15, 16) and large partners.
-	partners := []int32{0, 1, 14, 15, 16, 199}
-	for _, linb := range [][8]int{escFam16Linbits, escFam24Linbits} {
-		for _, l := range linb {
-			edge := int32(escMaxDirect) + int32(1)<<uint(l)
-			for _, v := range []int32{edge - 1, edge} {
-				for _, p := range partners {
-					check(v, p)
-					check(p, v)
-					check(v, v)
-				}
-			}
-		}
-	}
-
-	// maxQuant is the last codable magnitude; one beyond is impossible and
-	// must not index past the linbits table.
-	check(maxQuant, 0)
-	check(0, maxQuant)
-	check(maxQuant, maxQuant)
-	for _, p := range partners {
-		if got := pairMinCostEsc(maxQuant+1, p); got != impossibleCost {
-			t.Fatalf("pairMinCostEsc(%d,%d) = %d, want impossibleCost", maxQuant+1, p, got)
-		}
-		if got := pairMinCostEsc(p, maxQuant+1); got != impossibleCost {
-			t.Fatalf("pairMinCostEsc(%d,%d) = %d, want impossibleCost", p, maxQuant+1, got)
-		}
-	}
-}
-
 // boundStats tracks how tight part3LowerBound is over a corpus.
 type boundStats struct {
 	codings  int
@@ -129,25 +92,28 @@ func monoBoundOf(ix *[576]int32) int {
 	return (sum + pairBoundUnit - 1) / pairBoundUnit
 }
 
-// checkCoding verifies the bound against regionsFor for the quantized granule
-// in gc: lb <= ri.bits, and the early-exit result decides "over limit" like
-// the full bound does.
-func (s *boundStats) checkCoding(t *testing.T, where string, gc *granuleCoding) {
+// part3LowerBound is the bound the exact scan checks before the region search.
+func part3LowerBound(ix *[576]int32, part spectrumPartition) int {
+	var p codedPairs
+	p.load(ix)
+	c1, _ := p.scan.count1Bits(part)
+	return c1 + p.bigValuesFloor(part.bigValues)
+}
+
+// checkCoding requires the bound to stay at or below regionsFor's bits for the
+// quantized granule in gc, and returns those bits.
+func (s *boundStats) checkCoding(t *testing.T, where string, gc *granuleCoding) int {
 	t.Helper()
 	ri := regionsFor(&gc.ix, gc.part, gc.lay, gc.blockType)
-	lb := part3LowerBound(&gc.ix, gc.part, math.MaxInt)
+	lb := part3LowerBound(&gc.ix, gc.part)
 	if lb > ri.bits {
 		t.Fatalf("%s: bound %d exceeds region search bits %d", where, lb, ri.bits)
-	}
-	for _, limit := range []int{ri.bits - 1, ri.bits, lb - 1, lb} {
-		if (part3LowerBound(&gc.ix, gc.part, limit) > limit) != (lb > limit) {
-			t.Fatalf("%s: early exit at limit %d disagrees with the full bound %d", where, limit, lb)
-		}
 	}
 	if ri.bits > 0 {
 		s.codings++
 		s.ratioSum += float64(lb) / float64(ri.bits)
 	}
+	return ri.bits
 }
 
 func (s *boundStats) requireUseful(t *testing.T) {
@@ -194,18 +160,18 @@ func TestPart3LowerBoundSound(t *testing.T) {
 				for gg := minGlobalGain(&xr, &gc.sf, lay); gg <= 255; gg++ {
 					quantizeGranuleGo(&xr, gg, &gc.sf, lay, &gc.ix)
 					gc.part = partitionSpectrum(&gc.ix)
-					stats.checkCoding(t, blk.name, &gc)
+					full := stats.checkCoding(t, blk.name, &gc)
 
 					mono := monoBoundOf(&gc.ix)
-					if full := part3LowerBound(&gc.ix, gc.part, math.MaxInt); mono > full {
-						t.Fatalf("%s gg=%d: monotone bound %d exceeds part3LowerBound %d", blk.name, gg, mono, full)
+					if mono > full {
+						t.Fatalf("%s gg=%d: monotone bound %d exceeds the region search's %d", blk.name, gg, mono, full)
 					}
 					if mono > prevMono {
 						t.Fatalf("%s gg=%d: monotone bound rose from %d to %d", blk.name, gg, prevMono, mono)
 					}
 					prevMono = mono
-					if ri := regionsFor(&gc.ix, gc.part, lay, gc.blockType); ri.bits > 0 {
-						stats.monoRatioSum += float64(mono) / float64(ri.bits)
+					if full > 0 {
+						stats.monoRatioSum += float64(mono) / float64(full)
 					}
 				}
 			}

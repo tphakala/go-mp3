@@ -8,7 +8,7 @@ const maxQuant = 8206
 
 // quantRounding is the nint offset of the power-law quantizer, 0.5 - 0.0946:
 // m = trunc((|xr|*is)^0.75 + quantRounding). quantHi and quantLo
-// (quantlines.go) and fitMax (gaincache.go) are constants worked out from it
+// (quantlines.go) and fitMax (loopspectrum.go) are constants worked out from it
 // and maxQuant; TestQuantLinesExact and TestMaxExponent fail when they disagree.
 const quantRounding = 0.4054
 
@@ -56,7 +56,7 @@ var stepQTable = func() (t [2 * stepQOffset]float64) {
 // that product precomputed.
 //
 // invStep(gg) is the gg-only special case stepQ(quantGainBase - gg). The
-// per-band users (quantizeBandGo's callers in gaincache.go, maxExponent and
+// per-band users (quantizeBandGo's callers in loopspectrum.go, maxExponent and
 // noiseGranule) need a per-band exponent, gg plus that band's
 // bandExtraQuarters amplification, not just gg alone.
 func stepQ(q int) float64 {
@@ -201,7 +201,7 @@ func quantizeBandGo(dst []int32, src []float64, is float64) {
 // stepQ((gg-quantGainBase)-extra) is the exact inverse of the step that
 // produced ix: pow43[|ix[i]|]*that inverse is the dequantized magnitude the
 // decoder would reconstruct at this gg and sf, not an approximation. Each
-// band's sum is bandNoise, which quantCache.noiseOf also uses.
+// band's sum is bandNoise, which loopSpectrum.noiseOf also uses.
 //
 // The dequant-error arithmetic (pow43 lookup, difference, square, running
 // sum) is FMA-blocked: float64(diff*diff) forces the squared difference to

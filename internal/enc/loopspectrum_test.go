@@ -7,18 +7,18 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// TestOuterLoopResetsCacheOnEntry runs outerLoop on one cache and one xr
+// TestOuterLoopResetsSpectrumOnEntry runs outerLoop on one loopSpectrum and one xr
 // address with different contents, as the Encoder does every frame, and
 // requires every result to equal the linear oracle's coding of that spectrum:
-// a cache that outerLoop did not invalidate would serve an earlier spectrum's
-// bands or its band maxima, and the oracle (unlike a run on a fresh cache)
-// does not share a cache's bug. The spectra are quiet apart from one loud line
+// a loopSpectrum that outerLoop did not invalidate would serve an earlier spectrum's
+// bands or its band maxima, and the oracle (unlike a run on a fresh loopSpectrum)
+// does not share a loopSpectrum's bug. The spectra are quiet apart from one loud line
 // in band 2 whose magnitude changes by orders of magnitude from one to the
 // next, so that band alone sets minGlobalGain for most of them and a stale band
 // maximum (too high or too low) moves the coded gain. The noise thresholds are
 // so loose that outerLoop stops after coding the zero scalefactor state once,
 // which is the state the oracle codes.
-func TestOuterLoopResetsCacheOnEntry(t *testing.T) {
+func TestOuterLoopResetsSpectrumOnEntry(t *testing.T) {
 	const budget = 4000
 	lay := &layoutLong[0]
 	var xmin [39]float64
@@ -26,7 +26,7 @@ func TestOuterLoopResetsCacheOnEntry(t *testing.T) {
 		xmin[s] = 1e30
 	}
 	var xr [576]float64
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for i, loud := range []float64{3e5, 3e7, 3e3, 3e7, 0} {
 		s := uint64(71 + i)
 		for j := range xr {
@@ -34,20 +34,20 @@ func TestOuterLoopResetsCacheOnEntry(t *testing.T) {
 		}
 		xr[lay.width[0]+lay.width[1]] = loud
 		var gc, best, want granuleCoding
-		if iters := outerLoop(&xr, &xmin, budget, lay, &gc, &best, qc); iters != 1 {
+		if iters := outerLoop(&xr, &xmin, budget, lay, &gc, &best, ls); iters != 1 {
 			t.Fatalf("spectrum %d: outerLoop ran %d iterations, the test needs the zero scalefactor state alone", i, iters)
 		}
 		codeGranuleLinear(&xr, budget, lay, &want)
 		if gc.globalGain != want.globalGain || gc.ix != want.ix {
-			t.Fatalf("spectrum %d (loud line %g): outerLoop on a reused cache gave gain %d, the linear oracle %d (minGlobalGain %d)",
+			t.Fatalf("spectrum %d (loud line %g): outerLoop on a reused loopSpectrum gave gain %d, the linear oracle %d (minGlobalGain %d)",
 				i, loud, gc.globalGain, want.globalGain, minGlobalGain(&xr, &want.sf, lay))
 		}
 	}
 }
 
-// TestQuantCacheCheckPanics requires codeGranule to refuse a cache that was
+// TestLoopSpectrumCheckPanics requires codeGranule to refuse a loopSpectrum that was
 // reset for another spectrum or layout instead of reading its entries.
-func TestQuantCacheCheckPanics(t *testing.T) {
+func TestLoopSpectrumCheckPanics(t *testing.T) {
 	var a, b [576]float64
 	for i := range a {
 		a[i] = float64(i%17) * 100
@@ -59,29 +59,29 @@ func TestQuantCacheCheckPanics(t *testing.T) {
 		f()
 		return false
 	}
-	qc := new(quantCache)
-	qc.reset(&a, lay)
+	ls := new(loopSpectrum)
+	ls.reset(&a, lay)
 	var gc granuleCoding
-	if panics(func() { codeGranule(&a, 3000, lay, &gc, qc) }) {
-		t.Fatal("codeGranule panicked on the spectrum and layout the cache was reset for")
+	if panics(func() { codeGranule(&a, 3000, lay, &gc, ls) }) {
+		t.Fatal("codeGranule panicked on the spectrum and layout the loopSpectrum was reset for")
 	}
-	if !panics(func() { codeGranule(&b, 3000, lay, &gc, qc) }) {
-		t.Error("codeGranule accepted a cache reset for a different spectrum")
+	if !panics(func() { codeGranule(&b, 3000, lay, &gc, ls) }) {
+		t.Error("codeGranule accepted a loopSpectrum reset for a different spectrum")
 	}
-	if !panics(func() { codeGranule(&a, 3000, &layoutLong[1], &gc, qc) }) {
-		t.Error("codeGranule accepted a cache reset for a different layout")
+	if !panics(func() { codeGranule(&a, 3000, &layoutLong[1], &gc, ls) }) {
+		t.Error("codeGranule accepted a loopSpectrum reset for a different layout")
 	}
 }
 
 // boundCurve is pairBound of xr at every gain from minGlobalGain up, for the
 // state sf, with the gains below it left at 0.
 func boundCurve(xr *[576]float64, sf *scfState, lay *bandLayout) (gg0 int, curve [255]int) {
-	qc := new(quantCache)
-	qc.reset(xr, lay)
-	qc.setAmp(sf)
-	gg0 = qc.minGain()
+	ls := new(loopSpectrum)
+	ls.reset(xr, lay)
+	ls.setAmp(sf)
+	gg0 = ls.minGain()
 	for gg := gg0; gg < len(curve); gg++ {
-		curve[gg] = pairBound(&qc.y, gainStepLo[gg])
+		curve[gg] = pairBound(&ls.y, gainStepLo[gg])
 	}
 	return gg0, curve
 }
@@ -177,35 +177,35 @@ func TestFirstWithin(t *testing.T) {
 	}
 }
 
-// TestNoiseOfMatchesNoiseGranule requires quantCache.noiseOf to return, for
+// TestNoiseOfMatchesNoiseGranule requires loopSpectrum.noiseOf to return, for
 // every coding codeGranule makes below global_gain 255, exactly the 39 floats
 // noiseGranule measures on it (compared bit for bit), and to decline at 255,
-// where the truncation fallback may have zeroed lines. One cache is reused
+// where the truncation fallback may have zeroed lines. One loopSpectrum is reused
 // across all the spectra of a layout with a reset and the same xr address
 // between them, so a noise entry that survives reset or is keyed by band alone
 // (not by band and exponent) serves a wrong value. After each reset a coding of
-// the previous spectrum is still in gc: noiseOf must decline it until this cache
+// the previous spectrum is still in gc: noiseOf must decline it until this loopSpectrum
 // has coded something.
 func TestNoiseOfMatchesNoiseGranule(t *testing.T) {
 	truncated := 0
 	for _, blk := range bisectBlockTypes {
 		lay := layoutFor(blk.bt, 1)
-		qc := new(quantCache)
+		ls := new(loopSpectrum)
 		var xr [576]float64
 		var gc granuleCoding
 		var noise, want [39]float64
 		for _, s := range bisectSweepSpectra() {
 			xr = s.xr
-			qc.reset(&xr, lay)
-			if qc.noiseOf(&gc, lay, &noise) {
-				t.Fatalf("%s/%s: noiseOf accepted a coding of another spectrum on a cache that has coded nothing since reset", blk.name, s.name)
+			ls.reset(&xr, lay)
+			if ls.noiseOf(&gc, lay, &noise) {
+				t.Fatalf("%s/%s: noiseOf accepted a coding of another spectrum on a loopSpectrum that has coded nothing since reset", blk.name, s.name)
 			}
 			for _, st := range bisectSweepSFStates() {
 				for _, budget := range bisectBudgets {
 					gc = granuleCoding{blockType: blk.bt, sf: st.sf}
-					codeGranule(&xr, budget, lay, &gc, qc)
+					codeGranule(&xr, budget, lay, &gc, ls)
 					if gc.globalGain >= 255 {
-						if qc.noiseOf(&gc, lay, &noise) {
+						if ls.noiseOf(&gc, lay, &noise) {
 							t.Fatalf("%s/%s/%s budget %d: noiseOf accepted a coding at global_gain %d", blk.name, s.name, st.name, budget, gc.globalGain)
 						}
 						var full [576]int32
@@ -215,7 +215,7 @@ func TestNoiseOfMatchesNoiseGranule(t *testing.T) {
 						}
 						continue
 					}
-					if !qc.noiseOf(&gc, lay, &noise) {
+					if !ls.noiseOf(&gc, lay, &noise) {
 						t.Fatalf("%s/%s/%s budget %d: noiseOf declined a coding at global_gain %d", blk.name, s.name, st.name, budget, gc.globalGain)
 					}
 					noiseGranule(&xr, &gc.ix, gc.globalGain, &gc.sf, lay, &want)

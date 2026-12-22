@@ -9,11 +9,11 @@ import (
 )
 
 // codeGranuleFresh runs codeGranule against a freshly reset quantization
-// cache, for tests that code one spectrum once.
+// loopSpectrum, for tests that code one spectrum once.
 func codeGranuleFresh(xr *[576]float64, budget int, lay *bandLayout, gc *granuleCoding) {
-	qc := new(quantCache)
-	qc.reset(xr, lay)
-	codeGranule(xr, budget, lay, gc, qc)
+	ls := new(loopSpectrum)
+	ls.reset(xr, lay)
+	codeGranule(xr, budget, lay, gc, ls)
 }
 
 // TestFrameHeaderKnownBytes hand-computes the packed header bytes for a

@@ -8,8 +8,8 @@ import "math"
 //
 //	(|x| * 2^(q/4))^(3/4) = |x|^(3/4) * 2^(3*extra/16) * 2^(3*(quantGainBase-gg)/16)
 //
-// the power is taken once per line and spectrum (quantCache.reset), the band's
-// amplification is multiplied in when it changes (quantCache.setAmp), and a
+// the power is taken once per line and spectrum (loopSpectrum.reset), the band's
+// amplification is multiplied in when it changes (loopSpectrum.setAmp), and a
 // gain is one more product, the same for all 576 lines. That product runs in
 // float32. Its error is far below one quantizer step but not zero, so the rule
 // tests how close it came to a rounding boundary and reports the lines it

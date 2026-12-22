@@ -150,10 +150,10 @@ func checkPending(noise *[39]float64, pending *[39]bool, pendingNoise *[39]float
 // each short-granule window holding a batch band at its cap and, for every
 // other batch band below its cap, the scalefactor steps exactSteps finds at
 // gg, the judged pass's global gain, against the band's xmin (one step at gain
-// 255, where qc is not read). A batch band at its cap with no rung left
+// 255, where ls is not read). A batch band at its cap with no rung left
 // becomes unfixable. It marks the bands whose noise the next iteration must
 // check in pending (with that noise in pendingNoise).
-func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout, qc *quantCache, gg int, xmin *[39]float64) {
+func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, pending *[39]bool, pendingNoise *[39]float64, lay *bandLayout, ls *loopSpectrum, gg int, xmin *[39]float64) {
 	switchScale := false
 	if sf.scalefacScale == 0 {
 		for b := range lay.nScf {
@@ -196,7 +196,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 		switch {
 		case !take[b], lay.short && winDone[lay.win[b]]:
 		case sf.scf[b] < slenCap(b, lay):
-			sf.scf[b] += exactSteps(qc, b, off, w, sf, lay, gg, xmin[b])
+			sf.scf[b] += exactSteps(ls, b, off, w, sf, lay, gg, xmin[b])
 			pending[b], pendingNoise[b] = true, noise[b]
 		default:
 			unfixable[b] = true
@@ -207,13 +207,13 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // exactSteps returns how many scalefactor steps d to raise band b (lines
 // [off, off+w)) by, for a state sf with the band below its slen cap: the
 // smallest d >= 1 whose quantization noise at gg, the global gain of the pass
-// just judged, is at most xmin, read and filled through qc (bandNoiseAt). The
+// just judged, is at most xmin, read and filled through ls (bandNoiseAt). The
 // step d = cap - scf[b] is never probed: the band reaches its cap whether or
 // not it meets xmin there, so the result is that distance when no smaller step
 // meets it.
 //
 // A probe whose row would clip at gg (gg below the band's minimum gain at that
-// amplification, quantCache.qMax) ends the search at the cap: such a row
+// amplification, loopSpectrum.qMax) ends the search at the cap: such a row
 // measures clipping error, not quantization noise, codeGranule never codes it
 // (it starts at minGain), and every larger step clips too, since the minimum
 // gain never falls as the amplification rises. At gain 255 there is nothing to
@@ -222,7 +222,7 @@ func amplifyBatch(sf *scfState, take *[39]bool, noise *[39]float64, unfixable, p
 // The raised bands cost bits, so the next pass usually codes at a higher gain
 // than gg and a band can still miss its threshold; the next iteration
 // continues from there.
-func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
+func exactSteps(ls *loopSpectrum, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
 	if gg >= 255 {
 		return 1
 	}
@@ -231,10 +231,10 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 	e := sf.bandExtraQuarters(b, lay)
 	for d := 1; d < lim; d++ {
 		q := quantGainBase + e + d*step - gg
-		if q > qc.qMax[b] {
+		if q > ls.qMax[b] {
 			break
 		}
-		if qc.bandNoiseAt(b, off, w, q-qMin) <= xmin {
+		if ls.bandNoiseAt(b, off, w, q-qMin) <= xmin {
 			return d
 		}
 	}
@@ -262,7 +262,7 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // Futility: a pass is futile when any band the previous iteration marked for
 // the check did not strictly lower its noise: every band it raised by
 // scalefactor steps, and after a scalefac_scale switch the bands named under
-// Rungs. A band can anchor quantCache.minGain: raising it raises the minimum global
+// Rungs. A band can anchor loopSpectrum.minGain: raising it raises the minimum global
 // gain by the same amount, so its own noise cannot fall while every other
 // band's can only worsen. A futile pass ends the loop at the best pass and is
 // never kept itself. Keeping it would let betterPass, which counts only noise
@@ -295,14 +295,14 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // gc is caller-owned working state that every pass overwrites; on return it
 // holds the best pass, if one was coded. best is caller-owned scratch (the
 // Encoder preallocates a single reusable buffer) that the loop never allocates
-// into, only copies gc's value in and back out of. qc is the quantization
-// cache: outerLoop resets it for xr and lay on entry and shares it across its
-// iterations (xr never changes inside a call, and the cache is keyed by band
+// into, only copies gc's value in and back out of. ls is the quantization
+// state: outerLoop resets it for xr and lay on entry and shares it across its
+// iterations (xr never changes inside a call, and the noise is keyed by band
 // and quantizer exponent, so scalefactor changes between iterations reuse what
 // they can).
 // The returned iteration count feeds tests and diagnostics.
-func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, qc *quantCache) (iters int) {
-	qc.reset(xr, lay)
+func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, ls *loopSpectrum) (iters int) {
+	ls.reset(xr, lay)
 	var sf scfState
 	var unfixable [39]bool
 
@@ -338,9 +338,9 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 			break
 		}
 		gc.scfCompress, gc.part2Bits = idx, part2
-		codeGranule(xr, min(budgetBits, maxPart23Length)-part2, lay, gc, qc)
+		codeGranule(xr, min(budgetBits, maxPart23Length)-part2, lay, gc, ls)
 		var noise [39]float64
-		qc.noiseFor(xr, gc, lay, &noise)
+		ls.noiseFor(xr, gc, lay, &noise)
 
 		if checkPending(&noise, &pending, &pendingNoise, lay) {
 			break // futile: the best pass stands
@@ -363,7 +363,7 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		if !fixableViolators(&noise, xmin, &unfixable, lay, &take) {
 			break // every remaining violator is unfixable
 		}
-		amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, qc, gc.globalGain, xmin)
+		amplifyBatch(&sf, &take, &noise, &unfixable, &pending, &pendingNoise, lay, ls, gc.globalGain, xmin)
 
 		if !lay.short && sf.preflag == 0 && preflagReady(&sf) {
 			sf.preflag = 1

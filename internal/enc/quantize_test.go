@@ -549,19 +549,19 @@ func BenchmarkQuantizeAt(b *testing.B) {
 	lay := &layoutLong[0]
 	seed := uint64(1)
 	xr := probeSpectrum(&seed, 0, 2000)
-	qc := new(quantCache)
-	qc.reset(&xr, lay)
+	ls := new(loopSpectrum)
+	ls.reset(&xr, lay)
 	var ix [576]int32
 	b.ReportAllocs()
 	for b.Loop() {
-		qc.quantizeAt(quantGainBase, &ix)
+		ls.quantizeAt(quantGainBase, &ix)
 	}
 }
 
 // quantizeGranuleGo is the pure-Go whole-granule quantizer the tests compare
 // against: it quantizes xr at global gain gg (0..255) under the scalefactor
 // state sf into ix, one quantizeBandGo call per band at the band's step. The
-// encoder's float32 path (quantCache.quantizeAt) must give the same lines.
+// encoder's float32 path (loopSpectrum.quantizeAt) must give the same lines.
 func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, ix *[576]int32) {
 	i := 0
 	for sfb := range lay.nBands {
@@ -601,7 +601,7 @@ func bandMinGain(bandMax float64, extra int) int {
 	})
 }
 
-// minGlobalGain is the oracle for quantCache.minGain, a linear scan: the
+// minGlobalGain is the oracle for loopSpectrum.minGain, a linear scan: the
 // smallest gg in 0..255 at which every band's largest line stays within
 // maxQuant under sf, 255 when none does.
 func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
@@ -645,7 +645,7 @@ func randomScfState(seed *uint64, lay *bandLayout) scfState {
 	return sf
 }
 
-// TestMinGainMatchesScan requires quantCache.minGain to return exactly what the
+// TestMinGainMatchesScan requires loopSpectrum.minGain to return exactly what the
 // linear scan does, over all six layouts, random scalefactor states and
 // log-uniform spectra, plus spectra whose loudest line sits a few ulps either
 // side of one band's fit threshold at a random gg, across a sequence of
@@ -653,13 +653,13 @@ func randomScfState(seed *uint64, lay *bandLayout) scfState {
 // place at one address (check resets the cache for each new content).
 func TestMinGainMatchesScan(t *testing.T) {
 	var seed uint64 = 99
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	check := func(name string, xr *[576]float64, sf *scfState, lay *bandLayout) {
 		t.Helper()
 		want := minGlobalGain(xr, sf, lay)
-		qc.reset(xr, lay)
-		qc.setAmp(sf)
-		if got := qc.minGain(); got != want {
+		ls.reset(xr, lay)
+		ls.setAmp(sf)
+		if got := ls.minGain(); got != want {
 			t.Fatalf("%s (short=%v nBands=%d): minGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
 		}
 	}
@@ -667,12 +667,12 @@ func TestMinGainMatchesScan(t *testing.T) {
 	// so each state only rescales the bands the previous one left different.
 	checkSequence := func(name string, xr *[576]float64, states []scfState, lay *bandLayout) {
 		t.Helper()
-		qc.reset(xr, lay)
+		ls.reset(xr, lay)
 		for round := range 2 {
 			for i := range states {
 				want := minGlobalGain(xr, &states[i], lay)
-				qc.setAmp(&states[i])
-				if got := qc.minGain(); got != want {
+				ls.setAmp(&states[i])
+				if got := ls.minGain(); got != want {
 					t.Fatalf("%s (short=%v nBands=%d) round %d state %d: minGain = %d, scan = %d", name, lay.short, lay.nBands, round, i, got, want)
 				}
 			}
@@ -755,11 +755,11 @@ func TestMinGainEdges(t *testing.T) {
 		{"silent spectrum", spectrum(0), lay, 0},
 		{"no bands", spectrum(1e300), &bandLayout{}, 0},
 	}
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for _, c := range cases {
-		qc.reset(c.xr, c.lay)
-		qc.setAmp(&sf)
-		if got := qc.minGain(); got != c.want {
+		ls.reset(c.xr, c.lay)
+		ls.setAmp(&sf)
+		if got := ls.minGain(); got != c.want {
 			t.Errorf("%s: minGain = %d, want %d", c.name, got, c.want)
 		}
 		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
@@ -796,7 +796,7 @@ func TestStepQTable(t *testing.T) {
 					t.Errorf("%s band %d: extra %d exceeds maxExtraQuarters %d", prefixCostLayoutName(li), b, extra, maxExtraQuarters)
 				}
 				if k := fwd - qMin; k < 0 || k >= qSpan {
-					t.Errorf("%s band %d gg %d: exponent %d outside the quantCache span [%d, %d)", prefixCostLayoutName(li), b, gg, fwd, qMin, qMin+qSpan)
+					t.Errorf("%s band %d gg %d: exponent %d outside the loopSpectrum span [%d, %d)", prefixCostLayoutName(li), b, gg, fwd, qMin, qMin+qSpan)
 				}
 			}
 		}

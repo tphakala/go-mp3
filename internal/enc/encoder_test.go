@@ -947,17 +947,17 @@ func TestEncoderMsDeterminism(t *testing.T) {
 }
 
 // TestIngestSilence pins what ingest stores: silence for samples that all stay
-// below silentPeak, every sample of louder input down to tinySample, and the
-// limits at 1, for both signs.
+// below 2^-29, every sample of louder input down to 2^-66, and the limits at 1,
+// for both signs.
 func TestIngestSilence(t *testing.T) {
-	below := math.Nextafter32(silentPeak, 0)
+	const below = 0x1.fffffep-30 // the float32 value just below 2^-29
 	for _, tc := range []struct {
 		name      string
 		src, want []float32
 	}{
 		{"peak just below the floor", []float32{below, -below, 0x1p-40}, []float32{0, 0, 0}},
-		{"negative peak at the floor", []float32{0x1p-40, -silentPeak, -0x1p-60}, []float32{0x1p-40, -silentPeak, -0x1p-60}},
-		{"tiny samples of a louder frame", []float32{0.5, tinySample, -tinySample, 0x1p-67, -0x1p-67}, []float32{0.5, tinySample, -tinySample, 0, 0}},
+		{"negative peak at the floor", []float32{0x1p-40, -0x1p-29, -0x1p-60}, []float32{0x1p-40, -0x1p-29, -0x1p-60}},
+		{"tiny samples of a louder frame", []float32{0.5, 0x1p-66, -0x1p-66, 0x1.fffffep-67, -0x1.fffffep-67}, []float32{0.5, 0x1p-66, -0x1p-66, 0, 0}},
 		{"limits", []float32{1, 1.5, -1, -3e38}, []float32{1, 1, -1, -1}},
 	} {
 		got := make([]float32, len(tc.src))

@@ -275,4 +275,28 @@ func TestAttackDetect(t *testing.T) {
 			t.Errorf("silent-to-loud transition (using real carry): attack = false, want true")
 		}
 	})
+	t.Run("sub-blocks are samples 0..191, 192..383 and 384..575", func(t *testing.T) {
+		// One sample of energy 0.25, and no energy to compare the first
+		// sub-block with: only a rise from an empty sub-block to a later one
+		// attacks, and only the last sub-block is carried.
+		for _, tc := range []struct {
+			at     int
+			attack bool
+			lastE  float64
+		}{
+			{191, false, 0}, {192, true, 0}, {383, true, 0}, {384, true, 0.25}, {575, true, 0.25},
+		} {
+			g := make([]float32, 576)
+			g[tc.at] = 0.5
+			if attack, lastE := attackDetect(g, attackNoPrior); attack != tc.attack || lastE != tc.lastE {
+				t.Errorf("sample %d: attack = %v, lastE = %v, want %v, %v", tc.at, attack, lastE, tc.attack, tc.lastE)
+			}
+		}
+		// Sample 0 belongs to the first sub-block: after silence it attacks.
+		g := make([]float32, 576)
+		g[0] = 0.5
+		if attack, _ := attackDetect(g, 0); !attack {
+			t.Error("sample 0 after silence: attack = false, want true")
+		}
+	})
 }

@@ -234,10 +234,12 @@ func TestEncoderDefaultBitrate(t *testing.T) {
 // TestEncoderResetDeterminism requires an Encoder that is Reset in the middle
 // of a stream to encode the next one, in another format, as a new Encoder does:
 // no analysis history, block type or reservoir state may survive. The first
-// stream alternates quiet and loud frames, so it also codes short blocks.
+// stream alternates quiet and loud frames, so it also codes short blocks. One
+// that ends loud leaves loud history of both channels behind, and one that ends
+// on the first loud frame after a quiet one leaves a start block behind. The
+// first stream is dropped undrained; the compared ones are drained, so that all
+// their frames are seen.
 func TestEncoderResetDeterminism(t *testing.T) {
-	stereo := mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 128000}
-	mono := mp3.EncoderConfig{SampleRate: 32000, Channels: 1, Bitrate: 64000}
 	encode := func(e *mp3.Encoder, channels int, amps ...float32) []byte {
 		seed := uint64(99)
 		var stream []byte
@@ -249,22 +251,38 @@ func TestEncoderResetDeterminism(t *testing.T) {
 		}
 		return stream
 	}
+	encodeAndDrain := func(e *mp3.Encoder, channels int) []byte {
+		stream, err := e.EncodeFrame(encode(e, channels, 0.5, 0.5, 0.5, 0.5, 0.5), nil)
+		if err != nil {
+			t.Fatalf("drain EncodeFrame: %v", err)
+		}
+		return stream
+	}
+	newEncoder := func(cfg mp3.EncoderConfig) *mp3.Encoder {
+		e, err := mp3.NewEncoder(cfg)
+		if err != nil {
+			t.Fatalf("NewEncoder: %v", err)
+		}
+		return e
+	}
 
-	e, err := mp3.NewEncoder(stereo)
-	if err != nil {
-		t.Fatalf("NewEncoder: %v", err)
-	}
-	encode(e, 2, 0.001, 0.5, 0.001, 0.5, 0.5)
-	if err := e.Reset(mono); err != nil {
-		t.Fatalf("Reset: %v", err)
-	}
-	fresh, err := mp3.NewEncoder(mono)
-	if err != nil {
-		t.Fatalf("NewEncoder: %v", err)
-	}
-	got, want := encode(e, 1, 0.5, 0.5, 0.5, 0.5, 0.5), encode(fresh, 1, 0.5, 0.5, 0.5, 0.5, 0.5)
-	if len(want) == 0 || !bytes.Equal(got, want) {
-		t.Fatalf("a Reset encoder's stream (%d bytes) differs from a new one's (%d bytes)", len(got), len(want))
+	for _, first := range [][]float32{{0.001, 0.5, 0.001, 0.5, 0.5}, {0.001, 0.5, 0.001, 0.5}} {
+		for _, next := range []mp3.EncoderConfig{
+			{SampleRate: 32000, Channels: 1, Bitrate: 64000},
+			{SampleRate: 44100, Channels: 2, Bitrate: 160000},
+		} {
+			e := newEncoder(mp3.EncoderConfig{SampleRate: 44100, Channels: 2, Bitrate: 128000})
+			encode(e, 2, first...)
+			if err := e.Reset(next); err != nil {
+				t.Fatalf("Reset: %v", err)
+			}
+			got := encodeAndDrain(e, next.Channels)
+			want := encodeAndDrain(newEncoder(next), next.Channels)
+			if len(want) == 0 || !bytes.Equal(got, want) {
+				t.Errorf("after %v, Reset to %+v: the stream (%d bytes) differs from a new encoder's (%d bytes)",
+					first, next, len(got), len(want))
+			}
+		}
 	}
 }
 

@@ -29,8 +29,9 @@ func funcName(f any) string {
 // checkAnalysisKernels runs every assembly form of every kernel on random input
 // and requires the pure-Go form's result. The whole buffer around the output is
 // compared, so a store outside the array, or to a part of it that the pure-Go
-// form leaves alone, fails too. With special set, one input value in four is a
-// signed zero, a subnormal, a huge number, an infinity or NaN.
+// form leaves alone, fails too. With special set, one input value in 64 is a
+// signed zero, a subnormal, a huge number, an infinity or NaN: few enough that
+// most results stay finite and are compared bit for bit.
 func checkAnalysisKernels(t *testing.T, seed *uint64, special bool) {
 	t.Helper()
 	specials := []uint32{0, 1 << 31, 1, 0x80000001, 0x007fffff, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000}
@@ -48,7 +49,7 @@ func checkAnalysisKernels(t *testing.T, seed *uint64, special bool) {
 			in := make([]float32, size(p))
 			for j := range in {
 				in[j] = float32(testsignal.LCGSigned(seed))
-				if k := int(testsignal.LCG(seed) * 4 * float64(len(specials))); special && k < len(specials) {
+				if k := int(testsignal.LCG(seed) * 64 * float64(len(specials))); special && k < len(specials) {
 					in[j] = math.Float32frombits(specials[k])
 				}
 			}

@@ -22,9 +22,9 @@ func TestCommittedKernelsMatchGenerator(t *testing.T) {
 	}
 }
 
-// TestCheckRefusesUntranslatable requires the generator to refuse, at eight
-// lanes, the kernels its package comment names, and to accept their nearest
-// valid neighbors.
+// TestCheckRefusesUntranslatable requires the generator to refuse, for AVX2 with
+// its eight lanes, the kernels its package comment names, and to accept their
+// nearest valid neighbors.
 func TestCheckRefusesUntranslatable(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -42,6 +42,7 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 		{"repeated table, last batch inside it", 18, repeat4, 0, false, true},
 		{"every other element", 16, 2, 0, false, true},
 		{"groups of four, adjacent", 16, 0, 4, false, false},
+		{"groups of four, in place", 16, 0, 4, true, true},
 		{"groups of four, overlapping", 16, 0, 3, false, true},
 	} {
 		func() {
@@ -61,7 +62,7 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 			} else {
 				k.store(to, 0, k.load(from, 0, tc.step))
 			}
-			k.check(8)
+			assemble(avx2, k, &constPool{})
 		}()
 	}
 }

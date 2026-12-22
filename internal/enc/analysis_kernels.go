@@ -2,7 +2,9 @@
 
 package enc
 
-// fbFoldGo is the pure-Go form of fbFold.
+// fbFoldGo is the pure-Go form of fbFold. The array that fbFold writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
 func fbFoldGo(x *[513]float32, down *[512]float32, up *[256]float32, out *[32]float32) {
 	for j := range 16 {
 		t0 := x[48-j]
@@ -136,7 +138,9 @@ func fbFoldGo(x *[513]float32, down *[512]float32, up *[256]float32, out *[32]fl
 	}
 }
 
-// fbDCTGo is the pure-Go form of fbDCT.
+// fbDCTGo is the pure-Go form of fbDCT. The array that fbDCT writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
 func fbDCTGo(in *[576]float32, out *[576]float32) {
 	for j := range 18 {
 		t0 := in[0+j*32]
@@ -510,7 +514,9 @@ func fbDCTGo(in *[576]float32, out *[576]float32) {
 	}
 }
 
-// mdctLongGo is the pure-Go form of mdctLong.
+// mdctLongGo is the pure-Go form of mdctLong. The array that mdctLong writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
 func mdctLongGo(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720]float32) {
 	for j := range 32 {
 		t0 := cur[256+j]
@@ -824,7 +830,9 @@ func mdctLongGo(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720]
 	}
 }
 
-// mdctShortGo is the pure-Go form of mdctShort.
+// mdctShortGo is the pure-Go form of mdctShort. The array that mdctShort writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
 func mdctShortGo(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720]float32) {
 	for j := range 32 {
 		t0 := prev[448+j]
@@ -1082,7 +1090,9 @@ func mdctShortGo(prev *[576]float32, cur *[576]float32, w *[144]float32, x *[720
 	}
 }
 
-// aliasOutGo is the pure-Go form of aliasOut.
+// aliasOutGo is the pure-Go form of aliasOut. The array that aliasOut writes must not
+// overlap one that it reads: the assembly forms may read elements again after
+// they have stored results.
 func aliasOutGo(x *[720]float32, xr *[576]float32) {
 	for j := range 31 {
 		t0 := x[1+j]

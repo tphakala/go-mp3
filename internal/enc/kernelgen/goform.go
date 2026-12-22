@@ -9,7 +9,7 @@ import (
 // product wrapped in float32() so that arm64 cannot fuse it with an addition.
 func (k *kernel) goForm() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n// %sGo is the pure-Go form of %[1]s.\nfunc %[1]sGo(%s) {\nfor j := range %d {\n", k.name, k.signature(), k.n)
+	fmt.Fprintf(&b, "\n// %sGo is the pure-Go form of %[1]s. The array that %[1]s writes must not\n// overlap one that it reads: the assembly forms may read elements again after\n// they have stored results.\nfunc %[1]sGo(%s) {\nfor j := range %d {\n", k.name, k.signature(), k.n)
 	elem := func(r ref, i int) string {
 		s := fmt.Sprintf("%s[%d", k.params[r.param].name, r.off+i)
 		switch r.step {

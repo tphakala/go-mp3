@@ -47,7 +47,8 @@ var mdctWindows = func() (t [4][36 * 4]float32) {
 
 // MDCTGranule turns the subband samples of one granule-channel into its 576
 // spectral lines under blockType's window (ISO/IEC 11172-3, Annex C, section
-// C.1.5.1). prev and cur are the preceding and the current granule as
+// C.1.5.1). blockType is one of the four block types in blocktypes.go; any
+// other value panics. prev and cur are the preceding and the current granule as
 // AnalyzeSubbands returns them; prev is zero for the first granule of a stream.
 //
 // For a long, start or stop block xr[b*18+k] is line k of subband b, after the

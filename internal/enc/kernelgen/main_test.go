@@ -66,6 +66,21 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 	}
 }
 
+// TestGroupsOfFourRefuseStride requires load4 and store4 each to refuse a stride
+// their package comment names.
+func TestGroupsOfFourRefuseStride(t *testing.T) {
+	k := newKernel("test", 16, arr("in", 64), arr("out", 64))
+	v := k.load4("in", 0, 4)
+	for _, stride := range []int{3, 0, -4, repeat4} {
+		if !refuses(func() { k.load4("in", 0, stride) }) {
+			t.Errorf("load4 took a stride of %d", stride)
+		}
+		if !refuses(func() { k.store4("out", 0, stride, v[:]) }) {
+			t.Errorf("store4 took a stride of %d", stride)
+		}
+	}
+}
+
 // refuses reports whether build panics.
 func refuses(build func()) (refused bool) {
 	defer func() { refused = recover() != nil }()

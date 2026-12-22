@@ -113,8 +113,9 @@ func rangeMinGo(hi, lo *[16]uint16, adj *rangeAdjust) int {
 
 // prefixCostsGo fills cost[k+1] with the summed pairRows of pairs [0, pb[k+1]) and
 // floor[k+1] with the sum over the bands up to k of each band's cheapest table.
-// Row 0 of both is not written and has to be zero. The kernels take idx below
-// 256 (scanLines), classes from magClassOf, and pb as pairBoundaries makes it.
+// Row 0 of both is not written and has to be zero. Only the low byte of an idx
+// counts. The kernels take classes from magClassOf, and pb as pairBoundaries makes
+// it.
 func prefixCostsGo(idx *[288]uint16, pb *[40]int, class *[40]uint8, nBands int, cost *[40][16]uint16, floor *[40]int32) {
 	_ = idx[:pb[nBands]] // panic on a bad layout, as the kernels' callers do
 	var acc, prev [16]uint16

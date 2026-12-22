@@ -236,6 +236,21 @@ func TestPrefixCostRejectsBadLayout(t *testing.T) {
 	}
 }
 
+// TestPrefixCostIndexBounds requires every build to take the low byte of a pair
+// index, so that no index reads past the 256 rows of pairRows.
+func TestPrefixCostIndexBounds(t *testing.T) {
+	pb := [40]int{1: 4}
+	var got, want codedPairs
+	for p, idx := range []uint16{0x0100, 0x01ff, 0x8011, 0xffff} {
+		got.idx[p], want.idx[p] = idx, idx&255
+	}
+	prefixCosts(&got.idx, &pb, &got.class, 1, &got.cost, &got.floor)
+	prefixCosts(&want.idx, &pb, &want.class, 1, &want.cost, &want.floor)
+	if got.cost != want.cost || got.floor != want.floor {
+		t.Errorf("costs %v, want %v", got.cost[1], want.cost[1])
+	}
+}
+
 // TestPairBoundariesProducerContract pins what the prefix-cost kernels rely on
 // and checkPrefixCostLayout does not check: pairBoundaries yields pb[0] = 0, a
 // non-decreasing sequence ending at min(layout pairs, bigValues) within the 288

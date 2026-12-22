@@ -27,7 +27,7 @@ pband:
 	CMP R12, R8
 	BGE pstore
 ppair:
-	MOVHU.P 2(R0), R9
+	MOVBU.P 2(R0), R9 // the low byte, as prefixCostsGo takes it
 	ADD R9<<5, R6, R9
 	VLD1 (R9), [V2.H8, V3.H8]
 	ADD $1, R8

@@ -55,3 +55,10 @@ func requireSNR(t *testing.T, name string, got, want []float64, minDB float64) {
 		t.Errorf("%s: signal-to-error ratio %.1f dB, want at least %.0f", name, db, minDB)
 	}
 }
+
+// panics reports whether f panics.
+func panics(f func()) (p bool) {
+	defer func() { p = recover() != nil }()
+	f()
+	return false
+}

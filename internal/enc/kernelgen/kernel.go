@@ -114,6 +114,7 @@ func (k *kernel) load(param string, off, step int) *node {
 
 // load4 is param[off+i + j*stride] for i in 0..3.
 func (k *kernel) load4(param string, off, stride int) (r [4]*node) {
+	k.checkStride(stride)
 	l := k.push(&node{op: opLoad4, ref: k.ref(param, off, stride)})
 	for i := range r {
 		r[i] = k.push(&node{op: opPart, args: []*node{l}, part: i})
@@ -128,7 +129,17 @@ func (k *kernel) store(param string, off int, v *node) {
 
 // store4 writes v[i] to param[off+i + j*stride].
 func (k *kernel) store4(param string, off, stride int, v []*node) {
+	k.checkStride(stride)
 	k.push(&node{op: opStore4, args: v, ref: k.ref(param, off, stride)})
+}
+
+// checkStride panics on a stride load4 and store4 do not take: below 4 the stored
+// groups overlap, and the assembly forms, which write several at a time, leave other
+// values there than the Go form; repeat4 marks a table and is no stride.
+func (k *kernel) checkStride(stride int) {
+	if stride < 4 || stride == repeat4 {
+		panic(fmt.Sprintf("%s: groups of four with stride %d", k.name, stride))
+	}
 }
 
 func (k *kernel) reverse(a *node) *node { return k.push(&node{op: opReverse, args: []*node{a}}) }

@@ -51,27 +51,26 @@ func TestBandNoiseParity(t *testing.T) {
 // of the two after them, then magnitudes past it, which may panic but must not
 // be looked up past the end of pow43. A short ix must panic.
 func TestBandNoiseBounds(t *testing.T) {
-	noise := func(ix []int32) (sum float64, panicked bool) {
+	noise := func(n int, ix []int32) (sum float64, panicked bool) {
 		defer func() { panicked = recover() != nil }()
-		return bandNoise(make([]float64, 6), ix, 1), false
+		return bandNoise(make([]float64, n), ix, 1), false
 	}
 	want := float64(pow43[maxQuant] * pow43[maxQuant])
 	for _, q := range []int32{maxQuant, -maxQuant, maxQuant + 1, -maxQuant - 1, math.MaxInt32, math.MinInt32} {
 		for i := range 6 {
 			ix := make([]int32, 6)
 			ix[i] = q
-			got, panicked := noise(ix)
+			got, panicked := noise(6, ix)
 			if panicked && abs32(q) == maxQuant || !panicked && got != want {
 				t.Fatalf("line %d = %d: noise %v, panicked %v, want %v", i, q, got, panicked, want)
 			}
 		}
 	}
-	defer func() {
-		if recover() == nil {
-			t.Error("3 lines measured with 1 quantized line")
+	for _, n := range []int{5, 6} { // the reference takes the odd length
+		if _, panicked := noise(n, make([]int32, 2, 6)); !panicked {
+			t.Errorf("%d lines measured with 2 quantized lines", n)
 		}
-	}()
-	bandNoise(make([]float64, 3), make([]int32, 1, 3), 1)
+	}
 }
 
 func FuzzBandNoiseParity(f *testing.F) {

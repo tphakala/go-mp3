@@ -101,11 +101,10 @@ func TestOuterLoopPreflagReexpression(t *testing.T) {
 	// slack (the construction TestOuterLoopAmplifiesViolator verifies), so the
 	// loop can drive all ten of them past their own pretabLong threshold. Seed
 	// 18 with a demand of 0.03 of the scf=0 noise reaches preflag in 4
-	// iterations at loopPatience; it was the only input of 4800 scanned (seeds
-	// 1..200, amplitudes 1000, 300 and 3000, with and without the anchor,
-	// demands 0.1, 0.03, 0.01 and 0.003) that reaches preflag at that
-	// patience. A change to the amplification rule needs it found again the
-	// same way.
+	// iterations; it was the only input of 4800 scanned (seeds 1..200,
+	// amplitudes 1000, 300 and 3000, with and without the anchor, demands 0.1,
+	// 0.03, 0.01 and 0.003) that reaches preflag. A change to the
+	// amplification rule needs it found again the same way.
 	var xr [576]float64
 	lay := &layoutLong[0]
 	for i := range lay.width[0] {
@@ -498,6 +497,14 @@ type loopCase struct {
 	blockType int
 }
 
+// run codes c with outerLoop on the caller's cache.
+func (c *loopCase) run(qc *quantCache) (gc granuleCoding, iters int) {
+	var best granuleCoding
+	gc.blockType = c.blockType
+	iters = outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+	return gc, iters
+}
+
 // denseCase builds a broadband granule with a spectral tilt and per-band
 // thresholds that halve the band energy int((smr+jitter)/3) times (about 3 dB
 // each; smr is 5 to 40 dB per case, jitter within 7.5 dB per band, so a
@@ -538,8 +545,8 @@ func denseCase(seed uint64) (c loopCase) {
 	return c
 }
 
-// capCaseLoose is the threshold of a capCase band with no demand on it.
-const capCaseLoose = 1e30
+// looseXmin is the threshold of a loopCase band with no demand on it.
+const looseXmin = 1e30
 
 // capCase builds a long granule whose only demanding bands are a few upper
 // ones (scalefactor cap 7) with thresholds no amplification reaches. They
@@ -549,11 +556,9 @@ func capCase(seed uint64) (c loopCase) {
 	r := func() float64 { return testsignal.LCG(&s) }
 	c.lay = &layoutLong[int(r()*3)]
 	amp := 20 * (1 + 20*r())
-	for i := range c.xr {
-		c.xr[i] = testsignal.LCGSigned(&s) * amp
-	}
+	c.xr = flatSpectrum(&s, amp)
 	for b := range c.xmin {
-		c.xmin[b] = capCaseLoose
+		c.xmin[b] = looseXmin
 	}
 	for range 3 + int(r()*5) {
 		c.xmin[11+int(r()*10)] = 1e-3 * (1 + 1000*r())
@@ -572,7 +577,7 @@ func windowCase(seed uint64) (c loopCase) {
 	amp, off := 1+500*r(), 0
 	for b := range c.lay.nBands {
 		w := c.lay.width[b]
-		c.xmin[b] = 1e30
+		c.xmin[b] = looseXmin
 		for i := off; i < off+w; i++ {
 			switch {
 			case b == 36:
@@ -597,9 +602,7 @@ func TestOuterLoopStepsWholeWindow(t *testing.T) {
 	qc := new(quantCache)
 	for _, seed := range []uint64{177, 185, 268} {
 		c := windowCase(seed)
-		gc := granuleCoding{blockType: c.blockType}
-		var best granuleCoding
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		gc, _ := c.run(qc)
 		if gc.sf.subblockGain[1] == 0 {
 			t.Errorf("seed %d: subblock_gain = %v, want window 1 raised: the loop ended at its first step", seed, gc.sf.subblockGain)
 		}
@@ -816,9 +819,7 @@ func TestOuterLoopSecondPass(t *testing.T) {
 		default:
 			continue // the loop goes on from here
 		}
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, lay, &gc, &best, qc)
+		gc, iters := c.run(qc)
 		if iters != 2 || gc.sf != want || gc.globalGain != wantGain {
 			t.Fatalf("seed %d (futile %v, %d violators): %d iterations, gain %d and state %+v, want 2, %d and %+v", seed, isFutile, violators, iters, gc.globalGain, gc.sf, wantGain, want)
 		}
@@ -837,9 +838,7 @@ func TestOuterLoopBounds(t *testing.T) {
 	qc := new(quantCache)
 	check := func(name string, seed uint64, c *loopCase) {
 		t.Helper()
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		gc, iters := c.run(qc)
 		// The loop variable is outerLoopMaxIters+1 when the cap ends the run.
 		if iters < 1 || iters > outerLoopMaxIters+1 {
 			t.Fatalf("%s seed %d: %d iterations, want 1 to %d", name, seed, iters, outerLoopMaxIters+1)
@@ -888,9 +887,7 @@ func TestOuterLoopPatienceStop(t *testing.T) {
 	qc := new(quantCache)
 	for _, f := range patienceSeeds {
 		c := denseCase(f.seed)
-		var gc, best granuleCoding
-		gc.blockType = c.blockType
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		gc, iters := c.run(qc)
 		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
 			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
 		}
@@ -913,11 +910,10 @@ func TestOuterLoopClimbsToTheSlenCap(t *testing.T) {
 	qc := new(quantCache)
 	for _, seed := range capSeeds {
 		c := capCase(seed)
-		var gc, best granuleCoding
-		iters := outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		gc, iters := c.run(qc)
 		want := scfState{scalefacScale: 1}
 		for b := range c.lay.nScf {
-			if c.xmin[b] < capCaseLoose {
+			if c.xmin[b] < looseXmin {
 				want.scf[b] = sfMaxHi // capCase demands upper bands only
 			}
 		}
@@ -947,8 +943,9 @@ func shortBandsOfWindow(lay *bandLayout, w, n int) []int {
 // (8/(2*(scalefacScale+1))) and give neither band a scalefactor step that
 // iteration, while a batch band in another window below its cap takes its
 // scalefactor step. (The give-back lowers the second capped band below its
-// cap, so the step is one per window with or without a guard on the window.) A window already at subblock_gain 7 has no step left, so
-// its capped bands become unfixable instead.
+// cap, so the step is one per window with or without a guard on the window.)
+// A window already at subblock_gain 7 has no step left, so its capped bands
+// become unfixable instead.
 func TestAmplifyBatchShortWindowStep(t *testing.T) {
 	lay := layoutFor(blockShort, 0)
 	w0 := shortBandsOfWindow(lay, 0, 2)

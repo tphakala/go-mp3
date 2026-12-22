@@ -206,10 +206,10 @@ func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (replayed 
 
 // TestEscalationCallCap requires a frame's escalation to make at most
 // maskEscalationMaxCalls+1 escTryBudget calls (the cap is checked before each
-// attempt and an attempt makes at most two calls), and requires this loop-bound noise input to reach the cap, so a cap that
-// stopped applying would fail. It reads e.esc.calls after each frame: every
-// non-drain call after the first codes exactly one frame and leaves its final
-// count.
+// attempt and an attempt makes at most two calls), and requires this
+// loop-bound noise input to reach the cap, so a cap that stopped applying
+// would fail. It reads e.esc.calls after each frame: every non-drain call
+// after the first codes exactly one frame and leaves its final count.
 func TestEscalationCallCap(t *testing.T) {
 	const frames = 12
 	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128})

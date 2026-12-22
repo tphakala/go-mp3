@@ -315,9 +315,8 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		prevExtra[s] = -1
 	}
 
-	bestSet := false
 	var bestExcess, bestRatio float64
-	var bestOver, bestIter int
+	var bestOver, bestIter int // bestIter is 0 until a pass is kept
 
 	// pending marks the bands the previous iteration amplified, pendingNoise
 	// their noise just before; this iteration checks them.
@@ -349,15 +348,13 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		}
 
 		excess, ratio, over := maskingMetrics(&noise, xmin, lay)
-		if !bestSet || betterPass(excess, ratio, over, bestExcess, bestRatio, bestOver) {
-			*best = *gc
-			bestSet, bestIter = true, iters
-			bestExcess, bestRatio, bestOver = excess, ratio, over
-		}
-		// A pass with over == 0 was just accepted: its excess is 0 and every
-		// earlier pass had over >= 1, or it is the first pass.
 		if over == 0 {
-			return iters // gc holds the winning (best) pass
+			return iters // gc meets every threshold; no earlier pass did
+		}
+		if bestIter == 0 || betterPass(excess, ratio, over, bestExcess, bestRatio, bestOver) {
+			*best = *gc
+			bestIter = iters
+			bestExcess, bestRatio, bestOver = excess, ratio, over
 		}
 
 		if iters+1-bestIter > loopPatience { // the next pass is not worth coding
@@ -377,7 +374,7 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 		}
 	}
 
-	if bestSet {
+	if bestIter > 0 {
 		*gc = *best
 	}
 	return iters

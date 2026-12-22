@@ -190,8 +190,10 @@ func TestMeasureResamplesOnce(t *testing.T) {
 	bins := t.TempDir()
 	// $5 is the input and $8 the output of to48k's command line.
 	ffmpeg := writeFakeBin(t, bins, "ffmpeg", `echo x >> calls; cp "$5" "$8"`)
-	visqol := writeFakeBin(t, bins, "visqol", `case "$2 $4" in *-48k.wav\ *-48k.wav) echo "MOS-LQO: 4.25" ;; esac`)
-	peaq := writeFakeBin(t, bins, "peaq-odg", `case "$2 $3" in *-48k.wav\ *-48k.wav) echo "Objective Difference Grade: -0.5" ;; esac`)
+	// The scorers answer only for the resampled reference and decode, in order.
+	t.Setenv("PAIR48", "gomp3-ref-aligned-48k.wav gomp3-aligned-48k.wav")
+	visqol := writeFakeBin(t, bins, "visqol", `[ "$2 $4" = "$PAIR48" ] && echo "MOS-LQO: 4.25"`)
+	peaq := writeFakeBin(t, bins, "peaq-odg", `[ "$2 $3" = "$PAIR48" ] && echo "Objective Difference Grade: -0.5"`)
 	for _, c := range []struct {
 		name         string
 		ffmpeg       string

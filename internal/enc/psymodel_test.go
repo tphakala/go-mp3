@@ -979,7 +979,7 @@ func TestPsyXrCalibrationShort(t *testing.T) {
 		t.Fatalf("FREEZE ME: const XminScaleShort float64 = %#v", overall)
 	}
 	for _, r := range caseMedians {
-		if rel := r / XminScaleShort; rel < 0.25 || rel > 4 {
+		if rel := r / XminScaleShort; !(rel >= 0.25 && rel <= 4) {
 			t.Errorf("case median %v is more than 4x from frozen XminScaleShort %v (ratio %v)", r, XminScaleShort, rel)
 		}
 	}

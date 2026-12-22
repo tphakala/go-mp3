@@ -201,14 +201,7 @@ func quantizeBandGo(dst []int32, src []float64, is float64) {
 // stepQ((gg-quantGainBase)-extra) is the exact inverse of the step that
 // produced ix: pow43[|ix[i]|]*that inverse is the dequantized magnitude the
 // decoder would reconstruct at this gg and sf, not an approximation. Each
-// band's sum is bandNoise, which loopSpectrum.noiseOf also uses.
-//
-// The dequant-error arithmetic (pow43 lookup, difference, square, running
-// sum) is FMA-blocked: float64(diff*diff) forces the squared difference to
-// round to float64 before the running sum's addition, so the result is
-// bit-identical on amd64 and arm64 regardless of whether the compiler would
-// otherwise fuse the multiply-add (see quantGainBase's doc comment, and the
-// package's determinism rule, for why this matters).
+// band's sum is bandNoise, so no magnitude in ix may exceed maxQuant.
 func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *bandLayout, noise *[39]float64) {
 	i := 0
 	for sfb := range lay.nBands {
@@ -220,11 +213,15 @@ func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *b
 }
 
 // bandNoiseGo is one band's term of noiseGranule: the summed squared difference
-// between |xr| and the dequantized magnitude pow43[|ix|]*inv. No magnitude may
-// exceed maxQuant: the kernels, whose reference this is, look pow43 up without a
-// bounds check. Line i goes into partial sum i%4 and the four are added as
-// (0+2)+(1+3), the order the kernels' lanes produce. The two float64 conversions
-// are the FMA blocks described above.
+// between |xr| and the dequantized magnitude pow43[|ix|]*inv. It is the reference
+// for the kernels, which look pow43 up without a bounds check, so no magnitude may
+// exceed maxQuant.
+//
+// Line i goes into partial sum i%4 and the four are added as (0+2)+(1+3), the
+// order the kernels' lanes produce. Both products are converted to float64 before
+// they are subtracted or added, which keeps the compiler from fusing them, so the
+// result is bit-identical on amd64 and arm64 (see quantGainBase's doc comment and
+// the package's determinism rule).
 //
 // This order rounds differently from a sum in line order, which the encoder used
 // before, by about 1e-16 of the noise. The noise only steers comparisons in the

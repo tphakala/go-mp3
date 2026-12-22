@@ -13,7 +13,7 @@ func checkBandNoise(t *testing.T, xr *[576]float64, ix *[576]int32, off, n int, 
 	t.Helper()
 	x, q := xr[off:off+n], ix[off:off+n]
 	got, want := bandNoise(x, q, inv), bandNoiseGo(x, q, inv)
-	if math.Float64bits(got) != math.Float64bits(want) {
+	if !sameFloatBits(got, want) {
 		t.Fatalf("off %d n %d inv %v: %v, reference %v", off, n, inv, got, want)
 	}
 	plain := 0.0
@@ -31,9 +31,9 @@ func checkBandNoise(t *testing.T, xr *[576]float64, ix *[576]int32, off, n int, 
 func noiseInput(seed *uint64) (xr [576]float64, ix [576]int32) {
 	shift := int(testsignal.LCG(seed) * 14)
 	for i := range xr {
-		xr[i] = (testsignal.LCG(seed) - 0.5) * 60000
+		xr[i] = testsignal.LCGSigned(seed) * 30000
 		if testsignal.LCG(seed) < 0.6 { // four zeros in a row take the AVX2 and NEON kernels' other path
-			ix[i] = int32((testsignal.LCG(seed)-0.5)*2*maxQuant) >> shift
+			ix[i] = int32(testsignal.LCGSigned(seed)*maxQuant) >> shift
 		}
 	}
 	return xr, ix

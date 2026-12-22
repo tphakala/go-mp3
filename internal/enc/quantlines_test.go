@@ -223,9 +223,10 @@ func TestReportedLinesAreRedone(t *testing.T) {
 	}
 }
 
-// TestQuantCacheResetDropsAmplification requires a cache reset between two
-// spectra coded under the same scalefactors to scale the second one too.
-func TestQuantCacheResetDropsAmplification(t *testing.T) {
+// TestQuantCacheReset requires a cache reset between two spectra coded under
+// the same scalefactors to scale the second one too, and to keep the hint of
+// the last gain search.
+func TestQuantCacheReset(t *testing.T) {
 	seed := uint64(3)
 	lay := &layoutLong[0]
 	sf := quantizeMaxScf(lay)
@@ -233,7 +234,11 @@ func TestQuantCacheResetDropsAmplification(t *testing.T) {
 	used, fresh := new(quantCache), new(quantCache)
 	used.reset(&a, lay)
 	used.setAmp(&sf)
+	hint := used.firstAdmissibleGain(2000)
 	used.reset(&b, lay)
+	if hint == 0 || used.hint != hint {
+		t.Errorf("hint %d after reset, the search before it answered %d", used.hint, hint)
+	}
 	used.setAmp(&sf)
 	fresh.reset(&b, lay)
 	fresh.setAmp(&sf)

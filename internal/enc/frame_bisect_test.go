@@ -174,10 +174,11 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 			for _, s := range spectra {
 				xr := s.xr
 				// One cache per spectrum and layout, shared by every
-				// scalefactor state and budget below, so cached bands are read
-				// back under different states and budgets than filled them.
-				qc := new(quantCache)
+				// scalefactor state and budget below, so each state rescales
+				// only the bands the previous one left different.
+				qc, model := new(quantCache), new(quantCache)
 				qc.reset(&xr, lay)
+				model.reset(&xr, lay)
 				for _, st := range sfStates {
 					for _, budget := range bisectBudgets {
 						var want, got granuleCoding
@@ -187,7 +188,15 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 						codeGranule(&xr, budget, lay, &got, qc)
 
 						total++
-						if exactScanStart(qc, &xr, &st.sf, lay, budget) > minGlobalGain(&xr, &st.sf, lay) {
+						// The coding is the same wherever the scan starts: only
+						// the hint the search leaves shows that it started at
+						// the first gain the bound admits.
+						start := exactScanStart(model, &xr, &st.sf, lay, budget)
+						if qc.hint != start {
+							t.Fatalf("block=%s sr=%d signal=%s sf=%s budget=%d: the search left hint %d, the bound first admits %d",
+								blk.name, srIndex, s.name, st.name, budget, qc.hint, start)
+						}
+						if start > minGlobalGain(&xr, &st.sf, lay) {
 							pruned++
 						}
 						if got != want {

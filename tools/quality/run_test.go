@@ -263,22 +263,49 @@ func TestInterruptedLastCaseKeepsReport(t *testing.T) {
 }
 
 // TestRunUnwritableReportStopsBeforeGrid: a report path that cannot be written,
-// here a directory, is a setup error before any case runs. The fake lame marks
-// a case that did run.
+// here a directory, is a setup error before any case runs, also when it is a
+// directory only because the run itself creates it. The fake lame marks a case
+// that did run.
 func TestRunUnwritableReportStopsBeforeGrid(t *testing.T) {
 	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "echo FAKE-LAME >&2; exit 1")
 	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"report.md", jsonName} {
-		t.Run(name, func(t *testing.T) {
-			outDir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(outDir, name), 0o700); err != nil {
-				t.Fatal(err)
-			}
+	dir := t.TempDir()
+	in := func(name string) string { return filepath.Join(dir, name) }
+	for _, c := range []struct {
+		name  string
+		flags []string
+	}{
+		{"existing directory at -out", []string{flagOut, t.TempDir()}},
+		{"existing directory at -json", []string{flagJSON, t.TempDir()}},
+		{"-out is the directory of -json", []string{flagOut, in("a"), flagJSON, in("a/report.json")}},
+		{"-out is -work", []string{flagOut, in("b"), "-work", in("b")}},
+		{"-json is -score-cache", []string{flagJSON, in("c"), "-score-cache", in("c")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			var errbuf bytes.Buffer
-			code := run(t.Context(), gridArgs("1", outDir, "-reference=lame", "-lame="+fakeLame), &errbuf)
+			code := run(t.Context(), append(gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame), c.flags...), &errbuf)
 			if code != exitSetup || strings.Contains(errbuf.String(), "FAKE-LAME") {
 				t.Fatalf("run() exit %d, want exitSetup %d before any case; stderr:\n%s", code, exitSetup, errbuf.String())
 			}
 		})
+	}
+}
+
+// TestRunCreatesReportDirectories: each report's missing directory is created,
+// as the default paths need in a fresh checkout.
+func TestRunCreatesReportDirectories(t *testing.T) {
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "exit 1")
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	out, jsonOut := filepath.Join(dir, "a", "b", "report.md"), filepath.Join(dir, "c", jsonName)
+	var errbuf bytes.Buffer
+	args := append(gridArgs("1", dir, "-reference=lame", "-lame="+fakeLame), flagOut, out, flagJSON, jsonOut)
+	if code := run(t.Context(), args, &errbuf); code != exitCases {
+		t.Fatalf("run() exit %d, want exitCases %d; stderr:\n%s", code, exitCases, errbuf.String())
+	}
+	for _, path := range []string{out, jsonOut} {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
 	}
 }

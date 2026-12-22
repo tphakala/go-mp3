@@ -235,11 +235,17 @@ func TestResolveReference(t *testing.T) {
 
 const jsonName = "report.json"
 
+// The report path flags.
+const (
+	flagOut  = "-out"
+	flagJSON = "-json"
+)
+
 // gridArgs is a one-case grid writing both reports under outDir, preceded by
 // extra flags (for example -reference=lame).
 func gridArgs(seconds, outDir string, extra ...string) []string {
 	return append(extra, "-rates=44100", "-bitrates=128", "-programs=tone-click", "-seconds="+seconds,
-		"-out", filepath.Join(outDir, "report.md"), "-json", filepath.Join(outDir, jsonName))
+		flagOut, filepath.Join(outDir, "report.md"), flagJSON, filepath.Join(outDir, jsonName))
 }
 
 // writeFakeBin writes an executable /bin/sh script named name into dir.

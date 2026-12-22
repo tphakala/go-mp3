@@ -172,7 +172,19 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		return fail(errw, errors.New("-crosscheck needs ffmpeg on PATH"))
 	}
 	// Both reports, before the grid: a completed run must not lose its results
-	// to a path that could never be written.
+	// to a path that could never be written. The run's own directories come
+	// first, because one of them can turn a report path into a directory.
+	for _, d := range []struct{ name, path string }{
+		{"report", filepath.Dir(o.out)}, {"report", filepath.Dir(o.jsonOut)},
+		{"work directory", o.work}, {"score cache", o.scoreCache},
+	} {
+		if d.path == "" {
+			continue
+		}
+		if err := os.MkdirAll(d.path, 0o755); err != nil {
+			return fail(errw, fmt.Errorf("%s: %w", d.name, err))
+		}
+	}
 	for _, p := range []string{o.out, o.jsonOut} {
 		if err := checkReportPath(p); err != nil {
 			return fail(errw, fmt.Errorf("report %q: %w", p, err))
@@ -451,23 +463,20 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-// checkReportPath creates path's directory when needed and fails when
-// writeFile could not write path after the grid. It never truncates an
-// existing report, because an interrupted run leaves that report in place, and
-// it leaves no file behind. A device or a FIFO is accepted unchecked: opening
-// and closing a FIFO ends the input of a reader waiting on it.
+// checkReportPath looks for reasons writeFile could not write path after the
+// grid; path's directory must exist. It never truncates an existing report,
+// because an interrupted run leaves that report in place, and it leaves no file
+// behind. A device or a FIFO is accepted unchecked: opening and closing a FIFO
+// ends the input of a reader waiting on it. A dangling link is judged by the
+// link's own directory, not its target's.
 func checkReportPath(path string) error {
 	if path == "" {
 		return errors.New("empty path")
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return checkDirWritable(dir)
+		return checkDirWritable(filepath.Dir(path))
 	case err != nil:
 		return err
 	case info.IsDir():
@@ -475,7 +484,9 @@ func checkReportPath(path string) error {
 	case !info.Mode().IsRegular():
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // os.Create's access mode
+	// os.Create's flags without the truncation. Linux can refuse O_CREATE, even
+	// for a file that exists, when another user owns it in a sticky directory.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		return err
 	}

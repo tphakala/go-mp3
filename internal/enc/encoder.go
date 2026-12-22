@@ -35,7 +35,7 @@ func ValidBitrateKbps(kbps int) bool {
 
 // XminScale converts the psymodel's energy domain (PsyOut.Xmin/En, the
 // Hann-windowed FFT analysis over raw [-1,1] PCM) into the coding path's
-// xr domain (PCMScale-scaled MDCT lines quantizeBand/noiseGranule work
+// xr domain (PCMScale-scaled MDCT lines quantizeBandGo/noiseGranule work
 // in): xminXr[sfb] = PsyOut.Xmin[sfb] * XminScale. MEASURED then frozen by
 // internal/dec's TestPsyXrCalibration (Step 3 of Task 5): the two domains
 // differ by the fixed gain between the analysis FFT and the
@@ -70,7 +70,7 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // TestPsyXrCalibration uses for XminScale (sum(xr[i]^2 over a coding
 // band)/PsyOut.EnS[band], density-floored, median-of-medians across a
 // 3-sample-rate x 2-program grid of STATIONARY content, entirely bypassing
-// Encoder/quantizeBand/outerLoop so the freeze is not tautological) and
+// Encoder/quantizeBandGo/outerLoop so the freeze is not tautological) and
 // found a systematic, tightly-clustered factor of about 15.76x XminScale
 // (the six per-case medians spanned only 1.31e-05 to 1.53e-05, a much
 // TIGHTER spread than XminScale's own long-block calibration grid), not
@@ -243,7 +243,7 @@ type Encoder struct {
 	pad         paddingState
 	gr          [2][2]granuleCoding
 	bestScratch granuleCoding // the outer loop's caller-owned best-pass scratch
-	qc          quantCache    // the outer loop's quantization cache (about 1.0 MB, reset per call)
+	qc          quantCache    // the outer loop's scaled lines and band noise (about 130 kB, reset per call)
 	esc         escState      // codeFrame's masking-driven escalation scratch (Stage 2)
 
 	resv reservoir // bit reservoir accountant: tracks main-data occupancy across frames
@@ -560,7 +560,7 @@ func (e *Encoder) layFor(i int) *bandLayout {
 }
 
 // clamp restricts x to [-1, 1], the documented input domain: it bounds
-// |xr| so minGlobalGain plus quantizeBand's maxQuant clamp guarantee
+// |xr| so quantCache.minGain plus the quantizer's maxQuant clamp guarantee
 // every |ix| <= 8206, which the two linbits-13 escape tables (23 and 31)
 // can always represent (maxDirect 15 + 2^13 - 1 = 8206), regardless of how
 // loud the finite input was.
@@ -786,9 +786,9 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 			gc := &e.gr[g][ch]
 			e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
 			// The escalation seeds its best-pass cache with this coding's
-			// masking metrics; the quantization cache still holds the rows
-			// and noise of the call that just coded it, so noiseOf serves
-			// them without measuring the 576 lines again.
+			// masking metrics; the cache still holds the noise of the call
+			// that just coded it, so noiseOf serves it without measuring the
+			// 576 lines again.
 			i := g*e.nch + ch
 			var noise [39]float64
 			e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
@@ -937,7 +937,7 @@ func (e *Encoder) escNeediest(nGC int) int {
 }
 
 // runOuterLoop runs outerLoop for one granule-channel with the Encoder's
-// shared scratch: the best-pass buffer and the quantization cache. The loop is
+// shared scratch: the best-pass buffer and the quantCache. The loop is
 // a pure function of its inputs.
 func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, lay *bandLayout, gc *granuleCoding) {
 	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.qc)

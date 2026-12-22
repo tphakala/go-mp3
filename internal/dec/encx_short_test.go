@@ -286,7 +286,7 @@ func TestLegalBlockTransition(t *testing.T) {
 // largest magnitude any Huffman table encodes (15 + 2^13 - 1, the
 // linbits-13 escape family's capacity). Reproduced here (a documented
 // ISO/IEC 11172-3 Table B.7 constant, not proprietary decoder logic)
-// because checkSpectralRoundTrip needs to replicate quantizeBand's
+// because checkSpectralRoundTrip needs to replicate quantizeBandGo's
 // exact clamp to independently predict what index the encoder must have
 // produced.
 const maxQuantPin = 8206

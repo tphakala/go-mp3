@@ -1,31 +1,16 @@
 package enc
 
-import (
-	"math"
-	"sort"
-)
+import "math"
 
 // maxQuant is the largest magnitude any Huffman table encodes: 15 + 2^13 - 1
 // (linbits 13 escape).
 const maxQuant = 8206
 
 // quantRounding is the nint offset of the power-law quantizer, 0.5 - 0.0946:
-// m = trunc((|xr|*is)^0.75 + quantRounding). The reference quantizer, the
-// simd path and minGlobalGain all use it, so they cannot drift apart.
+// m = trunc((|xr|*is)^0.75 + quantRounding). quantHi and quantLo
+// (quantlines.go) and fitMax (gaincache.go) are constants worked out from it
+// and maxQuant; TestQuantLinesExact and TestMaxExponent fail when they disagree.
 const quantRounding = 0.4054
-
-// quantZeroMax is a conservative lower bound on the scaled magnitude t =
-// |xr|*is below which the power-law quantizer always rounds to exactly 0.
-// A line quantizes to 0 iff sqrt(t*sqrt(t)) + 0.4054 < 1, i.e. iff t is below
-// the true boundary t0 = 0.5946^(4/3) ~= 0.4999960. quantZeroMax sits well
-// under t0 (margin ~0.01, far above any float64 rounding), so every line the
-// zero fast path skips would quantize to 0 by the full sqrt chain too: the
-// skip is bit-identical, only cheaper. quantizeBandGo uses it to avoid the two
-// math.Sqrt on the zero tail, which is most of the spectrum in the low-bitrate
-// escalation regime (issue #62). The simd path derives its own proven bound
-// (simd's pow34ZeroBound), so this constant only serves the reference.
-// TestQuantizeZeroSkipExact and the encoder goldens pin the bit-exactness.
-const quantZeroMax = 0.49
 
 // pow2Quarter holds 2^0, 2^(1/4), 2^(1/2) and 2^(3/4) as exact hex float
 // literals, the four quarter-integer steps stepQ interpolates between
@@ -71,8 +56,8 @@ var stepQTable = func() (t [2 * stepQOffset]float64) {
 // that product precomputed.
 //
 // invStep(gg) is the gg-only special case stepQ(quantGainBase - gg). The
-// per-band users (quantCache.ensure, which hands quantizeBand the band's step,
-// minGlobalGain and noiseGranule) need a per-band exponent, gg plus that band's
+// per-band users (quantizeBandGo's callers in gaincache.go, maxExponent and
+// noiseGranule) need a per-band exponent, gg plus that band's
 // bandExtraQuarters amplification, not just gg alone.
 func stepQ(q int) float64 {
 	return stepQTable[q+stepQOffset]
@@ -151,7 +136,7 @@ func (sf *scfState) bandExtraQuarters(b int, lay *bandLayout) int {
 // dst: dst[i] = sign(src[i]) * min(trunc((|src[i]|*is)^0.75 + quantRounding),
 // maxQuant), with the operations in that exact order. With is =
 // stepQ((quantGainBase-gg)+sf.bandExtraQuarters(sfb, lay)) for band sfb, as
-// quantCache.ensure passes it, that is ix[i] = sign(xr[i]) * nint((|xr[i]| *
+// the rate loop passes it, that is ix[i] = sign(xr[i]) * nint((|xr[i]| *
 // is)^0.75 - 0.0946), the ISO annex C.1.5.4 power-law quantizer generalized
 // with per-band scalefactor amplification (2.4.3.4.5): scalefac_scale doubles
 // the scalefactor's quarter-step weight, preflag adds a fixed per-band boost
@@ -186,24 +171,13 @@ func (sf *scfState) bandExtraQuarters(b int, lay *bandLayout) int {
 // entirely; the two forms agree on every line that would not have overflowed
 // anyway.
 //
-// This is the canonical reference: the noasm build's quantizeBand runs it, and
-// TestQuantizeGranuleParity gates the simd quantizeBand against it. The
-// per-band cache relies on a band's result depending only on its own lines
-// and scale, never on neighbouring bands.
+// This is the exact rule. The rate loop computes the same lines in float32
+// (quantlines.go) and calls this only for a band that holds a line float32
+// cannot decide; TestQuantLinesExact and TestReportedLinesAreRedone gate the two
+// against each other.
 func quantizeBandGo(dst []int32, src []float64, is float64) {
 	for i, x := range src {
 		t := math.Abs(x) * is
-		// Zero fast path: a scaled magnitude below quantZeroMax always
-		// rounds to 0, so skip the two math.Sqrt that would only confirm
-		// it (issue #62). In the escalation regime the high-frequency tail
-		// is mostly such lines, so this removes the bulk of the sqrt work.
-		// The bound is held safely below the true zero boundary, so the
-		// skipped lines are exactly the ones the full chain zeros too:
-		// bit-identical output (quantZeroMax's doc comment proves it).
-		if t < quantZeroMax {
-			dst[i] = 0
-			continue
-		}
 		v := math.Sqrt(t * math.Sqrt(t))
 
 		var m int32
@@ -218,72 +192,6 @@ func quantizeBandGo(dst []int32, src []float64, is float64) {
 		}
 		dst[i] = m
 	}
-}
-
-// minGlobalGain returns the smallest gg (0..255) that keeps every amplified
-// line's quantized magnitude within maxQuant under sf, scanning per band
-// with that band's own worst-case |xr|. bandExtraQuarters can vary the
-// effective step from band to band, so the single loudest line in the whole
-// spectrum no longer determines the bound by itself (as it did in Phase 3,
-// where every band shared the same step): minGlobalGain tracks each band's
-// own worst-case line and requires the returned gg to clear every band's
-// bound, not just the globally loudest one.
-//
-// stepQ(...) is monotonically non-increasing in gg for any fixed extra, so
-// each band's worst-case quantized magnitude is itself monotonically
-// non-increasing in gg (the same reasoning TestQuantizeMonotone established
-// for Phase 3's uniform step), so whether gg clears every band's bound is
-// monotone in gg, and the smallest gg that clears every band is the largest of
-// the bands' own smallest gains, each found by a binary search (bandMinGain) in
-// eight probes instead of an upward scan of up to 256. The search is exact, not
-// approximate, because every float64 step of the per-band test is monotone in
-// gg: the Ldexp scaling in stepQ is exact, the multiply by bandMax >= 0 and
-// both Sqrt calls are correctly rounded, and the final add is too, and a
-// correctly rounded monotone operation never reverses an order.
-//
-// It returns 255 when no gg in 0..254 fits (including when gg = 255 itself
-// would not), so the search covers 0..254 only.
-//
-// Like quantizeBandGo, the bound check compares in float64 before any
-// int32 conversion, for the same overflow-avoidance reason.
-func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
-	var bandMax [39]float64
-	bandMaxima(xr, lay, &bandMax)
-	gg := 0
-	for sfb := range lay.nBands {
-		gg = max(gg, bandMinGain(bandMax[sfb], sf.bandExtraQuarters(sfb, lay)))
-	}
-	return gg
-}
-
-// bandMaxima writes each band's largest |xr| into bandMax.
-func bandMaxima(xr *[576]float64, lay *bandLayout, bandMax *[39]float64) {
-	i := 0
-	for sfb := range lay.nBands {
-		m := 0.0
-		end := i + lay.width[sfb]
-		for ; i < end; i++ {
-			if a := math.Abs(xr[i]); a > m {
-				m = a
-			}
-		}
-		bandMax[sfb] = m
-	}
-}
-
-// bandMinGain returns the smallest gg (0..254) at which a band whose largest
-// magnitude is bandMax and whose amplification is extra quarter-steps stays
-// within maxQuant, or 255 when none does. The band's test is monotone in gg
-// (see minGlobalGain), so the first gg that passes every band is the largest
-// of the bands' own first passing gains.
-func bandMinGain(bandMax float64, extra int) int {
-	// gg = 255 is returned whether or not it fits, so the search covers 0..254.
-	return sort.Search(255, func(gg int) bool {
-		is := stepQ((quantGainBase - gg) + extra)
-		t := bandMax * is
-		v := math.Sqrt(t * math.Sqrt(t))
-		return !(v+quantRounding > float64(maxQuant))
-	})
 }
 
 // noiseGranule measures quantization noise energy per band: for each band

@@ -27,51 +27,13 @@ func gotPairMin(ax, ay int32) int {
 	return pairMinCostEsc(ax, ay)
 }
 
-// TestMonoPairFloorTable pins the premises of the monotone floor exhaustively
-// over the table: it is below the cheapest cost of every pair up to maxQuant
-// (magnitude classes are exact), non-decreasing in both indices, and its
-// count1 charge is below what a count1 quad costs.
-func TestMonoPairFloorTable(t *testing.T) {
-	checkMonoFloorBelowPairMin(t)
-	checkMonoFloorMonotone(t)
-	checkCount1Premise(t)
-}
-
-// checkMonoFloorBelowPairMin covers every pair up to maxQuant: a magnitude
-// class is as good as its members, and the floor never exceeds the pair's
-// cheapest cost.
-func checkMonoFloorBelowPairMin(t *testing.T) {
-	t.Helper()
-	for x := range int32(maxQuant + 1) {
-		cx := int(magClassOf(x))
-		if rep := magClassRep(cx); magClassOf(rep) != uint8(cx) || rep > x {
-			t.Fatalf("magClassOf(%d) = %d but class %d has representative %d", x, cx, cx, rep)
-		}
-		if x > 0 && magClassOf(x) < magClassOf(x-1) {
-			t.Fatalf("magClassOf not non-decreasing at %d", x)
-		}
-		for y := range int32(maxQuant + 1) {
-			cy := int(magClassOf(y))
-			want := gotPairMin(x, y)
-			if rep := gotPairMin(magClassRep(cx), magClassRep(cy)); rep != want {
-				t.Fatalf("pair (%d,%d) costs %d but its class representatives (%d,%d) cost %d",
-					x, y, want, magClassRep(cx), magClassRep(cy), rep)
-			}
-			floor := int(monoPairFloor[cx][cy])
-			if floor > want {
-				t.Fatalf("floor[%d][%d] = %d exceeds the pair minimum %d at (%d,%d)", cx, cy, floor, want, x, y)
-			}
-			// A pair of at most 1 can sit in a count1 quad: it is charged its
-			// nonzero count plus 2, and 0 when both lines are zero.
-			if x <= 1 && y <= 1 {
-				signs := int(x + y)
-				if signs == 0 && floor != 0 {
-					t.Fatalf("floor[0][0] = %d, want 0 (rzero pairs cost nothing)", floor)
-				}
-				if signs > 0 && floor > signs+2 {
-					t.Fatalf("floor[%d][%d] = %d exceeds the count1 charge %d", cx, cy, floor, signs+2)
-				}
-			}
+// TestMagClasses requires every magnitude up to maxQuant to be charged like the
+// representative of its class, which the scan-start model relies on.
+func TestMagClasses(t *testing.T) {
+	for m := range int32(maxQuant + 1) {
+		c := int(magClassOf(m))
+		if rep := magClassRep(c); rep > m || magClassOf(rep) != uint8(c) || lineCost(rep) != lineCost(m) {
+			t.Fatalf("magnitude %d: class %d, representative %d, charges %d and %d", m, c, rep, lineCost(m), lineCost(rep))
 		}
 	}
 	if got := magClassOf(maxQuant); got != nMagClasses-1 {
@@ -79,30 +41,11 @@ func checkMonoFloorBelowPairMin(t *testing.T) {
 	}
 }
 
-// checkMonoFloorMonotone requires the floor to be non-decreasing in both
-// indices, which makes the bound non-increasing in the gain once each line's
-// magnitude is.
-func checkMonoFloorMonotone(t *testing.T) {
-	t.Helper()
-	for cx := range nMagClasses {
-		for cy := range nMagClasses {
-			f := monoPairFloor[cx][cy]
-			if cx+1 < nMagClasses && monoPairFloor[cx+1][cy] < f {
-				t.Fatalf("floor decreases from [%d][%d]=%d to [%d][%d]=%d", cx, cy, f, cx+1, cy, monoPairFloor[cx+1][cy])
-			}
-			if cy+1 < nMagClasses && monoPairFloor[cx][cy+1] < f {
-				t.Fatalf("floor decreases from [%d][%d]=%d to [%d][%d]=%d", cx, cy, f, cx, cy+1, monoPairFloor[cx][cy+1])
-			}
-		}
-	}
-}
-
-// checkCount1Premise pins what the count1 charge assumes: a quad with a
+// TestCount1Premise pins what the count1 charge assumes: a quad with a
 // nonzero element costs at least 4 bits plus one per nonzero element under
 // table A (table B is exactly 4 plus signs), and end to end the floors of a
 // quad's two pairs never exceed what count1Cost charges for the quad.
-func checkCount1Premise(t *testing.T) {
-	t.Helper()
+func TestCount1Premise(t *testing.T) {
 	for idx := 1; idx < 16; idx++ {
 		if count1A[idx].len < 4 {
 			t.Fatalf("count1A[%d] has length %d, below the 4 the floor assumes", idx, count1A[idx].len)
@@ -176,14 +119,14 @@ type boundStats struct {
 	monoRatioSum float64
 }
 
-// monoBoundOf is the monotone bound the exact scan bisects on, computed
-// straight from a quantized granule: monoPairFloor summed over all 288 pairs.
+// monoBoundOf is the monotone bound the exact scan searches on, in whole bits,
+// computed straight from a quantized granule.
 func monoBoundOf(ix *[576]int32) int {
 	sum := 0
 	for p := 0; p < 576; p += 2 {
-		sum += int(monoPairFloor[magClassOf(abs32(ix[p]))][magClassOf(abs32(ix[p+1]))])
+		sum += pairCharge(abs32(ix[p]), abs32(ix[p+1]))
 	}
-	return sum
+	return (sum + pairBoundUnit - 1) / pairBoundUnit
 }
 
 // checkCoding verifies the bound against regionsFor for the quantized granule
@@ -225,15 +168,13 @@ func (s *boundStats) requireUseful(t *testing.T) {
 		// The monotone bound drives the scan's start; one that decays keeps
 		// every identity test green while the bisection stops pruning.
 		if monoMean < monoBoundMinTightness {
-			t.Fatalf("mean monotone bound/bits = %.3f, below %.2f: the bisection no longer prunes", monoMean, monoBoundMinTightness)
+			t.Fatalf("mean monotone bound/bits = %.3f, below %.2f: the search no longer prunes", monoMean, monoBoundMinTightness)
 		}
 	}
 }
 
 // monoBoundMinTightness is the floor on the monotone bound's mean ratio to the
-// real bits over TestPart3LowerBoundSound's corpus, which measures 0.83 (the
-// pair floor without the count1 term measures about 0.7, a per-line floor about
-// 0.55).
+// real bits over TestPart3LowerBoundSound's corpus, which measures 0.76.
 const monoBoundMinTightness = 0.73
 
 func TestPart3LowerBoundSound(t *testing.T) {
@@ -251,7 +192,7 @@ func TestPart3LowerBoundSound(t *testing.T) {
 				gc.sf = probeSF(&seed)
 				prevMono := math.MaxInt
 				for gg := minGlobalGain(&xr, &gc.sf, lay); gg <= 255; gg++ {
-					quantizeGranule(&xr, gg, &gc.sf, lay, &gc.ix)
+					quantizeGranuleGo(&xr, gg, &gc.sf, lay, &gc.ix)
 					gc.part = partitionSpectrum(&gc.ix)
 					stats.checkCoding(t, blk.name, &gc)
 

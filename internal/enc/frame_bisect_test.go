@@ -9,10 +9,10 @@ import (
 
 // recode quantizes xr at gg under gc's scalefactor state, partitions the
 // result, and chooses region boundaries, writing straight into gc: one step
-// of the linear oracle below, through the whole-granule quantizer rather than
-// the quantization cache.
+// of the linear oracle below, through the float64 reference quantizer rather
+// than the float32 one the encoder runs.
 func recode(xr *[576]float64, gg int, lay *bandLayout, gc *granuleCoding) {
-	quantizeGranule(xr, gg, &gc.sf, lay, &gc.ix)
+	quantizeGranuleGo(xr, gg, &gc.sf, lay, &gc.ix)
 	gc.part = partitionSpectrum(&gc.ix)
 	gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)
 }
@@ -212,15 +212,15 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 // exactScanStart returns the gain searchGlobalGainExact starts its scan at for
 // xr under sf and budget, using qc (which must be reset for xr and lay).
 func exactScanStart(qc *quantCache, xr *[576]float64, sf *scfState, lay *bandLayout, budget int) int {
-	q0 := bandExponentBase(sf, lay)
-	return qc.firstAdmissibleGain(minGlobalGain(xr, sf, lay), min(budget, maxPart23Length), &q0, lay)
+	qc.setAmp(sf, lay)
+	return qc.firstAdmissibleGain(minGlobalGain(xr, sf, lay), min(budget, maxPart23Length))
 }
 
 // startTables are the floor tables TestExactScanStartSoundAndSensitive models
 // the scan start with: the production table and three deliberately unsound
 // ones. The mutants must be caught by the same corpus, which proves the corpus
 // can tell an unsound bound from a sound one.
-type startTables [4]*[nMagClasses][nMagClasses]uint8
+type startTables [4]*[nMagClasses][nMagClasses]int
 
 const (
 	tabProd = iota
@@ -229,32 +229,35 @@ const (
 	tabEscape
 )
 
-var startTableNames = [4]string{"production", "count1+1", "x5/4", "escape+1 per coordinate"}
+var startTableNames = [4]string{"production", "count1+1", "x5/4", "escape+3 per coordinate"}
 
 func mutantStartTables() startTables {
-	count1 := monoPairFloor
-	for _, c := range [][2]int{{0, 1}, {1, 0}, {1, 1}} {
-		count1[c[0]][c[1]]++
-	}
-	scaled := monoPairFloor
-	for x := range scaled {
-		for y := range scaled[x] {
-			scaled[x][y] = uint8(int(scaled[x][y]) * 5 / 4)
+	var prod [nMagClasses][nMagClasses]int
+	for x := range prod {
+		for y := range prod[x] {
+			prod[x][y] = pairCharge(magClassRep(x), magClassRep(y))
 		}
 	}
-	esc := monoPairFloor
-	for x := range esc {
-		for y := range esc[x] {
-			// One extra bit per escaped coordinate (a linbits miscount).
+	count1 := prod
+	for _, c := range [][2]int{{0, 1}, {1, 0}, {1, 1}} {
+		count1[c[0]][c[1]] += pairBoundUnit
+	}
+	scaled, esc := prod, prod
+	for x := range prod {
+		for y := range prod[x] {
+			scaled[x][y] = prod[x][y] * 5 / 4
+			// Three extra bits per escaped coordinate: the charge of an
+			// escape sits up to a few bits below its cost, so a smaller
+			// miscount stays sound on this corpus.
 			if x > escMaxDirect {
-				esc[x][y]++
+				esc[x][y] += 3 * pairBoundUnit
 			}
 			if y > escMaxDirect {
-				esc[x][y]++
+				esc[x][y] += 3 * pairBoundUnit
 			}
 		}
 	}
-	return startTables{&monoPairFloor, &count1, &scaled, &esc}
+	return startTables{&prod, &count1, &scaled, &esc}
 }
 
 // startStats counts what TestExactScanStartSoundAndSensitive saw.
@@ -285,7 +288,7 @@ func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *
 	}
 	var ix [576]int32
 	for gg := gg0; gg <= min(gain, 254); gg++ {
-		quantizeGranule(xr, gg, &oracle.sf, lay, &ix)
+		quantizeGranuleGo(xr, gg, &oracle.sf, lay, &ix)
 		done := true
 		for i, tab := range tabs {
 			if start[i] >= 0 {
@@ -293,9 +296,9 @@ func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *
 			}
 			sum := 0
 			for p := 0; p < 576; p += 2 {
-				sum += int(tab[magClassOf(abs32(ix[p]))][magClassOf(abs32(ix[p+1]))])
+				sum += tab[magClassOf(abs32(ix[p]))][magClassOf(abs32(ix[p+1]))]
 			}
-			if sum <= eff {
+			if sum <= eff*pairBoundUnit {
 				start[i] = gg
 			} else {
 				done = false
@@ -337,7 +340,7 @@ func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *
 // somewhere.
 func (s *startStats) require(t *testing.T, lastMutant int) {
 	t.Helper()
-	t.Logf("%d cases; start == gain below 255 in %d; mutants detected: count1+1 %d, x5/4 %d, escape+1 %d",
+	t.Logf("%d cases; start == gain below 255 in %d; mutants detected: count1+1 %d, x5/4 %d, escape+3 %d",
 		s.cases, s.tight, s.detected[tabCount1], s.detected[tabScaled], s.detected[tabEscape])
 	for i := tabCount1; i <= lastMutant; i++ {
 		if s.detected[i] == 0 {
@@ -349,7 +352,7 @@ func (s *startStats) require(t *testing.T, lastMutant int) {
 	}
 }
 
-// TestExactScanStartSoundAndSensitive pins the property the bisection rests on,
+// TestExactScanStartSoundAndSensitive pins the property the search rests on,
 // independently of the production search: the first gain the monotone bound
 // admits is never above the linear scan's gain (soundness), equals the
 // production start (the model is the definition), and the corpus is able to

@@ -69,9 +69,13 @@ the decoder's independently derived (minimp3/CC0) copies by the
 internal/dec `encx_` test suite, with no third-party encoder source
 consulted at any point.
 
-The quantizer's line loop runs through `f64.QuantizePow34Bands` from
-github.com/tphakala/simd (MIT, same author), a generic implementation of the
-ISO annex C power law, gated bit-identical against the in-repo reference.
+The quantizer (internal/enc/quantlines.go) is in-repo code: it evaluates the
+ISO annex C power law in float32 with an error bound worked out there, and its
+kernels are gated bit-identical against the in-repo reference. The 3/4 power it
+starts from runs through `f32.AbsPow34` from github.com/tphakala/simd (MIT, same
+author), a generic primitive. The pair costs of the gain search's lower bound
+(internal/enc/pairbound.go) were fitted to the project's own coded spectra under
+the costs of the Table B.7 codes.
 The filterbank's partial sums and matrixing and the long, start and stop block
 MDCT's inner products run through `f64.VecMat` from the same library, a
 generic row-vector times matrix product, with the ISO tables unchanged and the

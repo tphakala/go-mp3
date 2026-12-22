@@ -74,18 +74,17 @@ func regionsFor(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockTy
 }
 
 // codeGranule runs the inner rate loop for one granule-channel: starting at
-// minGlobalGain, it searches for the smallest global_gain whose
+// quantCache.minGain, it searches for the smallest global_gain whose
 // quantize + partition + chooseRegions coding fits ri.bits <= budgetBits,
 // falling back to gg 255 when none does (then the truncation fallback zeroes
 // lines from the top in sfb steps until it fits; bits reach 0 on an empty
 // spectrum, so it terminates).
 //
 // searchGlobalGainExact finds the exact smallest fitting gg, the finest
-// quantization within budget. It does not quantize every step from
-// minGlobalGain: a monotone lower bound on the Huffman bits (monoPairFloor)
-// lets it start at the first gain that could fit, and it serves quantization
-// from qc, so on frames that start far below their fitting gain it runs the
-// quantizer and the full coding at few of the steps.
+// quantization within budget. It does not quantize every step from there: a
+// monotone lower bound on the Huffman bits (pairBound) lets it start at the
+// first gain that could fit, so on frames that start far below their fitting
+// gain it runs the quantizer and the full coding at few of the steps.
 //
 // qc must have been reset for xr and lay (and stays valid only while xr is
 // unchanged): codeGranule panics otherwise. outerLoop resets it once per call
@@ -103,8 +102,8 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	qc.check(xr, lay)
 	qc.coded++
 
-	q0 := bandExponentBase(&gc.sf, lay)
-	gg := searchGlobalGainExact(qc, &q0, effBudget, qc.minGain(&gc.sf, lay), lay, gc)
+	qc.setAmp(&gc.sf, lay)
+	gg := searchGlobalGainExact(qc, effBudget, qc.minGain(lay), lay, gc)
 
 	for gc.ri.bits > effBudget && zeroTopSfb(&gc.ix, lay) {
 		gc.part = partitionSpectrum(&gc.ix)
@@ -115,30 +114,19 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	gc.part23Length = gc.part2Bits + gc.ri.bits
 }
 
-// bandExponentBase returns quantGainBase plus each band's extra quarter-steps
-// under sf: band b quantizes at exponent q0[b]-gg for global_gain gg, the
-// quantity quantCache is keyed by.
-func bandExponentBase(sf *scfState, lay *bandLayout) (q0 [39]int) {
-	for b := range lay.nBands {
-		q0[b] = quantGainBase + sf.bandExtraQuarters(b, lay)
-	}
-	return q0
-}
-
 // searchGlobalGainExact finds the smallest gg in [gg0, 255] whose coding fits
 // effBudget, else 255, and leaves gc holding that gg's complete coding (ix,
 // part and ri). It always lands on the finest quantization within budget. It
-// codes gg itself, so the caller need not have coded gg0 first; q0 is
-// codeGranule's per-band exponent base (quantGainBase plus the band's extra
-// quarter-steps).
+// codes gg itself, so the caller need not have coded gg0 first; qc holds the
+// lines scaled by gc.sf's amplifications (setAmp).
 //
-// The scan starts at the first gain the cache's monotone bit bound admits
-// (firstAdmissibleGain). Every gain below it has a bound over budget, hence
+// The scan starts at the first gain the monotone bit bound admits (pairBound,
+// firstAdmissibleGain). Every gain below it has a bound over budget, hence
 // cannot fit, so the first fitting gain is at or above the start and the scan
 // from there is the linear scan from gg0 with its provably failing prefix cut
 // off: same gg, same gc.
 //
-// Each step then quantizes and partitions from the cache and bounds the
+// Each step then quantizes and partitions the spectrum and bounds the
 // Huffman bits from below with part3LowerBound, a cheaper-than-coding and
 // tighter bound (it depends on the partition, which is why it cannot drive the
 // search); the scan evaluates it in two parts, bigValuesLowerBound and then
@@ -149,10 +137,11 @@ func bandExponentBase(sf *scfState, lay *bandLayout) (q0 [39]int) {
 // values after the count1 region, and chooseRegionsWithin stops costing
 // splits that cannot fit. gg 255 is never skipped and never capped: it takes
 // the uncapped regionsFor search.
-func searchGlobalGainExact(qc *quantCache, q0 *[39]int, effBudget, gg0 int, lay *bandLayout, gc *granuleCoding) int {
-	gg := qc.firstAdmissibleGain(gg0, effBudget, q0, lay)
+func searchGlobalGainExact(qc *quantCache, effBudget, gg0 int, lay *bandLayout, gc *granuleCoding) int {
+	gg := qc.firstAdmissibleGain(gg0, effBudget)
 	for {
-		qc.codeAt(gg, q0, lay, gc)
+		qc.quantizeAt(gg, lay, &gc.ix)
+		gc.part = partitionSpectrum(&gc.ix)
 		if gg == 255 {
 			gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)
 			return gg

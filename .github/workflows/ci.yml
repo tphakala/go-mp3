@@ -67,8 +67,8 @@ jobs:
       - run: go test . -run 'TestThroughputGate' -count=1 -p 1 -v -timeout 5m
         env:
           MP3_THROUGHPUT_GATE: '1'
-      # SIMD_DISABLE=all routes simd's quantizer, filterbank, MDCT, FFT stage and spreading kernels to its portable Go path, and on amd64 the encoder's own AVX2 kernels to their Go references; output must not change.
-      - run: go test ./internal/enc -run 'Golden|Quantize|Parity' -timeout 20m
+      # SIMD_DISABLE=all routes simd's line scaling, filterbank, MDCT, FFT stage and spreading kernels to its portable Go path, and on amd64 the encoder's own AVX2 kernels to their Go references; output must not change.
+      - run: go test ./internal/enc -run 'Golden|Quant|Parity' -timeout 20m
         env:
           SIMD_DISABLE: 'all'
 
@@ -78,13 +78,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both arches again: the noasm build drops the AVX2/NEON region-cost
-        # and prefix-cost kernels and the simd quantizer, filterbank, MDCT, FFT
-        # stage and spreading kernels for their pure-Go references, and the
-        # encoder goldens must stay bit-exact without the SIMD path just as
-        # they do with it. The same build drops the decoder's SSE2/NEON
-        # synthesis and DCT-II kernels, and the decoder's frozen hashes must
-        # hold without them.
+        # Both arches again: the noasm build drops the AVX2/NEON quantizer,
+        # pair-bound, region-cost and prefix-cost kernels and the simd line
+        # scaling, filterbank, MDCT, FFT stage and spreading kernels for their
+        # pure-Go references, and the encoder goldens must stay bit-exact
+        # without the SIMD path just as they do with it. The same build drops
+        # the decoder's SSE2/NEON synthesis and DCT-II kernels, and the
+        # decoder's frozen hashes must hold without them.
         # internal/enc and internal/dec are the only packages the tag changes,
         # so the suite is scoped to them.
         runner: [ubuntu-latest, ubuntu-24.04-arm]

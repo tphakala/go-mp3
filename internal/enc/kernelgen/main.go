@@ -27,10 +27,13 @@
 // method in kernel.go, a case in goform.go and in emitter.node, and its
 // instructions in x86.go and neon.go.
 //
-// The generator refuses (panics on) what it cannot translate faithfully: a
-// kernel that loads from an array it stores to, because loads may be repeated
-// and the last batch may recompute elements, and one with fewer elements than a
-// vector has lanes.
+// The generator refuses (panics on) four things it cannot translate: a load with
+// another step than 1, -1 or repeat4; a kernel that loads from an array it stores to, because loads may be repeated
+// and the last batch may recompute elements; one with fewer elements than a
+// vector has lanes; and one that reads a repeat4 table when its element count is
+// no multiple of four, because its last batch would start inside the table. It
+// does not see a missing or surplus reverse, which leaves the lanes of the
+// assembly forms in the wrong order; the comparison of step 3 does.
 package main
 
 import (

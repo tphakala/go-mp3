@@ -93,10 +93,14 @@ func (k *kernel) ref(name string, off, step int) ref {
 	panic(k.name + " has no parameter " + name)
 }
 
-// load is param[off + j*step], step being 1, -1 or repeat4. With -1 a vector
-// register holds the lanes in descending order of j; reverse turns that round
-// before the value meets one in ascending order or is stored.
+// load is param[off + j*step]; a step other than 1, -1 or repeat4 panics, as the
+// assembly forms have no instruction for it. With -1 a vector register holds the
+// lanes in descending order of j; reverse turns that round before the value
+// meets one in ascending order or is stored.
 func (k *kernel) load(param string, off, step int) *node {
+	if step != 1 && step != -1 && step != repeat4 {
+		panic(fmt.Sprintf("%s: load with step %d", k.name, step))
+	}
 	return k.push(&node{op: opLoad, ref: k.ref(param, off, step)})
 }
 
@@ -148,6 +152,9 @@ func (k *kernel) check(lanes int) {
 		}
 	}
 	for _, n := range k.nodes {
+		if n.op == opLoad && n.ref.step == repeat4 && k.n%4 != 0 {
+			panic(k.name + ": the last batch would start inside a repeated table")
+		}
 		if (n.op == opStore || n.op == opStore4) && loaded[n.ref.param] {
 			panic(k.name + ": loads from an array it stores to")
 		}

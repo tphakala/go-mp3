@@ -78,7 +78,7 @@ func (k *kernel) dct3(x []*node) []*node {
 	return y
 }
 
-// dct2x9 is the 9-point DCT-II with 8 multiplications and 2 halvings. It folds
+// dct2x9 is the 9-point DCT-II with 10 multiplications and 2 halvings. It folds
 // around x[4] and uses cos 20 = cos 40 + cos 80 and cos 10 = cos 50 + cos 70
 // (degrees) to share products between outputs 2, 4, 8 and 1, 5, 7.
 func (k *kernel) dct2x9(x []*node) []*node {

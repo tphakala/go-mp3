@@ -115,7 +115,8 @@ func aliasOut() *kernel {
 	k := newKernel("aliasOut", bands-1, arr("x", slots*mdctLn), arr("xr", slots*bands))
 	var y [2 * slots]*node // lines of subbands j and j+1
 	for i, c := range []float64{-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037} {
-		cs, ca := 1/math.Sqrt(1+c*c), c/math.Sqrt(1+c*c)
+		norm := math.Sqrt(1 + float64(c*c))
+		cs, ca := 1/norm, c/norm
 		u, d := k.load("x", i*mdctLn+1, 1), k.load("x", (17-i)*mdctLn, 1)
 		y[18+i] = k.sub(k.scale(u, cs), k.scale(d, ca))
 		y[17-i] = k.add(k.scale(u, ca), k.scale(d, cs))

@@ -82,6 +82,46 @@ func checkRegionCost(t *testing.T, ix *[576]int32, lay *bandLayout, bigValues in
 	}
 }
 
+// TestPairRowsMatchPairCost requires every column of pairRows, adjusted for every
+// class a range holding the pair can have, to be pairCost of the table it stands
+// for: the table itself, or the cheapest one of an escape family that codes the
+// class. A table that cannot code the class must be ruled out. The kernels and the
+// Go references read the same rows, so the parity tests cannot see a wrong cell.
+// It also requires pairMin to be the cheapest table's cost.
+func TestPairRowsMatchPairCost(t *testing.T) {
+	familyCost := func(first int, top, x, y int32) int {
+		best := impossibleCost
+		for _, bt := range bigTables[first : first+8] {
+			if tableTop(bt) >= top {
+				best = min(best, pairCost(bt, x, y))
+			}
+		}
+		return best
+	}
+	for i := range pairRows {
+		x, y := int32(i>>4), int32(i&15)
+		if got, want := int(pairMin[i]), classPairMin[x][y]; got != want {
+			t.Errorf("pair (%d,%d): pairMin = %d, want %d", x, y, got, want)
+		}
+		for c := max(x, y); c < nMagClasses; c++ {
+			top := magClassRep(int(c))
+			var want [16]int
+			for _, tab := range nonEscBigTables {
+				want[tab] = 0xffff
+				if tableTop(bigTables[tab]) >= top {
+					want[tab] = pairCost(bigTables[tab], x, y)
+				}
+			}
+			want[colFam16], want[colFam24] = familyCost(16, top, x, y), familyCost(24, top, x, y)
+			for col := range want {
+				if got := int(rangeAdjusts[c].bits(&pairRows[i], &[16]uint16{}, col)); got != want[col] {
+					t.Errorf("pair (%d,%d) in a range of class %d, column %d: %d bits, want %d", x, y, c, col, got, want[col])
+				}
+			}
+		}
+	}
+}
+
 // TestRegionCosts checks the region costs on random spectra whose magnitudes
 // span every table's range, over the encoder's layouts and over random ones
 // with 1 to 39 bands, some of them empty, with the big values ending anywhere.

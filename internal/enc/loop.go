@@ -248,11 +248,11 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // outerLoop runs the distortion-control loop for one granule-channel:
 // repeatedly it (a) picks scalefac_compress for the current scalefactor state
 // and runs the inner rate loop (codeGranule) within budget-part2, (b) measures
-// per-band noise against xmin, (c) ends at the best pass if the previous
-// iteration's amplification did not lower the noise of every band it raised,
-// (d) keeps the best pass seen so far (betterPass), and (e) amplifies every
-// fixable violator, re-expressing with preflag once all upper bands cover
-// pretab. It follows five rules.
+// per-band noise against xmin, (c) ends at the best pass if the noise of a band
+// the previous iteration marked for the futility check did not fall, (d) keeps
+// the best pass seen so far (betterPass), and (e) amplifies every fixable
+// violator, re-expressing with preflag once all upper bands cover pretab. It
+// follows five rules.
 //
 // Batch: every iteration amplifies all the bands that carry a scalefactor,
 // have noise above their threshold and are not marked unfixable
@@ -263,21 +263,24 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // the pass just judged, meets its threshold, or to its cap when none does
 // (exactSteps).
 //
-// Futility: a pass is futile when any band the previous iteration amplified
-// did not strictly lower its noise. A band can anchor minGlobalGain: raising
-// it raises the minimum global gain by the same amount, so its own noise
-// cannot fall while every other band's can only worsen. A futile pass ends
-// the loop at the best pass and is never kept itself. Keeping it would let
-// betterPass, which counts only noise above xmin, trade the coded detail of
-// bands below their threshold for less excess in the amplified ones.
+// Futility: a pass is futile when any band the previous iteration marked for
+// the check did not strictly lower its noise: every band it raised by
+// scalefactor steps, and after a scalefac_scale switch the bands named under
+// Rungs. A band can anchor minGlobalGain: raising it raises the minimum global
+// gain by the same amount, so its own noise cannot fall while every other
+// band's can only worsen. A futile pass ends the loop at the best pass and is
+// never kept itself. Keeping it would let betterPass, which counts only noise
+// above xmin, trade the coded detail of bands below their threshold for less
+// excess in the amplified ones.
 //
 // Rungs: when a batch band sits at its slen cap and scalefac_scale is still
 // 0, the iteration does only the scalefac_scale switch (ceil halving of every
 // scalefactor), and checks for futility only the batch bands with an odd
 // scalefactor, whose amplification the switch raised. On a short granule, a
 // window holding a batch band at its cap gets one subblock_gain step
-// (escalateSubblockGain) and nothing else that iteration; a batch band at its
-// cap with no rung left becomes unfixable.
+// (escalateSubblockGain) and nothing else that iteration, and its bands are
+// not marked for the futility check; a batch band at its cap with no rung left
+// becomes unfixable.
 //
 // Patience: the loop stops once loopPatience iterations in a row found no new
 // best pass. The check runs before the amplification, so nothing is amplified
@@ -318,8 +321,8 @@ func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLay
 	var bestExcess, bestRatio float64
 	var bestOver, bestIter int // bestIter is 0 until a pass is kept
 
-	// pending marks the bands the previous iteration amplified, pendingNoise
-	// their noise just before; this iteration checks them.
+	// pending marks the bands whose noise this iteration checks, pendingNoise
+	// their noise in the previous pass.
 	var pending [39]bool
 	var pendingNoise [39]float64
 

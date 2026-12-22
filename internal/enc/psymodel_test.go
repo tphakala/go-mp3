@@ -675,13 +675,13 @@ func TestPsyScaleHeadroom(t *testing.T) {
 	smallest := math.Inf(1)
 	for _, v := range [][]float32{p.energy[:], p.e[:], p.history[repL].nb[p.history[repL].last][:]} {
 		for _, x := range v {
-			if x > 0 {
-				smallest = min(smallest, float64(x))
+			if x != 0 {
+				smallest = min(smallest, float64(x)) // NaN if x is
 			}
 		}
 	}
-	if smallest < 0x1p-80 || math.IsInf(smallest, 0) {
-		t.Errorf("smallest positive value 2^%.1f, want at least 2^-80", math.Log2(smallest))
+	if !(smallest >= 0x1p-80) || p.energy[64] == 0 {
+		t.Errorf("smallest positive value 2^%.1f and tone energy %g, want at least 2^-80 and a tone", math.Log2(smallest), p.energy[64])
 	}
 	t.Logf("smallest positive value 2^%.1f", math.Log2(smallest))
 }

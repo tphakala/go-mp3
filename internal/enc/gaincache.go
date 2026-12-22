@@ -145,9 +145,9 @@ func (c *quantCache) check(xr *[576]float64, lay *bandLayout) {
 }
 
 // quantizeAt quantizes the spectrum at gg, under the amplifications setAmp was
-// last given, into ix. A line the float32 rule cannot decide is rare (one to
-// three granules in a hundred have one), so the bands are then redone one by
-// one.
+// last given, into ix. A line the float32 rule cannot decide is rare (a few
+// passes in a hundred meet one, up to about one in eight on tonal signals at 320
+// kbps), so the bands are then redone one by one.
 func (c *quantCache) quantizeAt(gg int, ix *[576]int32) {
 	step := expStepHi[quantGainBase-gg-qMin]
 	if !quantizeLines(ix[:], c.y[:], c.sgn[:], step) {

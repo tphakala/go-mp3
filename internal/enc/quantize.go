@@ -201,14 +201,7 @@ func quantizeBandGo(dst []int32, src []float64, is float64) {
 // stepQ((gg-quantGainBase)-extra) is the exact inverse of the step that
 // produced ix: pow43[|ix[i]|]*that inverse is the dequantized magnitude the
 // decoder would reconstruct at this gg and sf, not an approximation. Each
-// band's sum is bandNoise, which loopSpectrum.noiseOf also uses.
-//
-// The dequant-error arithmetic (pow43 lookup, difference, square, running
-// sum) is FMA-blocked: float64(diff*diff) forces the squared difference to
-// round to float64 before the running sum's addition, so the result is
-// bit-identical on amd64 and arm64 regardless of whether the compiler would
-// otherwise fuse the multiply-add (see quantGainBase's doc comment, and the
-// package's determinism rule, for why this matters).
+// band's sum is bandNoise, so no magnitude in ix may exceed maxQuant.
 func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *bandLayout, noise *[39]float64) {
 	i := 0
 	for sfb := range lay.nBands {
@@ -219,17 +212,46 @@ func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *b
 	}
 }
 
-// bandNoise is one band's term of noiseGranule: the summed squared difference
-// between |xr| and the dequantized magnitude pow43[|ix|]*inv, in line order.
-// The two float64 conversions are the FMA blocks described above.
-func bandNoise(xr []float64, ix []int32, inv float64) float64 {
-	sum := 0.0
-	for i, x := range xr {
-		dequant := float64(pow43[abs32(ix[i])] * inv)
-		diff := math.Abs(x) - dequant
-		sum += float64(diff * diff)
+// bandNoiseGo is one band's term of noiseGranule: the summed squared difference
+// between |xr| and the dequantized magnitude pow43[|ix|]*inv, for a finite inv. It
+// is the reference for the kernels. No quantizer returns a magnitude above
+// maxQuant: this panics on one, and the kernels take it for maxQuant.
+//
+// Line i goes into partial sum i%4 and the four are added as (0+2)+(1+3), the
+// order the kernels' lanes produce. Both products are converted to float64 before
+// they are subtracted or added, which keeps the compiler from fusing them, so the
+// result is bit-identical on amd64 and arm64 (see quantGainBase's doc comment and
+// the package's determinism rule).
+//
+// This order rounds differently from a sum in line order, which the encoder used
+// before, by about 1e-16 of the noise. The noise only steers comparisons in the
+// rate loop, so the output could change where one is that close. That it does not
+// is measured, not proven: the goldens, the hash list of tools/speed and 852
+// streams (712 on arm64) came out byte-identical in both orders.
+func bandNoiseGo(xr []float64, ix []int32, inv float64) float64 {
+	term := func(x float64, q int32) float64 {
+		diff := math.Abs(x) - float64(pow43[abs32(q)]*inv)
+		return float64(diff * diff)
 	}
-	return sum
+	var s0, s1, s2, s3 float64
+	i := 0
+	for ; i+4 <= len(xr); i += 4 {
+		x, q := (*[4]float64)(xr[i:]), (*[4]int32)(ix[i:])
+		s0 += term(x[0], q[0])
+		s1 += term(x[1], q[1])
+		s2 += term(x[2], q[2])
+		s3 += term(x[3], q[3])
+	}
+	if i < len(xr) {
+		s0 += term(xr[i], ix[i])
+	}
+	if i+1 < len(xr) {
+		s1 += term(xr[i+1], ix[i+1])
+	}
+	if i+2 < len(xr) {
+		s2 += term(xr[i+2], ix[i+2])
+	}
+	return (s0 + s2) + (s1 + s3)
 }
 
 // spectrumPartition is the rzero/count1/big-values split of a quantized
@@ -261,11 +283,9 @@ func partitionSpectrum(ix *[576]int32) spectrumPartition {
 	return spectrumPartition{bigValues: i / 2, count1: count1}
 }
 
-// abs32 is the int32 absolute value used by partitionSpectrum's quad scan
-// and noiseGranule's pow43 lookup.
+// abs32 is the int32 absolute value. It does not branch, since the signs of
+// quantized lines are as good as random.
 func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
+	sign := v >> 31
+	return (v ^ sign) - sign
 }

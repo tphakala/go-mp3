@@ -153,7 +153,7 @@ task check               # build, vet, golangci-lint, test (must be green before
 task test                # go test ./... -timeout 20m (the suite is compute-heavy)
 task lint
 go test -tags noasm ./internal/enc ./internal/dec -timeout 20m      # pure-Go fallback, as CI runs it
-SIMD_DISABLE=all go test ./internal/enc -run 'Golden|Quant|Parity'   # simd's portable paths, as CI runs it
+SIMD_DISABLE=all go test ./internal/enc -run 'Golden|Quant|Parity|Dispatch'   # simd's portable paths, as CI runs it
 go test ./internal/dec -run '^$' -fuzz '^FuzzDecodeFrame$' -fuzztime 60s   # one target and one package per run
 task diff                # vectors + oracle build + dumps + oracle/conformance tests
 task compat              # ffmpeg/mpg123 compat grid, pcm gapless cross-check and the sample-level ffmpeg cross-decode of go-mp3's own streams, as CI runs it (fails if either is missing)

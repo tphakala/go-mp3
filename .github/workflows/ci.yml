@@ -68,7 +68,7 @@ jobs:
         env:
           MP3_THROUGHPUT_GATE: '1'
       # SIMD_DISABLE=all routes simd's line scaling, filterbank, MDCT, FFT stage and spreading kernels to its portable Go path, and on amd64 the encoder's own AVX2 kernels to their Go references; output must not change.
-      - run: go test ./internal/enc -run 'Golden|Quant|Parity' -timeout 20m
+      - run: go test ./internal/enc -run 'Golden|Quant|Parity|Dispatch' -timeout 20m
         env:
           SIMD_DISABLE: 'all'
 

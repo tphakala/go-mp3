@@ -6,9 +6,9 @@ on:
 
 env:
   GO_VERSION: '1.27'
-  # Pinned to match the local toolchain (golangci-lint 2.15.0) so git hooks,
+  # Pinned to match the local toolchain (golangci-lint 2.16.0) so git hooks,
   # `task lint`, and CI all run the identical linter version.
-  GOLANGCI_LINT_VERSION: 'v2.15.0'
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
 
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
       # tools/quality/testdata/baseline.json. It needs no external binary
       # (go-mp3 encode plus this repo's pcm decode only), so it runs here rather
       # than in the compat job, and on both arches: the metrics differ
-      # cross-arch only at the ~1e-13 level, far under the dB tolerances, so the
+      # cross-arch only at the ~1e-12 level, far under the dB tolerances, so the
       # amd64-frozen baseline gates arm64 too. A quality-tuning PR refreshes the
       # baseline deliberately.
       # Do not add -run or -skip to this step or narrow its package list: the

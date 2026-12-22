@@ -135,8 +135,20 @@ func TestInterruptedRefSetupIsInterrupted(t *testing.T) {
 	setInterruptGrace(t, time.Minute)            // the cancel below must land in it, however slow the host
 	time.AfterFunc(200*time.Millisecond, cancel) // well after the fake has exited
 	var out, errb bytes.Buffer
-	if code := run(ctx, []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", path}, &out, &errb); code != exitInterrupted {
+	if code := run(ctx, []string{flagRef, flagFFmpeg, bin, flagSecs, "1", flagBitrates, "64", path}, &out, &errb); code != exitInterrupted {
 		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errb.String())
+	}
+}
+
+// An ffmpeg without libmp3lame stays a setup error when nothing interrupts the
+// run.
+func TestFailedRefSetupIsSetupError(t *testing.T) {
+	bin := writeFFmpeg(t, t.TempDir(), "echo aac")
+	path := sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5)
+	var out, errb bytes.Buffer
+	code := run(t.Context(), []string{flagRef, flagFFmpeg, bin, flagSecs, "1", flagBitrates, "64", path}, &out, &errb)
+	if code != exitSetup || !strings.Contains(errb.String(), "without libmp3lame") {
+		t.Errorf("exit %d, want %d and a missing encoder\nstderr: %s", code, exitSetup, errb.String())
 	}
 }
 
@@ -171,7 +183,7 @@ func TestInterruptedLastCaseKeepsJSON(t *testing.T) {
 	var out bytes.Buffer
 	setInterruptGrace(t, time.Minute) // the cancel must land in it, however slow the host
 	errw := &cancelOnFailure{cancel: cancel}
-	args := []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", flagJSON, jsonPath, path}
+	args := []string{flagRef, flagFFmpeg, bin, flagSecs, "1", flagBitrates, "64", flagJSON, jsonPath, path}
 	if code := run(ctx, args, &out, errw); code != exitInterrupted {
 		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errw.String())
 	}

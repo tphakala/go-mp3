@@ -23,6 +23,7 @@ const (
 	flagJSON     = "-json"
 	flagRuns     = "-runs"
 	flagRef      = "-ref"
+	flagFFmpeg   = "-ffmpeg"
 	fileA        = "a.wav"
 )
 

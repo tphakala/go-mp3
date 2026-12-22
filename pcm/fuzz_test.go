@@ -12,16 +12,13 @@ import (
 	"github.com/tphakala/go-mp3/internal/tag/tagtest"
 )
 
-// fuzzFixturePaths returns every fixture under testdata/fixtures, mirroring
-// internal/dec's fixturePathsF, so the pcm fuzz corpus seeds from the same
-// real MP3 streams. It includes the two corrupt_* fixtures (unlike
-// replayFixtures): this fuzz target only asserts no panic and no hang, so a
-// resync/strict-decode divergence from a clean decode is irrelevant here.
-func fuzzFixturePaths(f *testing.F) []string {
-	f.Helper()
-	matches, err := filepath.Glob(filepath.Join("..", "testdata", "fixtures", "*.mp3"))
+// fixturePaths returns every fixture under testdata/fixtures, including the two
+// corrupt_* ones (unlike replayFixtures).
+func fixturePaths(tb testing.TB) []string {
+	tb.Helper()
+	matches, err := filepath.Glob(filepath.Join(fixturesDir, "*.mp3"))
 	if err != nil {
-		f.Fatalf("globbing fixtures: %v", err)
+		tb.Fatalf("globbing fixtures: %v", err)
 	}
 	return matches
 }
@@ -54,7 +51,7 @@ const maxFuzzOutputBytes = 16 << 20 // 16 MiB
 // negative and would panic a later make/index inside the harness itself,
 // not the code under test; this target has no such derived value.
 func FuzzStreamDecode(f *testing.F) {
-	for _, fx := range fuzzFixturePaths(f) {
+	for _, fx := range fixturePaths(f) {
 		data, err := os.ReadFile(fx)
 		if err != nil {
 			f.Fatalf("reading %s: %v", fx, err)

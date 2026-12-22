@@ -15,47 +15,34 @@ import (
 
 // The throughput gate measures encode speed as a realtime factor (seconds of
 // audio per second of wall time) on a few deterministic programs and fails
-// when one falls under its floor. An encoder slower than realtime cannot keep
-// up with live capture, and nothing else in CI measures speed: the test suite
-// uses short clips under a long timeout and the quality gate measures quality
-// only. It runs in its own CI step (MP3_THROUGHPUT_GATE=1, `go test . -run
-// TestThroughputGate -p 1`) so no other package's tests compete for CPU.
+// when one falls under its floor. Nothing else in CI measures speed: the test
+// suite uses short clips under a long timeout and the quality gate measures
+// quality only. It runs in its own CI step (MP3_THROUGHPUT_GATE=1, `go test .
+// -run TestThroughputGate -p 1`) so no other package's tests compete for CPU.
+//
+// Each floor is half the slowest factor its program reached on the CI runners,
+// rounded down, so the encoder keeps a 2x margin on a slow runner. Measured
+// over 13 CI runs in December 2026 (slowest and median, 3 s of audio):
+//
+//	program      amd64          arm64
+//	tonal        67.3x  95.9x   68.5x  69.4x
+//	tone+noise   42.5x  50.8x   42.9x  43.2x
+//	transient    45.0x  60.6x   46.1x  46.5x
+//	noise 32k    38.8x  44.6x   39.3x  39.6x
+//	pink mono    83.5x 106.7x   85.4x  86.4x
+//
+// Slower hardware can run below a floor without anything being wrong. When a
+// change moves the encoder's speed on purpose, take new factors from the CI
+// logs (the step logs every program's) and apply the same rule.
 
 const (
-	throughputAudioSeconds = 3
+	// throughputAudioSeconds makes one timed run last 140 ms to 310 ms on the
+	// slowest runner measured, so a scheduler stall of a tenth of a second
+	// does not use up the 2x margin.
+	throughputAudioSeconds = 12
 	// throughputAttempts is the number of tries per program; a program passes
 	// when any attempt meets its floor, which damps shared-runner noise.
 	throughputAttempts = 2
-)
-
-// Realtime-factor floors, chosen from measurements of the rate-control search
-// this encoder used at 95f79ed, on real hardware, 3 s programs, run one at a
-// time (nuc7: amd64; rpi5: Cortex-A76 arm64); the current outer loop runs far
-// above them (README, "Encoder speed"):
-//
-//	program      nuc7    rpi5
-//	tonal        21.9x   12.0x
-//	tone+noise    0.38x   0.16x
-//	transient     1.21x   0.54x
-//	noise 32k     0.33x   0.13x
-//
-// The floors were set so a healthy encoder kept at least 2x margin over a floor
-// on a noisy 2-vCPU runner, and the programs that search was slow on missed
-// their floor by at least 2x:
-//   - floorTonal: 3x left 4x margin to rpi5 (12x) and 7x to nuc7.
-//   - floorDense: 1x is the live-capture bound (slower than realtime cannot
-//     keep up). Tone+noise and noise missed it by 2.6x or more on nuc7 and
-//     6x or more on rpi5.
-//   - floorTransient: 2.5x. Transient was the lightest dense program (1.21x
-//     on nuc7), so a 1x floor would have passed there; 2.5x missed by 2.1x on
-//     nuc7 and 4.6x on rpi5.
-//
-// Every program of the current outer loop runs more than 10x above its floor,
-// so the floors now catch only a large slowdown.
-const (
-	floorTonal     = 3.0
-	floorDense     = 1.0
-	floorTransient = 2.5
 )
 
 type throughputProgram struct {
@@ -73,25 +60,25 @@ func throughputPrograms() []throughputProgram {
 			name:  "tonal_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genTonal,
-			floor: floorTonal,
+			floor: 33,
 		},
 		{
 			name:  "tone_noise_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genToneNoise,
-			floor: floorDense,
+			floor: 21,
 		},
 		{
 			name:  "transient_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genTransient,
-			floor: floorTransient,
+			floor: 22,
 		},
 		{
 			name:  "noise_stereo_32k_48000",
 			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000},
 			gen:   genNoise,
-			floor: floorDense,
+			floor: 19,
 		},
 		{
 			// Dense mono at a low rate: the rate loop dominates, as on loud
@@ -99,7 +86,7 @@ func throughputPrograms() []throughputProgram {
 			name:  "pink_noise_mono_64k_48000",
 			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 1, Bitrate: 64000},
 			gen:   genPinkNoise,
-			floor: floorDense,
+			floor: 41,
 		},
 	}
 }

@@ -6,6 +6,30 @@
     {
       "program": "multitone",
       "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 59.30304660281736,
+      "band_snr": 63.63676669727425,
+      "seg_snr": 35,
+      "lsd": 29.092145965894236,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "multitone",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 67.92604983244544,
+      "band_snr": 75.51675538883069,
+      "seg_snr": 35,
+      "lsd": 13.708725962768703,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "multitone",
+      "sample_rate": 44100,
       "kbps": 128,
       "lag": 1057,
       "snr": 69.83643194426045,
@@ -24,6 +48,30 @@
       "band_snr": 77.73125035510178,
       "seg_snr": 35,
       "lsd": 9.193091694173953,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "pink-noise",
+      "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 9.438920947617873,
+      "band_snr": 10.592555728491593,
+      "seg_snr": 9.494028607578803,
+      "lsd": 6.07145705342032,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "pink-noise",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 10.59928169974896,
+      "band_snr": 11.755961169776292,
+      "seg_snr": 11.36771710411677,
+      "lsd": 5.130975504360242,
       "pre_echo": null,
       "pre_echo_events": 0
     },
@@ -54,6 +102,30 @@
     {
       "program": "tone-click",
       "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 10.63500164363128,
+      "band_snr": 11.1088916499681,
+      "seg_snr": 17.00570834020591,
+      "lsd": 12.13071234733583,
+      "pre_echo": -14.855793102413928,
+      "pre_echo_events": 18
+    },
+    {
+      "program": "tone-click",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 14.830639918082827,
+      "band_snr": 15.348220603564577,
+      "seg_snr": 19.16787795957135,
+      "lsd": 11.070950728474783,
+      "pre_echo": -15.96537416751968,
+      "pre_echo_events": 18
+    },
+    {
+      "program": "tone-click",
+      "sample_rate": 44100,
       "kbps": 128,
       "lag": 1057,
       "snr": 18.725727285805963,
@@ -74,6 +146,30 @@
       "lsd": 4.359960422594884,
       "pre_echo": -44.254736803709456,
       "pre_echo_events": 18
+    },
+    {
+      "program": "bird-chirps",
+      "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 41.3232162705891,
+      "band_snr": 41.1267325970035,
+      "seg_snr": 32.28679939929835,
+      "lsd": 12.37689816807768,
+      "pre_echo": -67.44916794877538,
+      "pre_echo_events": 7
+    },
+    {
+      "program": "bird-chirps",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 50.98915926344443,
+      "band_snr": 50.96590734982498,
+      "seg_snr": 34.42815242514645,
+      "lsd": 4.989748124356562,
+      "pre_echo": -71.26845245920708,
+      "pre_echo_events": 7
     },
     {
       "program": "bird-chirps",
@@ -102,6 +198,30 @@
     {
       "program": "stereo-decorrelated",
       "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 46.525993738800544,
+      "band_snr": 47.836688701321464,
+      "seg_snr": 34.971846200127594,
+      "lsd": 30.00262726706498,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-decorrelated",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 54.46893558853098,
+      "band_snr": 59.684831234572954,
+      "seg_snr": 35,
+      "lsd": 29.725190035399272,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-decorrelated",
+      "sample_rate": 44100,
       "kbps": 128,
       "lag": 1057,
       "snr": 57.93998144727449,
@@ -120,6 +240,54 @@
       "band_snr": 76.37305534281285,
       "seg_snr": 35,
       "lsd": 9.253933728516383,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-near-identical",
+      "sample_rate": 44100,
+      "kbps": 64,
+      "lag": 1057,
+      "snr": 23.112567533364967,
+      "band_snr": 23.516195938765307,
+      "seg_snr": 22.557470064942336,
+      "lsd": 20.039132259461073,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-near-identical",
+      "sample_rate": 44100,
+      "kbps": 96,
+      "lag": 1057,
+      "snr": 27.74788576056136,
+      "band_snr": 28.14795874562639,
+      "seg_snr": 27.3275507666147,
+      "lsd": 15.585166684103328,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-near-identical",
+      "sample_rate": 44100,
+      "kbps": 128,
+      "lag": 1057,
+      "snr": 31.578709982345245,
+      "band_snr": 32.07627739015558,
+      "seg_snr": 30.868153146333857,
+      "lsd": 15.203531301861132,
+      "pre_echo": null,
+      "pre_echo_events": 0
+    },
+    {
+      "program": "stereo-near-identical",
+      "sample_rate": 44100,
+      "kbps": 320,
+      "lag": 1057,
+      "snr": 49.70851274924635,
+      "band_snr": 52.44204188107528,
+      "seg_snr": 34.782888010357766,
+      "lsd": 3.7734224846033584,
       "pre_echo": null,
       "pre_echo_events": 0
     }

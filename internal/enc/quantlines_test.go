@@ -173,8 +173,8 @@ func boundaryLine(m, q, ulps int) float64 {
 
 // TestReportedLinesAreRedone plants lines float32 cannot decide, within a few
 // float64 steps of a rounding boundary, and requires every user of
-// quantizeLines to return what quantizeBandGo gives. Such lines are too rare in
-// audio and in random spectra for the oracle tests to depend on them.
+// quantizeLines to return what quantizeBandGo gives. The oracle tests meet such
+// lines only by chance.
 func TestReportedLinesAreRedone(t *testing.T) {
 	seed := uint64(23)
 	r := func(n int) int { return int(testsignal.LCG(&seed) * float64(n)) }

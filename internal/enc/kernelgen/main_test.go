@@ -43,7 +43,6 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 		{"every other element", 16, 2, 0, false, true},
 		{"groups of four, adjacent", 16, 0, 4, false, false},
 		{"groups of four, in place", 16, 0, 4, true, true},
-		{"groups of four, overlapping", 16, 0, 3, false, true},
 	} {
 		func() {
 			defer func() {

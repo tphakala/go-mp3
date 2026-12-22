@@ -2,12 +2,6 @@
 
 #include "textflag.h"
 
-DATA quantHiC<>(SB)/4, $0xbdc1bda3
-GLOBL quantHiC<>(SB), RODATA|NOPTR, $4
-DATA quantTopC<>(SB)/4, $0x46003900
-GLOBL quantTopC<>(SB), RODATA|NOPTR, $4
-DATA quantKeepC<>(SB)/4, $0x3f7fffe0
-GLOBL quantKeepC<>(SB), RODATA|NOPTR, $4
 DATA minusHalf<>(SB)/4, $0xbf000000
 GLOBL minusHalf<>(SB), RODATA|NOPTR, $4
 
@@ -18,9 +12,9 @@ TEXT ·quantLinesAVX2(SB), NOSPLIT, $0-41
 	MOVQ sgn+16(FP), DX
 	MOVQ n+24(FP), CX
 	VBROADCASTSS step+32(FP), Y15
-	VBROADCASTSS quantHiC<>(SB), Y14
-	VBROADCASTSS quantTopC<>(SB), Y13
-	VBROADCASTSS quantKeepC<>(SB), Y12
+	VBROADCASTSS ·quantConsts+0(SB), Y14
+	VBROADCASTSS ·quantConsts+8(SB), Y13
+	VBROADCASTSS ·quantConsts+12(SB), Y12
 	VBROADCASTSS minusHalf<>(SB), Y10
 	VPXOR Y11, Y11, Y11
 	SUBQ $16, CX

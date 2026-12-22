@@ -20,7 +20,7 @@ import "math"
 // the power above and N the float64 value quantizeBandGo truncates, which is
 // V + quantRounding to within 5*2^-53*(V+1), far less than the slack below.
 //
-//  1. The product p with gainStepHi. float32(|x|), the two square roots and the
+//  1. The product p with expStepHi. float32(|x|), the two square roots and the
 //     product in absPow34 add 0.75u, 0.5u, u and 0.5u of relative error, ampStep
 //     and its product u each, the gain step's rounding and its product u each:
 //     6.75u. The step is widened by 9u, so V*(1+2.2u) <= p <= V*(1+15.8u).
@@ -33,8 +33,8 @@ import "math"
 //     step 2, N - 0.5 >= n - 0.5 + 31u*s - 16.9u*V - 0.9u. Here s >= 0.5 and
 //     V < s + 0.1, so the last three terms sum to more than 0, and n <= N < n+1.
 //  5. Where quantTop cuts s, N is above maxQuant and quantizeBandGo clamps too.
-//  6. Where the product in absPow34 underflows, |x| < 2^-84 and V < 0.5 at every
-//     exponent the encoder forms: N < 1 and n = 0.
+//  6. Where a product underflows float32, V < 0.5 at every exponent the encoder
+//     forms (in absPow34 that takes |x| < 2^-84), so N < 1 and n = 0.
 //
 // TestQuantLinesExact walks the boundaries.
 const (
@@ -58,38 +58,32 @@ const (
 	stepMargin = 9 * 0x1p-24
 )
 
-// pow2Sixteenth returns 2^(n/16) to within a unit in the last place. The two
-// square roots are correctly rounded and Ldexp is exact, so it is the same on
-// every architecture.
-func pow2Sixteenth(n int) float64 {
-	return math.Ldexp(math.Sqrt(math.Sqrt(stepQ(n&15))), n>>4)
-}
-
+// The powers of two come from pexp2, exact in its argument here and far closer
+// than the slack in the proof, and are the same on every architecture.
 var (
 	// ampStep[e] is 2^(3e/16), what e quarter-steps of amplification multiply
 	// the 3/4 power of a line by.
 	ampStep = func() (t [maxExtraQuarters + 1]float32) {
 		for e := range t {
-			t[e] = float32(pow2Sixteenth(3 * e))
+			t[e] = float32(pexp2(float64(3*e) / 16))
 		}
 		return t
 	}()
 
-	// gainStepHi[gg] and gainStepLo[gg] are 2^(3*(quantGainBase-gg)/16), a hair
-	// too large for quantizeLines and a hair too small for pairBound.
-	gainStepHi, gainStepLo = func() (hi, lo [256]float32) {
-		for gg := range hi {
-			s := pow2Sixteenth(3 * (quantGainBase - gg))
-			hi[gg], lo[gg] = float32(s*(1+stepMargin)), float32(s*(1-stepMargin))
-		}
-		return hi, lo
-	}()
-
-	// expStepHi[k] is gainStepHi for the exponent q = k + qMin, for a band
-	// quantized from unamplified lines (quantCache.bandNoiseAt).
+	// expStepHi[k] is 2^(3q/16) for the exponent q = k + qMin, a hair too large,
+	// for quantizeLines.
 	expStepHi = func() (t [qSpan]float32) {
 		for k := range t {
-			t[k] = float32(pow2Sixteenth(3*(k+qMin)) * (1 + stepMargin))
+			t[k] = float32(pexp2(float64(3*(k+qMin))/16) * (1 + stepMargin))
+		}
+		return t
+	}()
+
+	// gainStepLo[gg] is 2^(3*(quantGainBase-gg)/16), a hair too small, for
+	// pairBound.
+	gainStepLo = func() (t [256]float32) {
+		for gg := range t {
+			t[gg] = float32(pexp2(float64(3*(quantGainBase-gg))/16) * (1 - stepMargin))
 		}
 		return t
 	}()

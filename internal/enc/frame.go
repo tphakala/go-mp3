@@ -102,8 +102,8 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	qc.check(xr, lay)
 	qc.coded++
 
-	qc.setAmp(&gc.sf, lay)
-	gg := searchGlobalGainExact(qc, effBudget, qc.minGain(lay), lay, gc)
+	qc.setAmp(&gc.sf)
+	gg := searchGlobalGainExact(qc, effBudget, lay, gc)
 
 	for gc.ri.bits > effBudget && zeroTopSfb(&gc.ix, lay) {
 		gc.part = partitionSpectrum(&gc.ix)
@@ -114,16 +114,15 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 	gc.part23Length = gc.part2Bits + gc.ri.bits
 }
 
-// searchGlobalGainExact finds the smallest gg in [gg0, 255] whose coding fits
-// effBudget, else 255, and leaves gc holding that gg's complete coding (ix,
-// part and ri). It always lands on the finest quantization within budget. It
-// codes gg itself, so the caller need not have coded gg0 first; qc holds the
-// lines scaled by gc.sf's amplifications (setAmp).
+// searchGlobalGainExact finds the smallest gg in [qc.minGain, 255] whose coding
+// fits effBudget, else 255, and leaves gc holding that gg's complete coding (ix,
+// part and ri). It always lands on the finest quantization within budget. qc
+// holds the lines scaled by gc.sf's amplifications (setAmp).
 //
 // The scan starts at the first gain the monotone bit bound admits (pairBound,
 // firstAdmissibleGain). Every gain below it has a bound over budget, hence
 // cannot fit, so the first fitting gain is at or above the start and the scan
-// from there is the linear scan from gg0 with its provably failing prefix cut
+// from there is the linear scan from minGain with its provably failing prefix cut
 // off: same gg, same gc.
 //
 // Each step then quantizes and partitions the spectrum and bounds the
@@ -137,10 +136,10 @@ func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleC
 // values after the count1 region, and chooseRegionsWithin stops costing
 // splits that cannot fit. gg 255 is never skipped and never capped: it takes
 // the uncapped regionsFor search.
-func searchGlobalGainExact(qc *quantCache, effBudget, gg0 int, lay *bandLayout, gc *granuleCoding) int {
-	gg := qc.firstAdmissibleGain(gg0, effBudget)
+func searchGlobalGainExact(qc *quantCache, effBudget int, lay *bandLayout, gc *granuleCoding) int {
+	gg := qc.firstAdmissibleGain(effBudget)
 	for {
-		qc.quantizeAt(gg, lay, &gc.ix)
+		qc.quantizeAt(gg, &gc.ix)
 		gc.part = partitionSpectrum(&gc.ix)
 		if gg == 255 {
 			gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)

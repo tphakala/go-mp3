@@ -29,15 +29,9 @@ func maxExponent(m float64) int {
 	if m*stepQ(top) <= fitMax {
 		return top
 	}
-	// The largest exponent with 2^(q/4) <= fitMax/m, plus one: the division
-	// rounds, so the exact test decides, starting a step above the estimate.
-	frac, exp := math.Frexp(fitMax / m)
-	q := 4*(exp-1) + 1
-	for _, s := range pow2Quarter[1:] {
-		if 2*frac >= s {
-			q++
-		}
-	}
+	// fitMax/m < 2^exp, so the answer is below 4*exp, by a few steps at most.
+	_, exp := math.Frexp(fitMax / m)
+	q := 4 * exp
 	for q >= qMin && m*stepQ(q) > fitMax {
 		q--
 	}
@@ -90,7 +84,7 @@ type quantCache struct {
 	row [maxBandWidth]int32 // bandNoiseAt's lines
 }
 
-// maxBandWidth is the widest coding band of any layout (32 kHz long band 20).
+// maxBandWidth is the widest coding band of any layout (48 kHz long band 21).
 const maxBandWidth = 192
 
 // reset binds the cache to xr and lay and prepares the spectrum. It keeps hint.
@@ -115,8 +109,8 @@ func (c *quantCache) reset(xr *[576]float64, lay *bandLayout) {
 // setAmp scales y for sf's amplifications. Across the iterations of one
 // outer-loop call the state changes in some bands at a time, so only the bands
 // whose amplification moved are scaled again, always from x34.
-func (c *quantCache) setAmp(sf *scfState, lay *bandLayout) {
-	off := 0
+func (c *quantCache) setAmp(sf *scfState) {
+	lay, off := c.lay, 0
 	for b := range lay.nBands {
 		w := lay.width[b]
 		if e := sf.bandExtraQuarters(b, lay); e != c.amp[b] {
@@ -129,9 +123,9 @@ func (c *quantCache) setAmp(sf *scfState, lay *bandLayout) {
 
 // minGain returns the smallest gain that keeps every line within maxQuant under
 // the amplifications setAmp was last given, or 255 when none does.
-func (c *quantCache) minGain(lay *bandLayout) int {
+func (c *quantCache) minGain() int {
 	gg := 0
-	for b := range lay.nBands {
+	for b := range c.lay.nBands {
 		gg = max(gg, quantGainBase+c.amp[b]-c.qMax[b])
 	}
 	return min(gg, 255)
@@ -147,21 +141,29 @@ func (c *quantCache) check(xr *[576]float64, lay *bandLayout) {
 }
 
 // quantizeAt quantizes the spectrum at gg, under the amplifications setAmp was
-// last given, into ix. A line the float32 rule cannot decide is rare (about one
-// granule in a hundred has one), so the bands are then redone one by one, and
-// those that hold such a line in float64.
-func (c *quantCache) quantizeAt(gg int, lay *bandLayout, ix *[576]int32) {
-	step := gainStepHi[gg]
+// last given, into ix. A line the float32 rule cannot decide is rare (one to
+// three granules in a hundred have one), so the bands are then redone one by
+// one.
+func (c *quantCache) quantizeAt(gg int, ix *[576]int32) {
+	step := expStepHi[quantGainBase-gg-qMin]
 	if !quantizeLines(ix[:], c.y[:], c.sgn[:], step) {
 		return
 	}
 	off := 0
-	for b := range lay.nBands {
-		end := off + lay.width[b]
-		if quantizeLines(ix[off:end], c.y[off:end], c.sgn[off:end], step) {
-			quantizeBandGo(ix[off:end], c.xr[off:end], stepQ(quantGainBase-gg+c.amp[b]))
-		}
+	for b := range c.lay.nBands {
+		end := off + c.lay.width[b]
+		c.quantizeBand(ix[off:end], c.y[off:end], off, step, quantGainBase-gg+c.amp[b])
 		off = end
+	}
+}
+
+// quantizeBand writes into dst the lines of xr from off on, quantized at
+// exponent q: from their scaled 3/4 powers y at step, and in float64 when one of
+// them is too close to a rounding boundary for that.
+func (c *quantCache) quantizeBand(dst []int32, y []float32, off int, step float32, q int) {
+	end := off + len(dst)
+	if quantizeLines(dst, y, c.sgn[off:end], step) {
+		quantizeBandGo(dst, c.xr[off:end], stepQ(q))
 	}
 }
 
@@ -197,9 +199,7 @@ func (c *quantCache) bandNoiseAt(b, off, w, k int) float64 {
 	n, ok := c.rowNoiseHit(b, k)
 	if !ok {
 		row, end := c.row[:w], off+w
-		if quantizeLines(row, c.x34[off:end], c.sgn[off:end], expStepHi[k]) {
-			quantizeBandGo(row, c.xr[off:end], stepQ(k+qMin))
-		}
+		c.quantizeBand(row, c.x34[off:end], off, expStepHi[k], k+qMin)
 		n = c.keepNoise(b, k, bandNoise(c.xr[off:end], row, stepQ(-(k+qMin))))
 	}
 	return n
@@ -231,12 +231,12 @@ func (c *quantCache) noiseFor(xr *[576]float64, gc *granuleCoding, lay *bandLayo
 	}
 }
 
-// firstAdmissibleGain returns the smallest gg in [gg0, 254] whose pairBound is
-// within effBudget bits, else 255, for the amplifications setAmp was last
-// given. No gain below it can fit: a coding costs at least the bound. gg0 must
-// be at least minGain, below which the bound's magnitudes are out of range.
-func (c *quantCache) firstAdmissibleGain(gg0, effBudget int) int {
-	c.hint = firstWithin(gg0, c.hint, effBudget*pairBoundUnit, func(gg int) int {
+// firstAdmissibleGain returns the smallest gg in [minGain, 254] whose pairBound
+// is within effBudget bits, else 255, for the amplifications setAmp was last
+// given. No gain from minGain up to it can fit: a coding costs at least the
+// bound.
+func (c *quantCache) firstAdmissibleGain(effBudget int) int {
+	c.hint = firstWithin(c.minGain(), c.hint, effBudget*pairBoundUnit, func(gg int) int {
 		return pairBound(&c.y, gainStepLo[gg])
 	})
 	return c.hint

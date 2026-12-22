@@ -8,10 +8,11 @@ TEXT ·pairBoundNEON(SB), NOSPLIT, $0-32
 	FMOVS step+8(FP), F31
 	VDUP V31.S[0], V31.S4
 	MOVD tab+16(FP), R2
-	MOVW $0xbdc1bda9, R9 // quantLo
-	VDUP R9, V30.S4
-	MOVW $0x4b000000, R9 // roundBase
-	VDUP R9, V28.S4
+	MOVD $·quantConsts(SB), R9
+	FMOVS 4(R9), F30 // quantLo
+	VDUP V30.S[0], V30.S4
+	FMOVS 16(R9), F28 // roundBase
+	VDUP V28.S[0], V28.S4
 	VLD1 (R2), [V20.B16, V21.B16, V22.B16, V23.B16]
 	VMOVI $3, V27.B16
 	VMOVI $15, V26.B16

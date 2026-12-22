@@ -6,11 +6,6 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// pairCharge is what the pair bound counts for the magnitudes (x, y).
-func pairCharge(x, y int32) int {
-	return int(pairSmall[min(x, 3)<<2|min(y, 3)]) + lineCost(x) + lineCost(y)
-}
-
 // TestPairBoundTables checks over every pair of magnitudes the two properties
 // the bound rests on: a pair is charged at most what it can cost in any region
 // (its cheapest table among the big values, half of its count1 quad, nothing
@@ -41,7 +36,7 @@ func TestPairBoundTables(t *testing.T) {
 // gain from minGain up. The kernels' contract starts there.
 func checkPairBound(t *testing.T, qc *quantCache, lay *bandLayout) {
 	t.Helper()
-	for gg := qc.minGain(lay); gg < 255; gg++ {
+	for gg := qc.minGain(); gg < 255; gg++ {
 		if got, want := pairBound(&qc.y, gainStepLo[gg]), pairBoundGo(&qc.y, gainStepLo[gg]); got != want {
 			t.Fatalf("gain %d: pairBound = %d, reference %d", gg, got, want)
 		}
@@ -56,7 +51,7 @@ func TestPairBoundParity(t *testing.T) {
 		xr := probeSpectrum(&seed, i%4, (float64(testsignal.LCG(&seed)*3)+0.01)*30000)
 		sf := randomScfState(&seed, lay)
 		qc.reset(&xr, lay)
-		qc.setAmp(&sf, lay)
+		qc.setAmp(&sf)
 		checkPairBound(t, qc, lay)
 	}
 }
@@ -74,7 +69,7 @@ func FuzzPairBoundParity(f *testing.F) {
 		sf := randomScfState(&seed, lay)
 		qc := new(quantCache)
 		qc.reset(&xr, lay)
-		qc.setAmp(&sf, lay)
+		qc.setAmp(&sf)
 		checkPairBound(t, qc, lay)
 	})
 }

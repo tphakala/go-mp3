@@ -78,8 +78,8 @@ func TestQuantCacheCheckPanics(t *testing.T) {
 func boundCurve(xr *[576]float64, sf *scfState, lay *bandLayout) (gg0 int, curve [255]int) {
 	qc := new(quantCache)
 	qc.reset(xr, lay)
-	qc.setAmp(sf, lay)
-	gg0 = qc.minGain(lay)
+	qc.setAmp(sf)
+	gg0 = qc.minGain()
 	for gg := gg0; gg < len(curve); gg++ {
 		curve[gg] = pairBound(&qc.y, gainStepLo[gg])
 	}

@@ -230,11 +230,11 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 	step := 2 * (sf.scalefacScale + 1)
 	e := sf.bandExtraQuarters(b, lay)
 	for d := 1; d < lim; d++ {
-		ed := e + d*step
-		if ed > gg-quantGainBase+qc.qMax[b] {
+		q := quantGainBase + e + d*step - gg
+		if q > qc.qMax[b] {
 			break
 		}
-		if qc.bandNoiseAt(b, off, w, quantGainBase+ed-gg-qMin) <= xmin {
+		if qc.bandNoiseAt(b, off, w, q-qMin) <= xmin {
 			return d
 		}
 	}
@@ -262,7 +262,7 @@ func exactSteps(qc *quantCache, b, off, w int, sf *scfState, lay *bandLayout, gg
 // Futility: a pass is futile when any band the previous iteration marked for
 // the check did not strictly lower its noise: every band it raised by
 // scalefactor steps, and after a scalefac_scale switch the bands named under
-// Rungs. A band can anchor minGlobalGain: raising it raises the minimum global
+// Rungs. A band can anchor quantCache.minGain: raising it raises the minimum global
 // gain by the same amount, so its own noise cannot fall while every other
 // band's can only worsen. A futile pass ends the loop at the best pass and is
 // never kept itself. Keeping it would let betterPass, which counts only noise

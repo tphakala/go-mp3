@@ -554,7 +554,7 @@ func BenchmarkQuantizeAt(b *testing.B) {
 	var ix [576]int32
 	b.ReportAllocs()
 	for b.Loop() {
-		qc.quantizeAt(quantGainBase, lay, &ix)
+		qc.quantizeAt(quantGainBase, &ix)
 	}
 }
 
@@ -570,42 +570,6 @@ func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, 
 		quantizeBandGo(ix[i:end], xr[i:end], is)
 		i = end
 	}
-}
-
-// minGlobalGain returns the smallest gg (0..255) that keeps every amplified
-// line's quantized magnitude within maxQuant under sf, scanning per band
-// with that band's own worst-case |xr|. bandExtraQuarters can vary the
-// effective step from band to band, so the single loudest line in the whole
-// spectrum no longer determines the bound by itself (as it did in Phase 3,
-// where every band shared the same step): minGlobalGain tracks each band's
-// own worst-case line and requires the returned gg to clear every band's
-// bound, not just the globally loudest one.
-//
-// stepQ(...) is monotonically non-increasing in gg for any fixed extra, so
-// each band's worst-case quantized magnitude is itself monotonically
-// non-increasing in gg (the same reasoning TestQuantizeMonotone established
-// for Phase 3's uniform step), so whether gg clears every band's bound is
-// monotone in gg, and the smallest gg that clears every band is the largest of
-// the bands' own smallest gains, each found by a binary search (bandMinGain) in
-// eight probes instead of an upward scan of up to 256. The search is exact, not
-// approximate, because every float64 step of the per-band test is monotone in
-// gg: the Ldexp scaling in stepQ is exact, the multiply by bandMax >= 0 and
-// both Sqrt calls are correctly rounded, and the final add is too, and a
-// correctly rounded monotone operation never reverses an order.
-//
-// It returns 255 when no gg in 0..254 fits (including when gg = 255 itself
-// would not), so the search covers 0..254 only.
-//
-// Like quantizeBandGo, the bound check compares in float64 before any
-// int32 conversion, for the same overflow-avoidance reason.
-func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
-	var bandMax [39]float64
-	bandMaxima(xr, lay, &bandMax)
-	gg := 0
-	for sfb := range lay.nBands {
-		gg = max(gg, bandMinGain(bandMax[sfb], sf.bandExtraQuarters(sfb, lay)))
-	}
-	return gg
 }
 
 // bandMaxima writes each band's largest |xr| into bandMax.
@@ -625,9 +589,8 @@ func bandMaxima(xr *[576]float64, lay *bandLayout, bandMax *[39]float64) {
 
 // bandMinGain returns the smallest gg (0..254) at which a band whose largest
 // magnitude is bandMax and whose amplification is extra quarter-steps stays
-// within maxQuant, or 255 when none does. The band's test is monotone in gg
-// (see minGlobalGain), so the first gg that passes every band is the largest
-// of the bands' own first passing gains.
+// within maxQuant, or 255 when none does. Every step of the test is monotone in
+// gg, so a binary search finds it.
 func bandMinGain(bandMax float64, extra int) int {
 	// gg = 255 is returned whether or not it fits, so the search covers 0..254.
 	return sort.Search(255, func(gg int) bool {
@@ -638,19 +601,12 @@ func bandMinGain(bandMax float64, extra int) int {
 	})
 }
 
-// minGlobalGainScan is the upward linear scan minGlobalGain replaced with a
-// binary search, kept as the oracle: the smallest gg in 0..255 whose every
-// band fits, 255 when none does.
-func minGlobalGainScan(xr *[576]float64, sf *scfState, lay *bandLayout) int {
+// minGlobalGain is the oracle for quantCache.minGain, a linear scan: the
+// smallest gg in 0..255 at which every band's largest line stays within
+// maxQuant under sf, 255 when none does.
+func minGlobalGain(xr *[576]float64, sf *scfState, lay *bandLayout) int {
 	var bandMax [39]float64
-	i := 0
-	for sfb := range lay.nBands {
-		m := 0.0
-		for end := i + lay.width[sfb]; i < end; i++ {
-			m = max(m, math.Abs(xr[i]))
-		}
-		bandMax[sfb] = m
-	}
+	bandMaxima(xr, lay, &bandMax)
 	for gg := range 256 {
 		fits := true
 		for sfb := range lay.nBands {
@@ -689,25 +645,21 @@ func randomScfState(seed *uint64, lay *bandLayout) scfState {
 	return sf
 }
 
-// TestMinGlobalGainMatchesScan requires the binary search to return exactly
-// what the upward scan does, over all six layouts, random scalefactor states
-// and log-uniform spectra, plus spectra whose loudest line sits a few ulps
-// either side of one band's fit threshold at a random gg. The cache's
-// minGain must agree on every one of them, across a sequence of
+// TestMinGainMatchesScan requires quantCache.minGain to return exactly what the
+// linear scan does, over all six layouts, random scalefactor states and
+// log-uniform spectra, plus spectra whose loudest line sits a few ulps either
+// side of one band's fit threshold at a random gg, across a sequence of
 // scalefactor states served from one reset, and across spectra that change in
 // place at one address (check resets the cache for each new content).
-func TestMinGlobalGainMatchesScan(t *testing.T) {
+func TestMinGainMatchesScan(t *testing.T) {
 	var seed uint64 = 99
 	qc := new(quantCache)
 	check := func(name string, xr *[576]float64, sf *scfState, lay *bandLayout) {
 		t.Helper()
-		want := minGlobalGainScan(xr, sf, lay)
-		if got := minGlobalGain(xr, sf, lay); got != want {
-			t.Fatalf("%s (short=%v nBands=%d): minGlobalGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
-		}
+		want := minGlobalGain(xr, sf, lay)
 		qc.reset(xr, lay)
-		qc.setAmp(sf, lay)
-		if got := qc.minGain(lay); got != want {
+		qc.setAmp(sf)
+		if got := qc.minGain(); got != want {
 			t.Fatalf("%s (short=%v nBands=%d): minGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
 		}
 	}
@@ -718,9 +670,9 @@ func TestMinGlobalGainMatchesScan(t *testing.T) {
 		qc.reset(xr, lay)
 		for round := range 2 {
 			for i := range states {
-				want := minGlobalGainScan(xr, &states[i], lay)
-				qc.setAmp(&states[i], lay)
-				if got := qc.minGain(lay); got != want {
+				want := minGlobalGain(xr, &states[i], lay)
+				qc.setAmp(&states[i])
+				if got := qc.minGain(); got != want {
 					t.Fatalf("%s (short=%v nBands=%d) round %d state %d: minGain = %d, scan = %d", name, lay.short, lay.nBands, round, i, got, want)
 				}
 			}
@@ -778,10 +730,10 @@ func TestMinGlobalGainMatchesScan(t *testing.T) {
 	}
 }
 
-// TestMinGlobalGainEdges pins the cases the search's upper bound decides:
+// TestMinGainEdges pins the cases the gain range's upper end decides:
 // nothing in 0..254 fits (255 comes back whether or not 255 fits), only gg 255
 // fits, and an empty layout.
-func TestMinGlobalGainEdges(t *testing.T) {
+func TestMinGainEdges(t *testing.T) {
 	lay := &layoutLong[0]
 	var sf scfState
 	spectrum := func(v float64) *[576]float64 {
@@ -805,15 +757,12 @@ func TestMinGlobalGainEdges(t *testing.T) {
 	}
 	qc := new(quantCache)
 	for _, c := range cases {
-		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
-			t.Errorf("%s: minGlobalGain = %d, want %d", c.name, got, c.want)
-		}
 		qc.reset(c.xr, c.lay)
-		qc.setAmp(&sf, c.lay)
-		if got := qc.minGain(c.lay); got != c.want {
+		qc.setAmp(&sf)
+		if got := qc.minGain(); got != c.want {
 			t.Errorf("%s: minGain = %d, want %d", c.name, got, c.want)
 		}
-		if got := minGlobalGainScan(c.xr, &sf, c.lay); got != c.want {
+		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
 			t.Errorf("%s: oracle scan = %d, want %d (test case is wrong)", c.name, got, c.want)
 		}
 	}

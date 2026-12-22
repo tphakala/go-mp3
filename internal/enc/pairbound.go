@@ -33,6 +33,11 @@ func lineCost(m int32) int {
 	return c
 }
 
+// pairCharge is what the bound counts for a pair with the magnitudes x and y.
+func pairCharge(x, y int32) int {
+	return int(pairSmall[min(x, 3)<<2|min(y, 3)]) + lineCost(x) + lineCost(y)
+}
+
 // boundMag returns a magnitude that is at most the quantizer's for a line
 // whose product with gainStepLo is p, and never rises as p falls. By the error
 // count in quantlines.go p is at most V*(1-2.2u) and quantLo is 0.49u low, more
@@ -45,8 +50,7 @@ func boundMag(p float32) int32 {
 // 16, which is nearly every pair: pairBoundGo reads it in one load.
 var pairDirect = func() (t [256]uint8) {
 	for i := range t {
-		x, y := int32(i>>4), int32(i&15)
-		t[i] = uint8(int(pairSmall[min(x, 3)<<2|min(y, 3)]) + lineCost(x) + lineCost(y))
+		t[i] = uint8(pairCharge(int32(i>>4), int32(i&15)))
 	}
 	return t
 }()
@@ -66,7 +70,7 @@ func pairBoundGo(y *[576]float32, step float32) int {
 			sum += int(pairDirect[uint8(a<<4|b)])
 			continue
 		}
-		sum += int(pairSmall[min(a, 3)<<2|min(b, 3)]) + lineCost(a) + lineCost(b)
+		sum += pairCharge(a, b)
 	}
 	return sum
 }

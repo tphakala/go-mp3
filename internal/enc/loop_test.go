@@ -657,8 +657,8 @@ func TestExactSteps(t *testing.T) {
 		r := func(n int) int { return int(testsignal.LCG(&s) * float64(n)) }
 		for range 8 {
 			sf := randomScfState(&s, lay)
-			qc.setAmp(&sf, lay)
-			gmin := qc.minGain(lay)
+			qc.setAmp(&sf)
+			gmin := qc.minGain()
 			if gmin > 254 {
 				continue
 			}

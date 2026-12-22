@@ -205,15 +205,15 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 	// The identity above would hold trivially if the bound never admitted a
 	// later start than minGlobalGain; require the pruning to actually fire.
 	if pruned < total/2 {
-		t.Fatalf("the scan start was pruned in only %d of %d cases; the sweep no longer exercises the bisection", pruned, total)
+		t.Fatalf("the scan start was pruned in only %d of %d cases; the sweep no longer exercises the search", pruned, total)
 	}
 }
 
 // exactScanStart returns the gain searchGlobalGainExact starts its scan at for
 // xr under sf and budget, using qc (which must be reset for xr and lay).
 func exactScanStart(qc *quantCache, xr *[576]float64, sf *scfState, lay *bandLayout, budget int) int {
-	qc.setAmp(sf, lay)
-	return qc.firstAdmissibleGain(minGlobalGain(xr, sf, lay), min(budget, maxPart23Length))
+	qc.setAmp(sf)
+	return qc.firstAdmissibleGain(min(budget, maxPart23Length))
 }
 
 // startTables are the floor tables TestExactScanStartSoundAndSensitive models
@@ -270,7 +270,7 @@ type startStats struct {
 // check codes one case through the frozen linear oracle and compares the
 // scan-start model of every table against the oracle's gain. The model is a
 // linear scan over test-side quantization, independent of the production
-// cache and bisection; it needs no monotonicity.
+// cache and search; it needs no monotonicity.
 func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *[576]float64, sf *scfState, blockType int, lay *bandLayout, budget int, ctx string) {
 	t.Helper()
 	var oracle granuleCoding

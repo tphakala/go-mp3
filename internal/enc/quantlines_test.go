@@ -27,7 +27,7 @@ func TestQuantLinesExact(t *testing.T) {
 		scaleLines(y[:], x34[:], ampStep[extra])
 		var want, got [2]int32
 		quantizeBandGo(want[:], src[:], stepQ(q))
-		unsure = quantizeLinesGo(got[:], y[:], sgn[:], gainStepHi[gg])
+		unsure = quantizeLinesGo(got[:], y[:], sgn[:], expStepHi[quantGainBase-gg-qMin])
 		if !unsure && got != want {
 			t.Fatalf("x=%v gg=%d extra=%d: %d, float64 rule %d", x, gg, extra, got[0], want[0])
 		}
@@ -41,12 +41,12 @@ func TestQuantLinesExact(t *testing.T) {
 	}
 	for range 400_000 {
 		gg, extra := r(256), r(maxExtraQuarters+1)
-		scale := stepQ(quantGainBase - gg + extra)
+		q := quantGainBase - gg + extra
 		m := 1 + r(20)
 		if r(2) == 0 {
 			m = 1 + r(maxQuant+2)
 		}
-		x := math.Pow(float64(m)-quantRounding, 4.0/3) / scale
+		x := boundaryLine(m, q, 0)
 		x *= 1 + float64(float64(r(4001)-2000)*offsets[r(len(offsets))])
 		if r(2) == 0 {
 			x = -x
@@ -55,7 +55,7 @@ func TestQuantLinesExact(t *testing.T) {
 
 		// A line anywhere within the first few hundred steps.
 		v := float64(testsignal.LCG(&seed)) * float64(int(1)<<r(9))
-		if check(v/scale, gg, extra) {
+		if check(v/stepQ(q), gg, extra) {
 			reported++
 		}
 		lines++
@@ -120,7 +120,7 @@ func TestQuantLinesParity(t *testing.T) {
 	for n := 1; n <= 576; n++ {
 		y, sgn := quantLinesInput(&seed)
 		checkQuantLines(t, &y, &sgn, int(testsignal.LCG(&seed)*float64(577-n)), n, 1)
-		checkQuantLines(t, &y, &sgn, 0, n, gainStepHi[int(testsignal.LCG(&seed)*256)])
+		checkQuantLines(t, &y, &sgn, 0, n, expStepHi[int(testsignal.LCG(&seed)*qSpan)])
 	}
 }
 
@@ -198,12 +198,12 @@ func TestReportedLinesAreRedone(t *testing.T) {
 			off += lay.width[b]
 		}
 		qc.reset(&xr, lay)
-		qc.setAmp(&sf, lay)
+		qc.setAmp(&sf)
 		var got, want [576]int32
-		if quantizeLines(got[:], qc.y[:], qc.sgn[:], gainStepHi[gg]) {
+		if quantizeLines(got[:], qc.y[:], qc.sgn[:], expStepHi[quantGainBase-gg-qMin]) {
 			reported++
 		}
-		qc.quantizeAt(gg, lay, &got)
+		qc.quantizeAt(gg, &got)
 		quantizeGranuleGo(&xr, gg, &sf, lay, &want)
 		if got != want {
 			t.Fatalf("trial %d gain %d: quantizeAt differs from quantizeBandGo", trial, gg)
@@ -232,11 +232,11 @@ func TestQuantCacheResetDropsAmplification(t *testing.T) {
 	a, b := probeSpectrum(&seed, 0, 3000), probeSpectrum(&seed, 1, 3000)
 	used, fresh := new(quantCache), new(quantCache)
 	used.reset(&a, lay)
-	used.setAmp(&sf, lay)
+	used.setAmp(&sf)
 	used.reset(&b, lay)
-	used.setAmp(&sf, lay)
+	used.setAmp(&sf)
 	fresh.reset(&b, lay)
-	fresh.setAmp(&sf, lay)
+	fresh.setAmp(&sf)
 	if used.y != fresh.y {
 		t.Fatal("the second spectrum's lines are not scaled")
 	}

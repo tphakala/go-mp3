@@ -22,15 +22,13 @@ DATA pbW15<>+8(SB)/8, $0x000f000f000f000f
 DATA pbW15<>+16(SB)/8, $0x000f000f000f000f
 DATA pbW15<>+24(SB)/8, $0x000f000f000f000f
 GLOBL pbW15<>(SB), RODATA|NOPTR, $32
-DATA quantLoC<>(SB)/4, $0xbdc1bda9
-GLOBL quantLoC<>(SB), RODATA|NOPTR, $4
 
 // func pairBoundAVX2(y *[576]float32, step float32, tab *[4][16]uint8) int
 TEXT ·pairBoundAVX2(SB), NOSPLIT, $0-32
 	MOVQ y+0(FP), SI
 	MOVQ tab+16(FP), DX
 	VBROADCASTSS step+8(FP), Y15
-	VBROADCASTSS quantLoC<>(SB), Y14
+	VBROADCASTSS ·quantConsts+4(SB), Y14
 	VBROADCASTI128 (DX), Y13
 	VBROADCASTI128 16(DX), Y12
 	VMOVDQU pbC3<>(SB), Y11

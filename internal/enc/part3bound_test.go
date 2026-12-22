@@ -166,7 +166,7 @@ func (s *boundStats) requireUseful(t *testing.T) {
 		monoMean := s.monoRatioSum / float64(s.codings)
 		t.Logf("mean monotone bound/bits = %.3f", monoMean)
 		// The monotone bound drives the scan's start; one that decays keeps
-		// every identity test green while the bisection stops pruning.
+		// every identity test green while the search stops pruning.
 		if monoMean < monoBoundMinTightness {
 			t.Fatalf("mean monotone bound/bits = %.3f, below %.2f: the search no longer prunes", monoMean, monoBoundMinTightness)
 		}

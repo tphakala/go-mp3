@@ -10,14 +10,15 @@ TEXT ·quantLinesNEON(SB), NOSPLIT, $0-41
 	MOVD n+24(FP), R3
 	FMOVS step+32(FP), F31
 	VDUP V31.S[0], V31.S4
-	MOVW $0xbdc1bda3, R9 // quantHi
-	VDUP R9, V30.S4
-	MOVW $0x46003900, R9 // quantTop
-	VDUP R9, V29.S4
-	MOVW $0x4b000000, R9 // roundBase
-	VDUP R9, V28.S4
-	MOVW $0x3f7fffe0, R9 // quantKeep
-	VDUP R9, V27.S4
+	MOVD $·quantConsts(SB), R9
+	FMOVS 0(R9), F30 // quantHi
+	VDUP V30.S[0], V30.S4
+	FMOVS 8(R9), F29 // quantTop
+	VDUP V29.S[0], V29.S4
+	FMOVS 12(R9), F27 // quantKeep
+	VDUP V27.S[0], V27.S4
+	FMOVS 16(R9), F28 // roundBase
+	VDUP V28.S[0], V28.S4
 	MOVW $0xbf000000, R9
 	VDUP R9, V26.S4
 	VEOR V24.B16, V24.B16, V24.B16

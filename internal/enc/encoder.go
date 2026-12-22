@@ -1295,7 +1295,7 @@ func diagAtCap(sf *scfState, lay *bandLayout) [39]bool {
 // whose amplification does not lower its noise, as the cross-package
 // diagnostic SetDiagHookPin exposes. diagAtCap alone
 // is NOT sufficient here, since a band can be genuinely floor-bound (its
-// minGlobalGain-pinning line prevents any noise reduction) without its
+// minGain-pinning line prevents any noise reduction) without its
 // scalefactor ever reaching the structural cap, exactly the scenario
 // the outer loop's futility rule exists to catch.
 //

@@ -204,7 +204,7 @@ func randomPartitionLayout(seed *uint64) *bandLayout {
 
 // TestPrefixCostRejectsBadLayout requires a panic, on every build, for layouts
 // the kernels cannot take: nBands above 39 (or negative), and a last pair
-// boundary beyond the 288 pairs of a granule. Where a kernel is linked the dispatcher
+// boundary beyond the 288 pairs of a granule (or negative). Where a kernel is linked the dispatcher
 // must panic before it runs; elsewhere the Go reference does through its
 // bounds checks.
 func TestPrefixCostRejectsBadLayout(t *testing.T) {
@@ -216,6 +216,7 @@ func TestPrefixCostRejectsBadLayout(t *testing.T) {
 		{"nBands 40", 40, 0},
 		{"nBands negative", -1, 0},
 		{"pb[nBands] beyond ix", 22, 289},
+		{"pb[nBands] negative", 22, -1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

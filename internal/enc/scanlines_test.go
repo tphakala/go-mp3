@@ -77,20 +77,20 @@ func FuzzScanLinesParity(f *testing.F) {
 // at and with the big values ending where the partition puts them.
 func TestBandClasses(t *testing.T) {
 	var seed uint64 = 17
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for trial := range 60 {
 		lay := prefixCostLayouts[trial%len(prefixCostLayouts)]
 		xr := probeSpectrum(&seed, trial%4, (float64(testsignal.LCG(&seed)*3)+0.01)*30000)
 		sf := randomScfState(&seed, lay)
-		qc.reset(&xr, lay)
-		qc.setAmp(&sf)
-		for gg := qc.minGain(); gg < 256; gg++ {
+		ls.reset(&xr, lay)
+		ls.setAmp(&sf)
+		for gg := ls.minGain(); gg < 256; gg++ {
 			var ix [576]int32
-			qc.quantizeAt(gg, &ix)
-			qc.pairs.load(&ix)
-			part := qc.pairs.scan.partition()
-			qc.bandClasses(gg, part)
-			if got, want := qc.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]; !slices.Equal(got, want) {
+			ls.quantizeAt(gg, &ix)
+			ls.pairs.load(&ix)
+			part := ls.pairs.scan.partition()
+			ls.bandClasses(gg, part)
+			if got, want := ls.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]; !slices.Equal(got, want) {
 				t.Fatalf("trial %d gain %d bigValues %d: classes %v, want %v", trial, gg, part.bigValues, got, want)
 			}
 		}

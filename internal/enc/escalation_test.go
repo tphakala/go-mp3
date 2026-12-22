@@ -50,7 +50,7 @@ func escProgram(name string, sr, nch, nFrames int) [][]float64 {
 }
 
 // codingMetrics measures gc's coding of xr against xmin with noiseGranule,
-// independently of the quantization cache, and reduces it to betterPass's
+// independently of the loopSpectrum, and reduces it to betterPass's
 // operands.
 func codingMetrics(xr *[576]float64, xmin *[39]float64, gc *granuleCoding, lay *bandLayout) (excess, ratio float64, over int) {
 	var noise [39]float64
@@ -174,7 +174,7 @@ func checkEscPolicy(t *testing.T, e *Encoder, p escPolicy, frame int) (replayed 
 		e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], min(maxPart23Length, p.budget(nGC, flatShare, hi*8)), lay, gc)
 		// Seed the cache's metrics as codeFrame does.
 		var noise [39]float64
-		e.qc.noiseFor(&e.xr[g][ch], gc, lay, &noise)
+		e.ls.noiseFor(&e.xr[g][ch], gc, lay, &noise)
 		e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
 		stage1E[i], stage1R[i], stage1O[i] = codingMetrics(&e.xr[g][ch], &e.xminXr[g][ch], gc, lay)
 	}

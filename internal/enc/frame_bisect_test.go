@@ -173,11 +173,11 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 			lay := layoutFor(blk.bt, srIndex)
 			for _, s := range spectra {
 				xr := s.xr
-				// One cache per spectrum and layout, shared by every
+				// One loopSpectrum per spectrum and layout, shared by every
 				// scalefactor state and budget below, so each state rescales
 				// only the bands the previous one left different.
-				qc, model := new(quantCache), new(quantCache)
-				qc.reset(&xr, lay)
+				ls, model := new(loopSpectrum), new(loopSpectrum)
+				ls.reset(&xr, lay)
 				model.reset(&xr, lay)
 				for _, st := range sfStates {
 					for _, budget := range bisectBudgets {
@@ -185,16 +185,16 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 						want.blockType, got.blockType = blk.bt, blk.bt
 						want.sf, got.sf = st.sf, st.sf
 						codeGranuleLinear(&xr, budget, lay, &want)
-						codeGranule(&xr, budget, lay, &got, qc)
+						codeGranule(&xr, budget, lay, &got, ls)
 
 						total++
 						// The coding is the same wherever the scan starts: only
 						// the hint the search leaves shows that it started at
 						// the first gain the bound admits.
 						start := exactScanStart(model, &xr, &st.sf, lay, budget)
-						if qc.hint != start {
+						if ls.hint != start {
 							t.Fatalf("block=%s sr=%d signal=%s sf=%s budget=%d: the search left hint %d, the bound first admits %d",
-								blk.name, srIndex, s.name, st.name, budget, qc.hint, start)
+								blk.name, srIndex, s.name, st.name, budget, ls.hint, start)
 						}
 						if start > minGlobalGain(&xr, &st.sf, lay) {
 							pruned++
@@ -219,10 +219,10 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 }
 
 // exactScanStart returns the gain searchGlobalGainExact starts its scan at for
-// xr under sf and budget, using qc (which must be reset for xr and lay).
-func exactScanStart(qc *quantCache, xr *[576]float64, sf *scfState, lay *bandLayout, budget int) int {
-	qc.setAmp(sf)
-	return qc.firstAdmissibleGain(min(budget, maxPart23Length))
+// xr under sf and budget, using ls (which must be reset for xr and lay).
+func exactScanStart(ls *loopSpectrum, xr *[576]float64, sf *scfState, lay *bandLayout, budget int) int {
+	ls.setAmp(sf)
+	return ls.firstAdmissibleGain(min(budget, maxPart23Length))
 }
 
 // startTables are the floor tables TestExactScanStartSoundAndSensitive models
@@ -279,8 +279,8 @@ type startStats struct {
 // check codes one case through the frozen linear oracle and compares the
 // scan-start model of every table against the oracle's gain. The model is a
 // linear scan over test-side quantization, independent of the production
-// cache and search; it needs no monotonicity.
-func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *[576]float64, sf *scfState, blockType int, lay *bandLayout, budget int, ctx string) {
+// loopSpectrum and search; it needs no monotonicity.
+func (s *startStats) check(t *testing.T, tabs *startTables, ls *loopSpectrum, xr *[576]float64, sf *scfState, blockType int, lay *bandLayout, budget int, ctx string) {
 	t.Helper()
 	var oracle granuleCoding
 	oracle.sf, oracle.blockType = *sf, blockType
@@ -327,7 +327,7 @@ func (s *startStats) check(t *testing.T, tabs *startTables, qc *quantCache, xr *
 	}
 
 	s.cases++
-	if got := exactScanStart(qc, xr, &oracle.sf, lay, budget); got != start[tabProd] {
+	if got := exactScanStart(ls, xr, &oracle.sf, lay, budget); got != start[tabProd] {
 		t.Fatalf("%s: production scan start %d, model of the production table %d", ctx, got, start[tabProd])
 	}
 	if start[tabProd] > gain {
@@ -378,12 +378,12 @@ func TestExactScanStartSoundAndSensitive(t *testing.T) {
 			lay := layoutFor(blk.bt, srIndex)
 			for _, s := range spectra {
 				xr := s.xr
-				qc := new(quantCache)
-				qc.reset(&xr, lay)
+				ls := new(loopSpectrum)
+				ls.reset(&xr, lay)
 				for _, st := range sfStates {
 					for _, budget := range bisectBudgets {
 						ctx := fmt.Sprintf("block=%s sr=%d signal=%s sf=%s budget=%d", blk.name, srIndex, s.name, st.name, budget)
-						stats.check(t, &tabs, qc, &xr, &st.sf, blk.bt, lay, budget, ctx)
+						stats.check(t, &tabs, ls, &xr, &st.sf, blk.bt, lay, budget, ctx)
 					}
 				}
 			}
@@ -406,12 +406,12 @@ func TestExactScanStartSoundAndSensitive(t *testing.T) {
 			for i := range grs {
 				g := &grs[i]
 				xr := g.xr
-				qc := new(quantCache)
-				qc.reset(&xr, g.gc.lay)
+				ls := new(loopSpectrum)
+				ls.reset(&xr, g.gc.lay)
 				base := g.gc.ri.bits
 				for _, budget := range []int{base - 1, base, base + 16, base * 3 / 4, base / 2} {
 					ctx := fmt.Sprintf("replay %s %d/%dk granule %d budget %d", sig, cfg.SampleRate, cfg.BitrateKbps, i, budget)
-					replay.check(t, &tabs, qc, &xr, &g.gc.sf, g.gc.blockType, g.gc.lay, budget, ctx)
+					replay.check(t, &tabs, ls, &xr, &g.gc.sf, g.gc.blockType, g.gc.lay, budget, ctx)
 				}
 			}
 		}

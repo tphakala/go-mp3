@@ -179,7 +179,7 @@ func boundaryLine(m, q, ulps int) float64 {
 func TestReportedLinesAreRedone(t *testing.T) {
 	seed := uint64(23)
 	r := func(n int) int { return int(testsignal.LCG(&seed) * float64(n)) }
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	reported := 0
 	for trial := range 400 {
 		lay := prefixCostLayouts[trial%len(prefixCostLayouts)]
@@ -198,13 +198,13 @@ func TestReportedLinesAreRedone(t *testing.T) {
 			xr[off+r(lay.width[b])] = -peak
 			off += lay.width[b]
 		}
-		qc.reset(&xr, lay)
-		qc.setAmp(&sf)
+		ls.reset(&xr, lay)
+		ls.setAmp(&sf)
 		var got, want [576]int32
-		if quantizeLines(got[:], qc.y[:], qc.sgn[:], expStepHi[quantGainBase-gg-qMin]) {
+		if quantizeLines(got[:], ls.y[:], ls.sgn[:], expStepHi[quantGainBase-gg-qMin]) {
 			reported++
 		}
-		qc.quantizeAt(gg, &got)
+		ls.quantizeAt(gg, &got)
 		quantizeGranuleGo(&xr, gg, &sf, lay, &want)
 		if got != want {
 			t.Fatalf("trial %d gain %d: quantizeAt differs from quantizeBandGo", trial, gg)
@@ -213,17 +213,17 @@ func TestReportedLinesAreRedone(t *testing.T) {
 		for b := range lay.nBands {
 			w := lay.width[b]
 			q := quantGainBase - gg + sf.bandExtraQuarters(b, lay)
-			if n, exact := qc.bandNoiseAt(b, off, w, q-qMin), bandNoise(xr[off:off+w], want[off:off+w], stepQ(-q)); n != exact {
+			if n, exact := ls.bandNoiseAt(b, off, w, q-qMin), bandNoise(xr[off:off+w], want[off:off+w], stepQ(-q)); n != exact {
 				t.Fatalf("trial %d gain %d band %d: bandNoiseAt = %v, want %v", trial, gg, b, n, exact)
 			}
 			off += w
 		}
 		var ix [576]int32
-		qc.quantizeAt(gg, &ix)
-		qc.pairs.load(&ix)
-		part := qc.pairs.scan.partition()
-		qc.bandClasses(gg, part)
-		if !slices.Equal(qc.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]) {
+		ls.quantizeAt(gg, &ix)
+		ls.pairs.load(&ix)
+		part := ls.pairs.scan.partition()
+		ls.bandClasses(gg, part)
+		if !slices.Equal(ls.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]) {
 			t.Fatalf("trial %d gain %d: bandClasses differs from the lines' classes", trial, gg)
 		}
 	}
@@ -232,15 +232,15 @@ func TestReportedLinesAreRedone(t *testing.T) {
 	}
 }
 
-// TestQuantCacheReset requires a cache reset between two spectra coded under
+// TestLoopSpectrumReset requires a reset between two spectra coded under
 // the same scalefactors to scale the second one too, and to keep the hint of
 // the last gain search.
-func TestQuantCacheReset(t *testing.T) {
+func TestLoopSpectrumReset(t *testing.T) {
 	seed := uint64(3)
 	lay := &layoutLong[0]
 	sf := quantizeMaxScf(lay)
 	a, b := probeSpectrum(&seed, 0, 3000), probeSpectrum(&seed, 1, 3000)
-	used, fresh := new(quantCache), new(quantCache)
+	used, fresh := new(loopSpectrum), new(loopSpectrum)
 	used.reset(&a, lay)
 	used.setAmp(&sf)
 	hint := used.firstAdmissibleGain(2000)

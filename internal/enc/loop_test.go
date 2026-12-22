@@ -10,7 +10,7 @@ import (
 func outerRun(t *testing.T, xr *[576]float64, xmin *[39]float64, budget int) (gc *granuleCoding, iters int) {
 	t.Helper()
 	var g, best granuleCoding
-	iters = outerLoop(xr, xmin, budget, &layoutLong[0], &g, &best, new(quantCache))
+	iters = outerLoop(xr, xmin, budget, &layoutLong[0], &g, &best, new(loopSpectrum))
 	return &g, iters
 }
 
@@ -185,9 +185,9 @@ func TestOuterLoopAllocs(t *testing.T) {
 	// climbs again (TestOuterLoopClimbsToTheSlenCap).
 	c := capCase(capSeeds[0])
 	var gc, best granuleCoding
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	n := testing.AllocsPerRun(20, func() {
-		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+		outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, ls)
 	})
 	if n != 0 {
 		t.Fatalf("the loop allocates: %v allocs per run, want 0", n)
@@ -277,7 +277,7 @@ func TestOuterLoopShortConverges(t *testing.T) {
 	}
 
 	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xmin, 3500, lay, &gc, &best, new(quantCache))
+	iters := outerLoop(&xr, &xmin, 3500, lay, &gc, &best, new(loopSpectrum))
 	if iters >= outerLoopMaxIters {
 		t.Fatalf("loop ran to the cap (%d iters)", iters)
 	}
@@ -374,7 +374,7 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 	// The real, integrated run: the loop must reach past that ceiling by
 	// actually using subblock_gain.
 	var gc, best granuleCoding
-	iters := outerLoop(&xr, &xmin, 8000, lay, &gc, &best, new(quantCache))
+	iters := outerLoop(&xr, &xmin, 8000, lay, &gc, &best, new(loopSpectrum))
 	if iters >= outerLoopMaxIters {
 		t.Fatalf("loop ran to the cap (%d iters)", iters)
 	}
@@ -397,7 +397,7 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 	xminLoose := xmin
 	xminLoose[w] = 1.0
 	var gcLoose, bestLoose granuleCoding
-	outerLoop(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(quantCache))
+	outerLoop(&xr, &xminLoose, 8000, lay, &gcLoose, &bestLoose, new(loopSpectrum))
 	if gcLoose.sf.subblockGain[lay.win[w]] != 0 {
 		t.Fatalf("loose target: subblock_gain[window %d] = %d, want 0 (scf+scale alone should have sufficed)",
 			lay.win[w], gcLoose.sf.subblockGain[lay.win[w]])
@@ -499,11 +499,11 @@ type loopCase struct {
 	blockType int
 }
 
-// run codes c with outerLoop on the caller's cache.
-func (c *loopCase) run(qc *quantCache) (gc granuleCoding, iters int) {
+// run codes c with outerLoop on the caller's loopSpectrum.
+func (c *loopCase) run(ls *loopSpectrum) (gc granuleCoding, iters int) {
 	var best granuleCoding
 	gc.blockType = c.blockType
-	iters = outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, qc)
+	iters = outerLoop(&c.xr, &c.xmin, c.budget, c.lay, &gc, &best, ls)
 	return gc, iters
 }
 
@@ -601,20 +601,20 @@ func windowCase(seed uint64) (c loopCase) {
 // guard that compared the scalefactor bands alone would end the loop before
 // the pass after the step.
 func TestOuterLoopStepsWholeWindow(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for _, seed := range []uint64{177, 185, 268} {
 		c := windowCase(seed)
-		gc, _ := c.run(qc)
+		gc, _ := c.run(ls)
 		if gc.sf.subblockGain[1] == 0 {
 			t.Errorf("seed %d: subblock_gain = %v, want window 1 raised: the loop ended at its first step", seed, gc.sf.subblockGain)
 		}
 	}
 }
 
-// exactStepsOracle is exactSteps computed without the quantCache:
+// exactStepsOracle is exactSteps computed without the loopSpectrum:
 // each step d below the band's cap rebuilds the state, takes its
 // amplification from bandExtraQuarters, stops at the first step whose row
-// would clip at gg (bandMinGain, not quantCache.qMax), and measures the
+// would clip at gg (bandMinGain, not loopSpectrum.qMax), and measures the
 // band's noise with the pure-Go quantizer.
 func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfState, lay *bandLayout, gg int, xmin float64) int {
 	lim := slenCap(b, lay) - sf.scf[b]
@@ -645,20 +645,20 @@ func exactStepsOracle(xr *[576]float64, bandMax float64, b, off, w int, sf *scfS
 // scalefac_scale, with preflag on bands that carry a pretab value, and with
 // subblock_gain.
 func TestExactSteps(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	var one, mid, toCap, scale1, shortMulti, pretab, subblock int
 	for seed := uint64(1); seed <= 60; seed++ {
 		c := denseCase(seed)
 		lay := c.lay
-		qc.reset(&c.xr, lay)
+		ls.reset(&c.xr, lay)
 		var bandMax [39]float64
 		bandMaxima(&c.xr, lay, &bandMax)
 		s := seed*0xD1B54A32D192ED03 + 3
 		r := func(n int) int { return int(testsignal.LCG(&s) * float64(n)) }
 		for range 8 {
 			sf := randomScfState(&s, lay)
-			qc.setAmp(&sf)
-			gmin := qc.minGain()
+			ls.setAmp(&sf)
+			gmin := ls.minGain()
 			if gmin > 254 {
 				continue
 			}
@@ -671,7 +671,7 @@ func TestExactSteps(t *testing.T) {
 				if lim < 1 {
 					continue // exactSteps' precondition: the band is below its cap
 				}
-				got := exactSteps(qc, b, off, w, &sf, lay, gg, c.xmin[b])
+				got := exactSteps(ls, b, off, w, &sf, lay, gg, c.xmin[b])
 				want := exactStepsOracle(&c.xr, bandMax[b], b, off, w, &sf, lay, gg, c.xmin[b])
 				if got != want || got < 1 || got > lim {
 					t.Fatalf("seed %d band %d (short=%v scale=%d preflag=%d sbg=%v scf=%d gg=%d): exactSteps = %d, want %d (1 to %d)",
@@ -704,17 +704,17 @@ func TestExactSteps(t *testing.T) {
 		t.Fatalf("coverage: d == 1 %d times, 1 < d < cap %d, d == cap %d, scale 1 with 1 < d < cap %d, short with d > 1 %d, preflag on a pretab band %d, nonzero subblock_gain %d: want each at least once",
 			one, mid, toCap, scale1, shortMulti, pretab, subblock)
 	}
-	checkExactStepsEdges(t, qc)
+	checkExactStepsEdges(t, ls)
 }
 
 // checkExactStepsEdges is TestExactSteps' gain-255 and clip cases.
-func checkExactStepsEdges(t *testing.T, qc *quantCache) {
+func checkExactStepsEdges(t *testing.T, ls *loopSpectrum) {
 	t.Helper()
 	// At gain 255 there is no probe: one step, whatever the threshold.
 	c := denseCase(1)
-	qc.reset(&c.xr, c.lay)
+	ls.reset(&c.xr, c.lay)
 	var sf scfState
-	if got := exactSteps(qc, 0, 0, c.lay.width[0], &sf, c.lay, 255, 0); got != 1 {
+	if got := exactSteps(ls, 0, 0, c.lay.width[0], &sf, c.lay, 255, 0); got != 1 {
 		t.Errorf("gain 255: exactSteps = %d, want 1", got)
 	}
 
@@ -723,18 +723,18 @@ func checkExactStepsEdges(t *testing.T, qc *quantCache) {
 	lay := &layoutLong[0]
 	var bandMax [39]float64
 	bandMaxima(&c.xr, lay, &bandMax)
-	qc.reset(&c.xr, lay)
+	ls.reset(&c.xr, lay)
 	clipped := false
 	off := 0
 	for b := range lay.nScf {
 		w := lay.width[b]
 		gg := bandMinGain(bandMax[b], 2) - 1
 		if gg >= bandMinGain(bandMax[b], 0) && gg < 255 && slenCap(b, lay) > 1 {
-			if got := exactSteps(qc, b, off, w, &sf, lay, gg, 1e300); got != slenCap(b, lay) {
+			if got := exactSteps(ls, b, off, w, &sf, lay, gg, 1e300); got != slenCap(b, lay) {
 				t.Errorf("band %d at gg %d: exactSteps = %d past a clipping probe, want the cap %d", b, gg, got, slenCap(b, lay))
 			}
 			// At the step's own minimum gain the row does not clip.
-			if got := exactSteps(qc, b, off, w, &sf, lay, gg+1, 1e300); got != 1 {
+			if got := exactSteps(ls, b, off, w, &sf, lay, gg+1, 1e300); got != 1 {
 				t.Errorf("band %d at gg %d: exactSteps = %d at the step's minimum gain, want 1", b, gg+1, got)
 			}
 			clipped = true
@@ -748,7 +748,7 @@ func checkExactStepsEdges(t *testing.T, qc *quantCache) {
 
 // passOf codes state sf of case c outside outerLoop and returns its global gain
 // and its per-band noise, measured with noiseGranule.
-func passOf(t *testing.T, c *loopCase, sf *scfState, qc *quantCache) (gain int, noise [39]float64) {
+func passOf(t *testing.T, c *loopCase, sf *scfState, ls *loopSpectrum) (gain int, noise [39]float64) {
 	t.Helper()
 	gc := granuleCoding{sf: *sf, blockType: c.blockType}
 	idx, part2, ok := chooseScalefacCompress(&gc.sf, 0, c.lay)
@@ -756,7 +756,7 @@ func passOf(t *testing.T, c *loopCase, sf *scfState, qc *quantCache) (gain int, 
 		t.Fatalf("test setup: the state does not fit (part2 %d of budget %d)", part2, c.budget)
 	}
 	gc.scfCompress, gc.part2Bits = idx, part2
-	codeGranule(&c.xr, min(c.budget, maxPart23Length)-part2, c.lay, &gc, qc)
+	codeGranule(&c.xr, min(c.budget, maxPart23Length)-part2, c.lay, &gc, ls)
 	noiseGranule(&c.xr, &gc.ix, gc.globalGain, &gc.sf, c.lay, &noise)
 	return gc.globalGain, noise
 }
@@ -770,7 +770,7 @@ func passOf(t *testing.T, c *loopCase, sf *scfState, qc *quantCache) (gain int, 
 // second one has: a futile pass trades the coded detail of bands below their
 // threshold for it, which betterPass does not count.
 func TestOuterLoopSecondPass(t *testing.T) {
-	qc, ref := new(quantCache), new(quantCache)
+	ls, ref := new(loopSpectrum), new(loopSpectrum)
 	met, multi, deep, futile, kept := 0, 0, 0, 0, 0
 	for seed := uint64(1); seed <= 2000; seed++ {
 		c := denseCase(seed)
@@ -822,7 +822,7 @@ func TestOuterLoopSecondPass(t *testing.T) {
 		default:
 			continue // the loop goes on from here
 		}
-		gc, iters := c.run(qc)
+		gc, iters := c.run(ls)
 		if iters != 2 || gc.sf != want || gc.globalGain != wantGain {
 			t.Fatalf("seed %d (futile %v, %d violators): %d iterations, gain %d and state %+v, want 2, %d and %+v", seed, isFutile, violators, iters, gc.globalGain, gc.sf, wantGain, want)
 		}
@@ -838,10 +838,10 @@ func TestOuterLoopSecondPass(t *testing.T) {
 // subblock_gain at most 7 (and 0 on a long layout), part2+part3 within the
 // budget and the 12-bit field, and at most outerLoopMaxIters iterations.
 func TestOuterLoopBounds(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	check := func(name string, seed uint64, c *loopCase) {
 		t.Helper()
-		gc, iters := c.run(qc)
+		gc, iters := c.run(ls)
 		// The loop variable is outerLoopMaxIters+1 when the cap ends the run.
 		if iters < 1 || iters > outerLoopMaxIters+1 {
 			t.Fatalf("%s seed %d: %d iterations, want 1 to %d", name, seed, iters, outerLoopMaxIters+1)
@@ -887,10 +887,10 @@ var patienceSeeds = []struct {
 
 // TestOuterLoopPatienceStop pins the results of the seeds above.
 func TestOuterLoopPatienceStop(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for _, f := range patienceSeeds {
 		c := denseCase(f.seed)
-		gc, iters := c.run(qc)
+		gc, iters := c.run(ls)
 		if gc.globalGain != f.gain || gc.part23Length != f.part23 || iters != f.iters {
 			t.Errorf("seed %d: gain %d part23Length %d iters %d, want %d %d %d", f.seed, gc.globalGain, gc.part23Length, iters, f.gain, f.part23, f.iters)
 		}
@@ -903,7 +903,7 @@ func TestOuterLoopPatienceStop(t *testing.T) {
 // best-pass buffer when no pass was coded. The Encoder shares that buffer
 // between granule-channels, so it then holds another one's coding.
 func TestOuterLoopReturnsBestPass(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	// Each seed was found by returning the last pass at that exit instead of
 	// the best one and listing the seeds whose result then changed; a change to
 	// the amplification rule needs them found again the same way.
@@ -916,7 +916,7 @@ func TestOuterLoopReturnsBestPass(t *testing.T) {
 		{"progress guard", capCase(47), 229, 4011, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gc, iters := tc.c.run(qc)
+			gc, iters := tc.c.run(ls)
 			if gc.globalGain != tc.gain || gc.part23Length != tc.part23 || iters != tc.iters {
 				t.Errorf("gain %d part23Length %d iters %d, want %d %d %d", gc.globalGain, gc.part23Length, iters, tc.gain, tc.part23, tc.iters)
 			}
@@ -924,12 +924,12 @@ func TestOuterLoopReturnsBestPass(t *testing.T) {
 	}
 	t.Run("budget 0", func(t *testing.T) {
 		c := denseCase(1)
-		best, _ := c.run(qc)
+		best, _ := c.run(ls)
 		if best.part23Length == 0 {
 			t.Fatal("test setup: the other coding is empty")
 		}
 		gc := granuleCoding{blockType: c.blockType}
-		iters := outerLoop(&c.xr, &c.xmin, 0, c.lay, &gc, &best, qc)
+		iters := outerLoop(&c.xr, &c.xmin, 0, c.lay, &gc, &best, ls)
 		if iters != 1 || gc.part23Length != 0 || gc.ix != [576]int32{} {
 			t.Errorf("%d iterations and part23Length %d, want 1 and no coding", iters, gc.part23Length)
 		}
@@ -949,10 +949,10 @@ var capSeeds = []uint64{1, 2, 3, 4, 6}
 // same state again: one coding fewer than iterations. Without the guard the
 // result and the iteration count stay the same and only that coding is wasted.
 func TestOuterLoopClimbsToTheSlenCap(t *testing.T) {
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for _, seed := range capSeeds {
 		c := capCase(seed)
-		gc, iters := c.run(qc)
+		gc, iters := c.run(ls)
 		want := scfState{scalefacScale: 1}
 		for b := range c.lay.nScf {
 			if c.xmin[b] < looseXmin {
@@ -962,8 +962,8 @@ func TestOuterLoopClimbsToTheSlenCap(t *testing.T) {
 		if gc.sf != want {
 			t.Errorf("cap seed %d: final state %+v, want %+v", seed, gc.sf, want)
 		}
-		if qc.coded != iters-1 {
-			t.Errorf("cap seed %d: %d codings in %d iterations, want one fewer: the progress guard did not end the loop", seed, qc.coded, iters)
+		if ls.coded != iters-1 {
+			t.Errorf("cap seed %d: %d codings in %d iterations, want one fewer: the progress guard did not end the loop", seed, ls.coded, iters)
 		}
 	}
 }

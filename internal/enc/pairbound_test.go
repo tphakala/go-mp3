@@ -34,10 +34,10 @@ func TestPairBoundTables(t *testing.T) {
 
 // checkPairBound compares pairBound with pairBoundGo for a spectrum at every
 // gain from minGain up. The kernels' contract starts there.
-func checkPairBound(t *testing.T, qc *quantCache, lay *bandLayout) {
+func checkPairBound(t *testing.T, ls *loopSpectrum, lay *bandLayout) {
 	t.Helper()
-	for gg := qc.minGain(); gg < 255; gg++ {
-		if got, want := pairBound(&qc.y, gainStepLo[gg]), pairBoundGo(&qc.y, gainStepLo[gg]); got != want {
+	for gg := ls.minGain(); gg < 255; gg++ {
+		if got, want := pairBound(&ls.y, gainStepLo[gg]), pairBoundGo(&ls.y, gainStepLo[gg]); got != want {
 			t.Fatalf("gain %d: pairBound = %d, reference %d", gg, got, want)
 		}
 	}
@@ -45,14 +45,14 @@ func checkPairBound(t *testing.T, qc *quantCache, lay *bandLayout) {
 
 func TestPairBoundParity(t *testing.T) {
 	seed := uint64(7)
-	qc := new(quantCache)
+	ls := new(loopSpectrum)
 	for i := range 200 {
 		lay := prefixCostLayouts[i%len(prefixCostLayouts)]
 		xr := probeSpectrum(&seed, i%4, (float64(testsignal.LCG(&seed)*3)+0.01)*30000)
 		sf := randomScfState(&seed, lay)
-		qc.reset(&xr, lay)
-		qc.setAmp(&sf)
-		checkPairBound(t, qc, lay)
+		ls.reset(&xr, lay)
+		ls.setAmp(&sf)
+		checkPairBound(t, ls, lay)
 	}
 }
 
@@ -67,9 +67,9 @@ func FuzzPairBoundParity(f *testing.F) {
 		lay := prefixCostLayouts[int(kind)%len(prefixCostLayouts)]
 		xr := probeSpectrum(&seed, int(kind)%4, amp)
 		sf := randomScfState(&seed, lay)
-		qc := new(quantCache)
-		qc.reset(&xr, lay)
-		qc.setAmp(&sf)
-		checkPairBound(t, qc, lay)
+		ls := new(loopSpectrum)
+		ls.reset(&xr, lay)
+		ls.setAmp(&sf)
+		checkPairBound(t, ls, lay)
 	})
 }

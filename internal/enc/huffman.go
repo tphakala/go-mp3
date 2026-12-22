@@ -188,7 +188,7 @@ func chooseRegionsWS(ix *[576]int32, part spectrumPartition, lay *bandLayout, bl
 }
 
 // codedPairs is a quantized granule as the bit counting reads it. load fills scan
-// and idx, loadClasses or quantCache.bandClasses fills class, and chooseRegions
+// and idx, loadClasses or loopSpectrum.bandClasses fills class, and chooseRegions
 // and fixedRegions fill cost and floor from those for the partition they are
 // given.
 type codedPairs struct {
@@ -216,8 +216,8 @@ func (p *codedPairs) bigValuesFloor(bigValues int) int {
 	return sum
 }
 
-// loadClasses fills class from the lines ix, for callers without a quantCache
-// that prepared them (quantCache.bandClasses does it in less time).
+// loadClasses fills class from the lines ix, for callers without a loopSpectrum
+// that prepared them (loopSpectrum.bandClasses does it in less time).
 func (p *codedPairs) loadClasses(ix *[576]int32, part spectrumPartition, lay *bandLayout) {
 	pb := pairBoundaries(lay, part.bigValues)
 	for b := range lay.nBands {

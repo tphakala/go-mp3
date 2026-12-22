@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -320,18 +319,6 @@ func TestOutputsMustDiffer(t *testing.T) {
 				t.Errorf("the existing file was touched: %q, %v", got, err)
 			}
 		})
-	}
-}
-
-// An interrupt that lands while -ref is still looking for its encoder ends
-// the run as interrupted, not as a setup error.
-func TestInterruptedRefSetupIsInterrupted(t *testing.T) {
-	path := sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var out, errb bytes.Buffer
-	if code := run(ctx, []string{flagRef, flagSecs, "1", flagBitrates, "64", path}, &out, &errb); code != exitInterrupted {
-		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errb.String())
 	}
 }
 

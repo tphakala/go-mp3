@@ -44,7 +44,7 @@ import (
 	"github.com/tphakala/go-mp3/internal/quality"
 )
 
-// Exit codes. 0 to 3 mean what they mean in tools/quality (main.go:29-32);
+// Exit codes. 0 to 3 mean what they mean in tools/quality;
 // exitUnverified is specific to -check.
 const (
 	exitOK          = 0
@@ -55,7 +55,7 @@ const (
 )
 
 // logf writes to a report or diagnostic sink; a failed write has nowhere
-// else to be reported, so it is ignored (as in tools/quality/main.go:393).
+// else to be reported, so it is ignored (as logf in tools/quality does).
 func logf(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
@@ -65,7 +65,7 @@ func main() { os.Exit(realMain()) }
 // signalContext returns a context that an interrupt or a termination signal
 // cancels. After the first signal the default handler is restored, so a
 // second one ends a run that does not wind down (the pattern of
-// tools/quality/main.go:44-59).
+// realMain in tools/quality).
 func signalContext() (context.Context, context.CancelFunc) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	go func() {

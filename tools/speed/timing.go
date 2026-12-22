@@ -190,6 +190,23 @@ func outputConflict(o *options) error {
 	return nil
 }
 
+// interruptGrace is how long interruptPending waits for a cancellation. It is a
+// variable so that tests can change it.
+var interruptGrace = 100 * time.Millisecond
+
+// interruptPending reports whether the run was interrupted, and first gives a
+// Ctrl-C under way time to cancel ctx. A terminal sends the signal to the
+// reference ffmpeg too, so it can die, and read as a failure, before this
+// process has cancelled ctx.
+func interruptPending(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-time.After(interruptGrace):
+		return ctx.Err() != nil // select picks either case when both are ready
+	}
+}
+
 func runTiming(ctx context.Context, o *options, stdout, stderr io.Writer) int {
 	if err := outputConflict(o); err != nil {
 		logf(stderr, "speed: %v\n", err)
@@ -199,7 +216,7 @@ func runTiming(ctx context.Context, o *options, stdout, stderr io.Writer) int {
 	if o.ref {
 		bin, err := findFFmpeg(ctx, o.ffmpeg)
 		if err != nil {
-			if ctx.Err() != nil {
+			if interruptPending(ctx) {
 				return exitInterrupted // the probe was cut short, not refused
 			}
 			logf(stderr, "speed: -ref: %v\n", err)
@@ -238,7 +255,7 @@ func runTiming(ctx context.Context, o *options, stdout, stderr io.Writer) int {
 		}
 		tr.timeFile(ctx, path)
 	}
-	if ctx.Err() != nil {
+	if interruptPending(ctx) {
 		return exitInterrupted
 	}
 	printTable(stdout, tr.results, o.ref)

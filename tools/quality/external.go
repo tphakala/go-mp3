@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -213,12 +214,9 @@ func (s *scorers) enableCache(ctx context.Context, dir string) error {
 	}
 	// MkdirAll accepts an existing directory this process cannot write, and
 	// storeScore drops its errors, so check once here.
-	f, err := os.CreateTemp(dir, ".score-*")
-	if err != nil {
+	if err := checkDirWritable(dir); err != nil {
 		return fmt.Errorf("score cache: %w", err)
 	}
-	_ = f.Close()
-	_ = os.Remove(f.Name())
 	s.cacheDir = dir
 	s.identity = make(map[string]string)
 	for _, bin := range []string{s.visqol, s.peaq} {
@@ -281,30 +279,25 @@ func loadScore(path string) (float64, bool) {
 	return score, err == nil && finite(score)
 }
 
+// storeScore writes an entry through a temporary file and a rename, so a
+// reader never sees part of one. The temporary file is not made with
+// os.CreateTemp: its fixed mode 0600 would survive the rename, and another
+// user sharing the directory would read every entry as a miss.
 func storeScore(path string, score float64) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".score-*")
-	if err != nil {
-		return
+	tmp := filepath.Join(filepath.Dir(path), ".score-"+rand.Text())
+	err := os.WriteFile(tmp, fmt.Append(nil, score), 0o644)
+	if err == nil {
+		err = os.Rename(tmp, path)
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, err = fmt.Fprint(f, score)
-	if closeErr := f.Close(); err == nil && closeErr == nil {
-		_ = os.Rename(f.Name(), path)
+	if err != nil {
+		_ = os.Remove(tmp)
 	}
 }
 
-// runPerceptual resamples both WAVs to 48 kHz when needed, runs the tool
-// inside dir with relative file names (the visqol wrapper mounts the working
-// directory into its container), and parses the last result line.
-func runPerceptual(ctx context.Context, tl tools, dir, refWav, degWav string, sampleRate int, pt perceptualTool) (float64, error) {
-	ref48, err := to48k(ctx, tl, dir, refWav, sampleRate)
-	if err != nil {
-		return 0, err
-	}
-	deg48, err := to48k(ctx, tl, dir, degWav, sampleRate)
-	if err != nil {
-		return 0, err
-	}
+// runPerceptual scores two 48 kHz WAVs (see to48k): it runs the tool inside
+// dir with relative file names (the visqol wrapper mounts the working
+// directory into its container) and parses the last result line.
+func runPerceptual(ctx context.Context, tl tools, dir, ref48, deg48 string, pt perceptualTool) (float64, error) {
 	args := pt.args(ref48, deg48)
 	entry := tl.cacheEntry(pt, dir, ref48, deg48, args)
 	if entry != "" {
@@ -324,10 +317,10 @@ func runPerceptual(ctx context.Context, tl tools, dir, refWav, degWav string, sa
 	return score, err
 }
 
-// runVisqol scores degWav against refWav with ViSQOL in audio mode and
+// runVisqol scores deg48 against ref48 with ViSQOL in audio mode and
 // returns MOS-LQO.
-func runVisqol(ctx context.Context, tl tools, dir, refWav, degWav string, sampleRate int) (float64, error) {
-	return runPerceptual(ctx, tl, dir, refWav, degWav, sampleRate, perceptualTool{
+func runVisqol(ctx context.Context, tl tools, dir, ref48, deg48 string) (float64, error) {
+	return runPerceptual(ctx, tl, dir, ref48, deg48, perceptualTool{
 		name: "visqol",
 		bin:  tl.visqol,
 		args: func(ref, deg string) []string { return []string{"--reference_file", ref, "--degraded_file", deg} },
@@ -335,10 +328,10 @@ func runVisqol(ctx context.Context, tl tools, dir, refWav, degWav string, sample
 	})
 }
 
-// runPEAQ scores degWav against refWav with the PEAQ basic model and
+// runPEAQ scores deg48 against ref48 with the PEAQ basic model and
 // returns the Objective Difference Grade.
-func runPEAQ(ctx context.Context, tl tools, dir, refWav, degWav string, sampleRate int) (float64, error) {
-	return runPerceptual(ctx, tl, dir, refWav, degWav, sampleRate, perceptualTool{
+func runPEAQ(ctx context.Context, tl tools, dir, ref48, deg48 string) (float64, error) {
+	return runPerceptual(ctx, tl, dir, ref48, deg48, perceptualTool{
 		name: "peaq",
 		bin:  tl.peaq,
 		args: func(ref, deg string) []string { return []string{"--basic", ref, deg} },

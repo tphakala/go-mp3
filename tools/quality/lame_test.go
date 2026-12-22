@@ -46,7 +46,7 @@ func TestPerceptualScoreCache(t *testing.T) {
 		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 			t.Fatal(err)
 		}
-		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if want := float64(step.calls) + 0.375; err != nil || score != want {
 			t.Fatalf("%+v: score %v, want %v, err %v", step, score, want, err)
 		}
@@ -74,7 +74,7 @@ echo "Objective Difference Grade: -$(($(wc -l < calls))).25"`)
 		if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 			t.Fatal(err)
 		}
-		score, err := runPEAQ(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runPEAQ(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if err != nil || score != -1.25 {
 			t.Fatalf("run %d: grade %v, err %v; want -1.25 from the first scorer call", i, score, err)
 		}
@@ -120,7 +120,7 @@ func TestScoreCacheBadEntries(t *testing.T) {
 	if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000); err != nil {
+	if _, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav"); err != nil {
 		t.Fatal(err)
 	}
 	names := cacheEntries(t, cacheDir)
@@ -133,7 +133,7 @@ func TestScoreCacheBadEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := float64(i+2) + 0.375
-		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+		score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 		if err != nil || score != want {
 			t.Fatalf("entry %q: score %v, want %v from the scorer, err %v", bad, score, want, err)
 		}
@@ -166,7 +166,7 @@ echo "`+c.output+`"`)
 			if err := tl.enableCache(t.Context(), cacheDir); err != nil {
 				t.Fatal(err)
 			}
-			score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav", 48000)
+			score, err := runVisqol(t.Context(), tl, dir, "ref.wav", "deg.wav")
 			if c.wantErr != (err != nil) || (!c.wantErr && !math.IsNaN(score)) {
 				t.Fatalf("score %v, err %v; want an error %v, else NaN", score, err, c.wantErr)
 			}
@@ -317,8 +317,9 @@ func TestProbeOutputLeakedChildAfterExit(t *testing.T) {
 	}
 }
 
-// TestScoreCacheUnwritableDir: an existing cache directory the process
-// cannot write is a setup error, not a cache that silently stores nothing.
+// TestScoreCacheUnwritableDir: an existing cache directory the process cannot
+// write ends the run as a setup error, not with a cache that silently stores
+// nothing.
 func TestScoreCacheUnwritableDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory mode bits do not stop writes on Windows")
@@ -333,8 +334,12 @@ func TestScoreCacheUnwritableDir(t *testing.T) {
 		_ = os.Remove(f.Name())
 		t.Skip("mode bits do not stop this user writing (root)")
 	}
-	if err := (&scorers{}).enableCache(t.Context(), dir); err == nil {
-		t.Fatal("enableCache on an unwritable directory: want an error")
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "exit 1")
+	t.Setenv("PATH", t.TempDir()) // no host scorers
+	var errbuf bytes.Buffer
+	args := gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame, "-score-cache="+dir)
+	if code := run(t.Context(), args, &errbuf); code != exitSetup || !strings.Contains(errbuf.String(), "score cache") {
+		t.Fatalf("run() exit %d, want exitSetup %d with a score cache error; stderr:\n%s", code, exitSetup, errbuf.String())
 	}
 }
 

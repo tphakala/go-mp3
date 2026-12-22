@@ -29,7 +29,9 @@ import (
 const cmdTimeout = 5 * time.Minute
 
 // toolWaitDelay bounds how long an external binary's output pipe may stay
-// open after the binary is killed, for a child it leaked that still holds it.
+// open after the binary exits or is killed, for a child it leaked that still
+// holds it. A binary that exited 0 is a success even then: probeOutput and
+// runTool drop the exec.ErrWaitDelay such a run returns.
 const toolWaitDelay = 3 * time.Second
 
 // mp3TotalDelay is this project's own encoder-plus-decoder algorithmic delay,
@@ -166,15 +168,25 @@ func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]floa
 	if err := writeWAVFile(filepath.Join(dir, degWav), sampleRate, degA); err != nil {
 		return encoderResult{}, err
 	}
+	// Resample once here, so both scorers read the same 48 kHz files.
+	ref48, err := to48k(ctx, tl, dir, refWav, sampleRate)
+	var deg48 string
+	if err == nil {
+		deg48, err = to48k(ctx, tl, dir, degWav, sampleRate)
+	}
+	if err != nil {
+		logf(errw, "warning: perceptual scoring %s/%s: %v\n", filepath.Base(dir), name, err)
+		return r, nil
+	}
 	if tl.visqol != "" {
-		if v, err := runVisqol(ctx, tl, dir, refWav, degWav, sampleRate); err == nil {
+		if v, err := runVisqol(ctx, tl, dir, ref48, deg48); err == nil {
 			r.MOS = v
 		} else {
 			logf(errw, "warning: visqol %s/%s: %v\n", filepath.Base(dir), name, err)
 		}
 	}
 	if tl.peaq != "" {
-		if v, err := runPEAQ(ctx, tl, dir, refWav, degWav, sampleRate); err == nil {
+		if v, err := runPEAQ(ctx, tl, dir, ref48, deg48); err == nil {
 			r.ODG = v
 		} else {
 			logf(errw, "warning: peaq %s/%s: %v\n", filepath.Base(dir), name, err)

@@ -158,6 +158,11 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		}
 	}
 	if tl.ref, err = resolveReference(o.reference, lame, tl.ffmpeg, func(bin string) bool { return ffmpegHasLibmp3lame(ctx, bin) }); err != nil {
+		// A Ctrl-C during the encoder probe reads as a missing encoder. The
+		// probe's own timeout leaves ctx alive and stays a setup error.
+		if interruptPending(ctx) {
+			return interrupted(errw)
+		}
 		return fail(errw, err)
 	}
 	// -crosscheck is an explicit request for the ffmpeg second decode, so a
@@ -166,11 +171,23 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 	if o.crosscheck && tl.ffmpeg == "" {
 		return fail(errw, errors.New("-crosscheck needs ffmpeg on PATH"))
 	}
-	// Both report directories, before the grid: creating only one meant a
-	// completed run could discard its JSON at the final syscall.
+	// Both reports, before the grid: a completed run must not lose its results
+	// to a path that could never be written. The run's own directories come
+	// first, because one of them can turn a report path into a directory.
+	for _, d := range []struct{ name, path string }{
+		{"report", filepath.Dir(o.out)}, {"report", filepath.Dir(o.jsonOut)},
+		{"work directory", o.work}, {"score cache", o.scoreCache},
+	} {
+		if d.path == "" {
+			continue
+		}
+		if err := os.MkdirAll(d.path, 0o755); err != nil {
+			return fail(errw, fmt.Errorf("%s: %w", d.name, err))
+		}
+	}
 	for _, p := range []string{o.out, o.jsonOut} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return fail(errw, err)
+		if err := checkReportPath(p); err != nil {
+			return fail(errw, fmt.Errorf("report %q: %w", p, err))
 		}
 	}
 	workDir := o.work
@@ -215,9 +232,8 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 	// place and returning non-zero is safer than overwriting it with a
 	// truncated one that looks structurally normal: a wrapping script must not
 	// mistake an interrupted run for a completed one.
-	if ctx.Err() != nil {
-		logf(errw, "quality: interrupted, leaving any previous report in place\n")
-		return exitInterrupted
+	if interruptPending(ctx) {
+		return interrupted(errw)
 	}
 	rep.Failed = failed
 	rep.Attempted = len(rep.Cases) + failed
@@ -410,6 +426,29 @@ func fail(errw io.Writer, err error) int {
 	return exitSetup
 }
 
+// interruptGrace is how long interruptPending waits for a cancellation. It is a
+// variable so that tests can change it.
+var interruptGrace = 100 * time.Millisecond
+
+// interruptPending reports whether the run was interrupted, and first gives a
+// Ctrl-C under way time to cancel ctx. A terminal sends the signal to the
+// external tools too, so one can die, and read as a failure, before this
+// process has cancelled ctx.
+func interruptPending(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-time.After(interruptGrace):
+		return ctx.Err() != nil // select picks either case when both are ready
+	}
+}
+
+// interrupted reports a cancelled run and returns its exit code.
+func interrupted(errw io.Writer) int {
+	logf(errw, "quality: interrupted, leaving any previous report in place\n")
+	return exitInterrupted
+}
+
 // syncWriter serializes concurrent writes to an underlying writer, so the
 // parallel grid's log lines (worker progress plus per-tool warnings from
 // measure) neither corrupt nor tear. os.Stderr locks internally, but a test
@@ -423,6 +462,48 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w.Write(p)
+}
+
+// checkReportPath looks for reasons writeFile could not write path after the
+// grid; path's directory must exist. It never truncates an existing report,
+// because an interrupted run leaves that report in place, and it leaves no file
+// behind. A device or a FIFO is accepted unchecked: opening and closing a FIFO
+// ends the input of a reader waiting on it. A dangling link is judged by the
+// link's own directory, not its target's.
+func checkReportPath(path string) error {
+	if path == "" {
+		return errors.New("empty path")
+	}
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return checkDirWritable(filepath.Dir(path))
+	case err != nil:
+		return err
+	case info.IsDir():
+		return errors.New("is a directory")
+	case !info.Mode().IsRegular():
+		return nil
+	}
+	// os.Create's flags without the truncation. Linux can refuse O_CREATE, even
+	// for a file that exists, when another user owns it in a sticky directory.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// checkDirWritable fails when dir takes no new file. MkdirAll cannot tell: it
+// accepts an existing directory this process cannot write.
+func checkDirWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".probe-*")
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	_ = os.Remove(f.Name())
+	return nil
 }
 
 // writeFile creates path and hands it to fn, closing it afterwards.

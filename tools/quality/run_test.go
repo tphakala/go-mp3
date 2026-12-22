@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tphakala/go-mp3/internal/quality"
 )
@@ -166,5 +169,167 @@ func TestMeasureRejectsRateMismatch(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "32000 Hz") || !strings.Contains(err.Error(), "44100 Hz") {
 		t.Fatalf("error does not name both rates: %v", err)
+	}
+}
+
+// TestMeasureResamplesOnce: at a rate other than 48 kHz the two scorers share
+// one resample of each WAV and both get the 48 kHz files; without a scorer
+// nothing is resampled, and without ffmpeg the scores stay NaN with a warning
+// and the case still succeeds.
+func TestMeasureResamplesOnce(t *testing.T) {
+	prog, ok := quality.ProgramByName(progToneClick)
+	if !ok {
+		t.Fatal("program missing")
+	}
+	const rate, kbps = 44100, 128
+	ref := genRef(prog, rate, 1)
+	stream, err := encodeGoMP3(ref, rate, kbps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bins := t.TempDir()
+	// $5 is the input and $8 the output of to48k's command line.
+	ffmpeg := writeFakeBin(t, bins, "ffmpeg", `echo x >> calls; cp "$5" "$8"`)
+	// The scorers answer only for the resampled reference and decode, in order.
+	t.Setenv("PAIR48", "gomp3-ref-aligned-48k.wav gomp3-aligned-48k.wav")
+	visqol := writeFakeBin(t, bins, "visqol", `[ "$2 $4" = "$PAIR48" ] && echo "MOS-LQO: 4.25"`)
+	peaq := writeFakeBin(t, bins, "peaq-odg", `[ "$2 $3" = "$PAIR48" ] && echo "Objective Difference Grade: -0.5"`)
+	for _, c := range []struct {
+		name         string
+		ffmpeg       string
+		visqol, peaq string
+		calls        int
+		mos, odg     float64
+		warning      string
+	}{
+		{"both scorers", ffmpeg, visqol, peaq, 2, 4.25, -0.5, ""},
+		{"no scorer", ffmpeg, "", "", 0, math.NaN(), math.NaN(), ""},
+		{"no ffmpeg", "", visqol, peaq, 0, math.NaN(), math.NaN(), "needs ffmpeg"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tl := tools{ffmpeg: c.ffmpeg, scorers: &scorers{visqol: c.visqol, peaq: c.peaq}}
+			var log bytes.Buffer
+			r, err := measure(t.Context(), tl, dir, "go-mp3", "gomp3", ref, stream, rate, false, &log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if n := strings.Count(string(calls), "\n"); n != c.calls {
+				t.Errorf("ffmpeg ran %d times, want %d", n, c.calls)
+			}
+			if fmtMetric(r.MOS) != fmtMetric(c.mos) || fmtMetric(r.ODG) != fmtMetric(c.odg) {
+				t.Errorf("MOS %v ODG %v, want %v and %v", r.MOS, r.ODG, c.mos, c.odg)
+			}
+			if got := log.String(); (c.warning == "") != (got == "") || !strings.Contains(got, c.warning) {
+				t.Errorf("log %q, want %q", got, c.warning)
+			}
+		})
+	}
+}
+
+// setInterruptGrace changes the wait for a cancellation until the test ends.
+func setInterruptGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := interruptGrace
+	interruptGrace = d
+	t.Cleanup(func() { interruptGrace = old })
+}
+
+// TestInterruptPendingAtDeadline: a cancellation that has arrived counts even
+// when the wait is over at the same moment.
+func TestInterruptPendingAtDeadline(t *testing.T) {
+	setInterruptGrace(t, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 100 { // select picks at random between two ready cases
+		if !interruptPending(ctx) {
+			t.Fatal("a cancelled context reads as not interrupted")
+		}
+	}
+}
+
+// cancelOnFailure is a log sink that cancels a run shortly after a case failed.
+type cancelOnFailure struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnFailure) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("FAILED")) {
+		time.AfterFunc(20*time.Millisecond, w.cancel)
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestInterruptedLastCaseKeepsReport: a Ctrl-C that kills the last case's
+// encoder leaves the previous report in place. The terminal signals the encoder
+// too, so here the grid is over before ctx is cancelled.
+func TestInterruptedLastCaseKeepsReport(t *testing.T) {
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "exit 1")
+	t.Setenv("PATH", t.TempDir())
+	outDir := t.TempDir()
+	path := filepath.Join(outDir, "report.md")
+	const old = "previous report"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	setInterruptGrace(t, time.Minute) // the cancel must land in it, however slow the host
+	errw := &cancelOnFailure{cancel: cancel}
+	if code := run(ctx, gridArgs("1", outDir, "-reference=lame", "-lame="+fakeLame), errw); code != exitInterrupted {
+		t.Errorf("run() exit %d, want exitInterrupted %d; stderr:\n%s", code, exitInterrupted, errw.String())
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != old {
+		t.Errorf("report holds %q (err %v), want the previous one", b, err)
+	}
+}
+
+// TestRunUnwritableReportStopsBeforeGrid: a report path that cannot be written,
+// here a directory, is a setup error before any case runs, also when it is a
+// directory only because the run itself creates it. The fake lame marks a case
+// that did run.
+func TestRunUnwritableReportStopsBeforeGrid(t *testing.T) {
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "echo FAKE-LAME >&2; exit 1")
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	in := func(name string) string { return filepath.Join(dir, name) }
+	for _, c := range []struct {
+		name  string
+		flags []string
+	}{
+		{"existing directory at -out", []string{flagOut, t.TempDir()}},
+		{"existing directory at -json", []string{flagJSON, t.TempDir()}},
+		{"-out is the directory of -json", []string{flagOut, in("a"), flagJSON, in("a/report.json")}},
+		{"-out is -work", []string{flagOut, in("b"), "-work", in("b")}},
+		{"-json is -score-cache", []string{flagJSON, in("c"), "-score-cache", in("c")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var errbuf bytes.Buffer
+			code := run(t.Context(), append(gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame), c.flags...), &errbuf)
+			if code != exitSetup || strings.Contains(errbuf.String(), "FAKE-LAME") {
+				t.Fatalf("run() exit %d, want exitSetup %d before any case; stderr:\n%s", code, exitSetup, errbuf.String())
+			}
+		})
+	}
+}
+
+// TestRunCreatesReportDirectories: each report's missing directory is created,
+// as the default paths need in a fresh checkout.
+func TestRunCreatesReportDirectories(t *testing.T) {
+	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "exit 1")
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	out, jsonOut := filepath.Join(dir, "a", "b", "report.md"), filepath.Join(dir, "c", jsonName)
+	var errbuf bytes.Buffer
+	args := append(gridArgs("1", dir, "-reference=lame", "-lame="+fakeLame), flagOut, out, flagJSON, jsonOut)
+	if code := run(t.Context(), args, &errbuf); code != exitCases {
+		t.Fatalf("run() exit %d, want exitCases %d; stderr:\n%s", code, exitCases, errbuf.String())
+	}
+	for _, path := range []string{out, jsonOut} {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
 	}
 }

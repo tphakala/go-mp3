@@ -44,9 +44,9 @@ const (
 // its reference. Higher SNRs and lower LSD and PreEcho are better.
 // Gain and Bandwidth are informational.
 type Metrics struct {
-	SNR            float64 // dB, full band, capped at SNRCap
-	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; reference content deg lacks (a lowpass) lowers it as a level drop does
-	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR; clamped to [-SNRCap, SNRCap], -SNRCap for a decode with no component along the reference
+	SNR            float64 // dB, full band, at most SNRCap with no lower limit; NaN when a reference channel is silent
+	Gain           float64 // least-squares gain of deg against ref, one fit across all channels; negative for inverted polarity; reference content deg lacks (a lowpass) lowers it as a level drop does; NaN when the whole reference is silent
+	CompensatedSNR float64 // dB, SNR against the reference scaled by Gain, which is also the signal term, so it is scale invariant and can fall below SNR; each channel clamped to [-SNRCap, SNRCap], -SNRCap when Gain is 0 (no component along the reference over all channels, as in a silent decode); NaN when a reference channel is silent
 	BandSNR        float64 // dB, STFT bins at or below BandLimitHz
 	SegSNR         float64 // dB, mean per-segment SNR clamped to [SegSNRMin, SegSNRMax]; NaN when no active segment
 	LSD            float64 // dB, mean log-spectral distance over active frames; NaN when no active frame
@@ -56,8 +56,16 @@ type Metrics struct {
 }
 
 // Compare measures deg against ref (planar channels of equal length, already
-// aligned). Gain is fitted across channels, Bandwidth is the maximum over
-// channels, PreEchoN is the total, and the other metrics are channel means.
+// aligned). No channels, or differing channel counts, give NaN for Gain and
+// every dB figure.
+//
+// Samples are PCM scale, full scale 1. The activity and attack floors are
+// absolute levels, and SNR, Gain and CompensatedSNR sum products of samples,
+// which underflow or overflow at levels far outside that scale and make those
+// figures meaningless.
+//
+// Gain is fitted across channels, Bandwidth is the maximum over channels,
+// PreEchoN is the total, and the other metrics are channel means.
 // For SNR, CompensatedSNR, BandSNR, SegSNR, and LSD a NaN channel value
 // propagates, so a metric undefined on one channel is undefined for the
 // pair. PreEcho is the exception: a channel with no detected
@@ -143,15 +151,17 @@ func snrFrom(sig, errE float64) float64 {
 }
 
 // SNR is the full-band signal-to-noise ratio of deg against ref in dB over
-// their common length.
+// their common length, at most SNRCap with no lower limit. It is NaN when ref
+// is silent. Samples are PCM scale, as for Compare.
 func SNR(ref, deg []float64) float64 {
 	n := min(len(ref), len(deg))
 	sig, errE := energies(ref, deg, 0, n)
 	return snrFrom(sig, errE)
 }
 
-// fittedGain minimizes the squared error between deg and gain*ref. Pooling
-// the sample products across channels keeps stereo balance errors measurable.
+// fittedGain minimizes the squared error between deg and gain*ref, and is NaN
+// when ref is silent on every channel. Pooling the sample products across
+// channels keeps stereo balance errors measurable.
 func fittedGain(ref, deg [][]float64) float64 {
 	var sig, cross float64
 	for c, ch := range ref {
@@ -168,9 +178,12 @@ func fittedGain(ref, deg [][]float64) float64 {
 
 // compensatedSNR is the SNR of deg against gain*ref, clamped to
 // [-SNRCap, SNRCap]. It falls without bound as deg loses its component along
-// ref, so a deg with none (gain 0, a silent decode) against a ref with energy
-// is the floor, not NaN: NaN stays reserved for a silent ref, where there is
-// nothing to measure.
+// ref, so gain 0 (the channels together have no such component, as in a silent
+// decode) against a ref with energy is the floor, not NaN: NaN stays reserved
+// for a silent ref, where there is nothing to measure. gain is pooled, so a deg
+// silent on this channel alone meets a nonzero gain and reads 0 dB: its error is
+// all of gain*ref. Samples are PCM scale, or the energy of gain*ref can
+// underflow to 0 and read as the floor.
 func compensatedSNR(ref, deg []float64, gain float64) float64 {
 	n := min(len(ref), len(deg))
 	var sig, errE float64

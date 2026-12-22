@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
 	"github.com/tphakala/go-mp3/internal/quality"
@@ -146,6 +148,23 @@ func TestRunReferenceSetupErrors(t *testing.T) {
 	}
 }
 
+// TestInterruptedProbeIsInterrupted: a Ctrl-C during the encoder probe ends the
+// run as interrupted, not as an ffmpeg without libmp3lame. The terminal signals
+// ffmpeg too, so here the probe has failed before ctx is cancelled.
+func TestInterruptedProbeIsInterrupted(t *testing.T) {
+	binDir := t.TempDir()
+	writeFakeBin(t, binDir, "ffmpeg", "exit 1")
+	t.Setenv("PATH", binDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	setInterruptGrace(t, time.Minute)            // the cancel below must land in it, however slow the host
+	time.AfterFunc(200*time.Millisecond, cancel) // well after the fake has exited
+	var errbuf bytes.Buffer
+	if code := run(ctx, gridArgs("1", t.TempDir(), forceFFmpeg), &errbuf); code != exitInterrupted {
+		t.Fatalf("run() exit %d, want exitInterrupted %d; stderr:\n%s", code, exitInterrupted, errbuf.String())
+	}
+}
+
 // TestQualityHarnessFFmpegLibmp3lame pins the libmp3lame capability probe: an
 // empty or unresolvable ffmpeg reports the encoder absent (so run() degrades to
 // a clear setup error rather than failing every case cryptically), and a real
@@ -217,11 +236,17 @@ func TestResolveReference(t *testing.T) {
 
 const jsonName = "report.json"
 
+// The report path flags.
+const (
+	flagOut  = "-out"
+	flagJSON = "-json"
+)
+
 // gridArgs is a one-case grid writing both reports under outDir, preceded by
 // extra flags (for example -reference=lame).
 func gridArgs(seconds, outDir string, extra ...string) []string {
 	return append(extra, "-rates=44100", "-bitrates=128", "-programs=tone-click", "-seconds="+seconds,
-		"-out", filepath.Join(outDir, "report.md"), "-json", filepath.Join(outDir, jsonName))
+		flagOut, filepath.Join(outDir, "report.md"), flagJSON, filepath.Join(outDir, jsonName))
 }
 
 // writeFakeBin writes an executable /bin/sh script named name into dir.

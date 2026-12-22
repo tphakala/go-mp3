@@ -2,7 +2,7 @@ package enc
 
 // reorderShort maps a short granule's MDCT-order spectrum into coding
 // order: the layout the bitstream actually carries for a short block
-// (ISO/IEC 11172-3 2.4.2.7). MDCTGranuleBlock(blockShort) (mdct.go)
+// (ISO/IEC 11172-3 2.4.2.7). MDCTGranule for blockShort (mdct.go)
 // produces src window-major within each subband: src[b*18+w*6+k] holds
 // window w's k-th of 6 lines in subband b (b in 0..31, w in 0..2, k in
 // 0..5), so window w's full 192-line sequence is X_w[6b+k] = src[b*18+w*6+k].

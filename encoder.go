@@ -199,9 +199,11 @@ func (e *Encoder) Reset(cfg EncoderConfig) error {
 // emitted frames; do not assume a fixed number of frames per call when
 // sizing dst or counting output. Finite samples are accepted at any
 // magnitude; any sample outside [-1, 1] is clamped to [-1, 1] before
-// encoding. A NaN or an Inf anywhere returns ErrInvalidAudio instead (see
-// its doc comment above). EncodeFrame is append-style, like
-// strconv.AppendInt: allocation-free when dst has spare capacity.
+// encoding, and a channel whose samples in a frame all stay below 2^-29 (1/64
+// of a 24-bit PCM step, -175 dBFS) is encoded as silence there. A NaN or an
+// Inf anywhere returns ErrInvalidAudio instead (see its doc comment above).
+// EncodeFrame is append-style, like strconv.AppendInt: allocation-free when
+// dst has spare capacity.
 //
 // Only the final frame of a stream may be shorter than FrameSize; a short
 // frame is zero-padded internally and finalizes the stream, so submitting

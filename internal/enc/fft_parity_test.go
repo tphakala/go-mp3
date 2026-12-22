@@ -45,9 +45,9 @@ const fftParityKinds = 14
 // sign is compared. Kind 1 is a subnormal, so the first stages' products
 // round in the subnormal range. Kinds 2 to 13 are frontParitySample at the
 // twelve decades from 1e-6 to 1e5, with its signed zeros, subnormals and
-// 1e150 planted among ordinary values. Non-finite input is left out:
-// frontParitySample's NaN would reach every output of both forms, and the
-// comparison treats two NaNs as equal.
+// 1e150 planted among ordinary values. Non-finite input is left out: a NaN
+// would reach every output of both forms, and the comparison treats two NaNs
+// as equal.
 func fftParitySample(seed *uint64, i, kind int) float64 {
 	switch kind {
 	case 0:
@@ -55,7 +55,7 @@ func fftParitySample(seed *uint64, i, kind int) float64 {
 	case 1:
 		return testsignal.LCGSigned(seed) * 1e-310
 	}
-	return frontParitySample(seed, i, math.Pow(10, float64(kind)-8), false)
+	return frontParitySample(seed, i, math.Pow(10, float64(kind)-8))
 }
 
 // checkFFTParity draws one complex input of the given kind and requires

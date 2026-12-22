@@ -14,16 +14,16 @@ import (
 // PROVENANCE.md and internal/enc/doc.go): dec's production code never
 // imports enc, only this _test.go file does.
 //
-// The encoder's analysis filterbank (internal/enc.Filterbank) has no
+// The encoder's analysis filterbank (internal/enc.AnalyzeSubbands) has no
 // bit-exact reference stream of its own to check against; the reconstruction
 // gate is the only oracle available. It streams a synthetic PCM program
-// through Filterbank.AnalyzeGranule, hands each granule's subband output
+// through AnalyzeSubbands, hands each granule's subband output
 // straight to the decoder's synthesis filterbank (mp3dSynthGranule, the
 // mathematical inverse of the analysis filterbank), and asserts the
 // round trip reproduces the input at high SNR after correcting for the
 // chain's fixed delay and gain.
 //
-// grbuf layout: analyzeGranule's out[t][b] (subband b at subband-sample
+// grbuf layout: AnalyzeSubbands' sub[t*32+b] (subband b at subband-sample
 // time t) maps to grbuf[b*18+t]. This is confirmed against synth.go: full
 // decoding calls mp3dSynthGranule(qmfState, grbuf, nbands=18, ...), and
 // mp3dDctII(grbuf[576*i:576*i+576], nbands) walks grbuf[k:] for k in
@@ -53,23 +53,24 @@ func TestReconstructionGate(t *testing.T) {
 		x[n] = float64(a1*math.Sin(2*math.Pi*f1*t)) + float64(a2*math.Sin(2*math.Pi*f2*t))
 	}
 
+	// The encoder's input: zeros as history, then x.
+	in := make([]float32, enc.HistoryLen+totalSamples)
+	for n, v := range x {
+		in[enc.HistoryLen+n] = float32(v)
+	}
+
 	pcm := make([]float32, totalSamples)
 
-	var fb enc.Filterbank
 	var qmfState [960]float32
 	lins := make([]float32, (18+15)*64)
 	grbuf := make([]float32, 576)
-	in := make([]float64, samplesPerGranule)
-	var out [18][32]float64
+	var sub [576]float32
 
 	for g := range granules {
-		for i := range samplesPerGranule {
-			in[i] = enc.PCMScale * x[g*samplesPerGranule+i]
-		}
-		fb.AnalyzeGranule(in, &out)
+		enc.AnalyzeSubbands((*[enc.HistoryLen + 576]float32)(in[g*samplesPerGranule:]), &sub)
 		for tt := range 18 {
 			for b := range 32 {
-				grbuf[b*18+tt] = float32(out[tt][b])
+				grbuf[b*18+tt] = sub[tt*32+b]
 			}
 		}
 		mp3dSynthGranule(qmfState[:], grbuf, 18, 1, pcm[g*samplesPerGranule:g*samplesPerGranule+samplesPerGranule], lins)
@@ -147,11 +148,10 @@ func TestReconstructionGate(t *testing.T) {
 	}
 
 	// fbChainGain is the measured round-trip gain of the analysis+synthesis
-	// filterbank pair once PCMScale pre-scales the input (see PCMScale's
-	// doc comment in internal/enc/filterbank.go for how its value of 0.5
-	// was calibrated against this same measurement). It measures 1.0: the
-	// ISO analysis window (fbWindow) and matrix (fbMatrix), combined with
-	// PCMScale=0.5, land the analysis+synthesis round trip at unity gain.
+	// filterbank pair with PCMScale in the analysis coefficients (see PCMScale's
+	// doc comment in internal/enc/filterbank.go). It measures 1.0: the ISO
+	// analysis window and matrixing, combined with PCMScale=0.5, land the
+	// analysis+synthesis round trip at unity gain.
 	const fbChainGain = 1.0
 	if math.Abs(mean-fbChainGain) > fbChainGain*0.01 {
 		t.Fatalf("measured mean gain = %v, want within 1%% of frozen fbChainGain = %v", mean, fbChainGain)

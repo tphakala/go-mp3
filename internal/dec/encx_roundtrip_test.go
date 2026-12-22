@@ -659,8 +659,8 @@ const psyXrCalibrationDensityFloor = 0.02
 // density-based, not a raw per-band sum.
 //
 // This test drives the encoder's own production analysis functions
-// directly (enc.Filterbank, enc.FlipOddSubbands, enc.MDCTGranule,
-// enc.AliasReduce, enc.PsyModel.AnalyzeGranule), the long-block sequence
+// directly (enc.AnalyzeSubbands, enc.MDCTGranule,
+// enc.PsyModel.AnalyzeGranule), the long-block sequence
 // internal/enc.Encoder.codeFrame runs per granule-channel (the test reads
 // only AnalyzeGranule's long-block outputs), but bypasses
 // Encoder/codeGranule entirely: no quantization, no scfState, nothing
@@ -691,8 +691,11 @@ func TestPsyXrCalibration(t *testing.T) {
 			total := (psyXrCalibrationWarmup + psyXrCalibrationGranules) * 576
 			pcm := prog.gen(sr, total)
 
-			var fb enc.Filterbank
-			var prev, cur [18][32]float64
+			samples := make([]float32, enc.HistoryLen+total) // zeros as history, then pcm
+			for i, v := range pcm {
+				samples[enc.HistoryLen+i] = float32(v)
+			}
+			var prev, cur [576]float32
 			var xr [576]float64
 
 			var psy enc.PsyModel
@@ -703,15 +706,9 @@ func TestPsyXrCalibration(t *testing.T) {
 			var sumXr, sumEn [22]float64
 
 			for g := range psyXrCalibrationWarmup + psyXrCalibrationGranules {
-				var in [576]float64
-				for i := range 576 {
-					in[i] = pcm[g*576+i] * enc.PCMScale
-				}
-				fb.AnalyzeGranule(in[:], &cur)
-				enc.FlipOddSubbands(&cur)
-				enc.MDCTGranule(&prev, &cur, &xr)
+				enc.AnalyzeSubbands((*[enc.HistoryLen + 576]float32)(samples[g*576:]), &cur)
+				enc.MDCTGranule(&prev, &cur, 0, &xr) // 0: a long block
 				prev = cur
-				enc.AliasReduce(&xr)
 
 				copy(psyWin[:len(psyWin)-576], psyWin[576:])
 				copy(psyWin[len(psyWin)-576:], pcm[g*576:g*576+576])

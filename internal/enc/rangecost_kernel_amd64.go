@@ -2,9 +2,11 @@
 
 package enc
 
-import "golang.org/x/sys/cpu"
+import "github.com/tphakala/simd/cpu"
 
-var hasAVX2 = cpu.X86.HasAVX2
+// hasAVX2 selects the AVX2 kernels of this package. It comes from simd so that
+// SIMD_DISABLE turns them off too.
+var hasAVX2 = cpu.X86.AVX2
 
 // subMinReduce returns min over i of a[i]-b[i]. On amd64 it uses the fused AVX2
 // kernel when the CPU has AVX2 (default GOAMD64=v1 does not guarantee it, so the

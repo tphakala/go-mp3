@@ -6,7 +6,7 @@ package enc
 // blockShort granules, carrying the long window's rise (start) or fall
 // (stop) so the overlap-add TDAC chain stays consistent across the
 // transition; blockShort switches to three 12-point windows per subband for
-// better time resolution around a transient. MDCTGranuleBlock (mdct.go)
+// better time resolution around a transient. MDCTGranule (mdct.go)
 // dispatches on these values; the decoder's l3ImdctGr (internal/dec/imdct.go)
 // dispatches on the same four values via its own blockType parameter.
 const (

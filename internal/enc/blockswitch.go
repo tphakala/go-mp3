@@ -49,18 +49,20 @@ const attackNoPrior = 1e300
 // near-zero energy). lastE is e[2], the new carry for the NEXT granule's
 // call.
 //
-// Every sub-block energy sum is FMA-blocked (sum += float64(v*v)); the
+// Every sub-block energy sum is FMA-blocked (e0 += float64(v0 * v0)); the
 // ratio comparison (attackRatio*prev) feeds only a comparison, never a
 // +/-, so it needs no such wrap.
-func attackDetect(pcm []float64, prevE float64) (attack bool, lastE float64) {
-	var e [3]float64
-	for k := range 3 {
-		var sum float64
-		for _, v := range pcm[k*192 : k*192+192] {
-			sum += float64(v * v)
-		}
-		e[k] = sum
+func attackDetect(pcm []float32, prevE float64) (attack bool, lastE float64) {
+	// The three sums run side by side; each still adds its samples in order.
+	var e0, e1, e2 float64
+	p0, p1, p2 := pcm[:192], pcm[192:384], pcm[384:576]
+	for i := range 192 {
+		v0, v1, v2 := float64(p0[i]), float64(p1[i]), float64(p2[i])
+		e0 += float64(v0 * v0)
+		e1 += float64(v1 * v1)
+		e2 += float64(v2 * v2)
 	}
+	e := [3]float64{e0, e1, e2}
 
 	prev := prevE
 	for k := range 3 {

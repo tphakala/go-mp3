@@ -18,3 +18,5 @@
 // forward transform against its own inverse is the only oracle available
 // for an encoder with no bit-exact reference stream.
 package enc
+
+//go:generate go run ./kernelgen

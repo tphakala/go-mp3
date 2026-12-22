@@ -104,9 +104,10 @@ func (k *kernel) load(param string, off, step int) *node {
 	return k.push(&node{op: opLoad, ref: k.ref(param, off, step)})
 }
 
-// load4 is param[off+i + j*stride] for i in 0..3.
+// load4 is param[off+i + j*stride] for i in 0..3. The groups of four must not
+// overlap from one j to the next: a stride below four panics.
 func (k *kernel) load4(param string, off, stride int) (r [4]*node) {
-	l := k.push(&node{op: opLoad4, ref: k.ref(param, off, stride)})
+	l := k.push(&node{op: opLoad4, ref: k.groups(param, off, stride)})
 	for i := range r {
 		r[i] = k.push(&node{op: opPart, args: []*node{l}, part: i})
 	}
@@ -118,9 +119,17 @@ func (k *kernel) store(param string, off int, v *node) {
 	k.push(&node{op: opStore, args: []*node{v}, ref: k.ref(param, off, 1)})
 }
 
-// store4 writes v[i] to param[off+i + j*stride].
+// store4 writes v[i] to param[off+i + j*stride], with the stride load4 takes.
 func (k *kernel) store4(param string, off, stride int, v []*node) {
-	k.push(&node{op: opStore4, args: v, ref: k.ref(param, off, stride)})
+	k.push(&node{op: opStore4, args: v, ref: k.groups(param, off, stride)})
+}
+
+// groups is the ref of a load4 or store4.
+func (k *kernel) groups(param string, off, stride int) ref {
+	if stride < 4 {
+		panic(fmt.Sprintf("%s: groups of four with stride %d", k.name, stride))
+	}
+	return k.ref(param, off, stride)
 }
 
 func (k *kernel) reverse(a *node) *node { return k.push(&node{op: opReverse, args: []*node{a}}) }

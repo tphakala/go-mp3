@@ -28,18 +28,21 @@ func TestCommittedKernelsMatchGenerator(t *testing.T) {
 func TestCheckRefusesUntranslatable(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		n, step int
+		n, step int // a step of 0 stands for groups of four, stride apart
+		stride  int
 		inPlace bool
 		refused bool
 	}{
-		{"overlapping last batch", 18, 1, false, false},
-		{"in place", 16, 1, true, true},
-		{"as many elements as lanes", 8, 1, false, false},
-		{"fewer elements than lanes", 7, 1, false, true},
-		{"repeated table, whole batches", 16, repeat4, false, false},
-		{"repeated table, last batch at its start", 12, repeat4, false, false},
-		{"repeated table, last batch inside it", 18, repeat4, false, true},
-		{"every other element", 16, 2, false, true},
+		{"overlapping last batch", 18, 1, 0, false, false},
+		{"in place", 16, 1, 0, true, true},
+		{"as many elements as lanes", 8, 1, 0, false, false},
+		{"fewer elements than lanes", 7, 1, 0, false, true},
+		{"repeated table, whole batches", 16, repeat4, 0, false, false},
+		{"repeated table, last batch at its start", 12, repeat4, 0, false, false},
+		{"repeated table, last batch inside it", 18, repeat4, 0, false, true},
+		{"every other element", 16, 2, 0, false, true},
+		{"groups of four, adjacent", 16, 0, 4, false, false},
+		{"groups of four, overlapping", 16, 0, 3, false, true},
 	} {
 		func() {
 			defer func() {
@@ -52,7 +55,12 @@ func TestCheckRefusesUntranslatable(t *testing.T) {
 				to = from
 			}
 			k := newKernel("test", tc.n, arr("in", 64), arr("out", 64))
-			k.store(to, 0, k.load(from, 0, tc.step))
+			if tc.step == 0 {
+				v := k.load4(from, 0, tc.stride)
+				k.store4(to, 0, tc.stride, v[:])
+			} else {
+				k.store(to, 0, k.load(from, 0, tc.step))
+			}
 			k.check(8)
 		}()
 	}

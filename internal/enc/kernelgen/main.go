@@ -27,8 +27,9 @@
 // method in kernel.go, a case in goform.go and in emitter.node, and its
 // instructions in x86.go and neon.go.
 //
-// The generator refuses (panics on) four things it cannot translate: a load with
-// another step than 1, -1 or repeat4; a kernel that loads from an array it stores to, because loads may be repeated
+// The generator refuses (panics on) five things it cannot translate: a load with
+// another step than 1, -1 or repeat4; a load4 or store4 with a stride below four;
+// a kernel that loads from an array it stores to, because loads may be repeated
 // and the last batch may recompute elements; one with fewer elements than a
 // vector has lanes; and one that reads a repeat4 table when its element count is
 // no multiple of four, because its last batch would start inside the table. It

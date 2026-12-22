@@ -80,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         # Both arches again: the noasm build drops the assembly quantizer,
-        # pair-bound, line-scan, region-cost, filterbank and MDCT kernels and
+        # pair-bound, line-scan, region-cost, band-noise, filterbank and MDCT kernels and
         # the simd line scaling, FFT stage and spreading kernels for their
         # pure-Go references, and the encoder goldens must stay bit-exact
         # without the SIMD path just as they do with it. The same build drops

@@ -182,9 +182,10 @@ func (s *loopSpectrum) quantizeBand(dst []int32, y []float32, off int, step floa
 
 // bandClasses fills s.pairs.class with the magClassOf the largest magnitude each
 // band has among the big values of part, for the lines quantizeAt wrote at gg
-// and s.pairs scanned. The quantizer never reverses an order, so a band's largest
-// line stays its largest when quantized, and only the band the big values end
-// in has to be looked at again: past them no line is above 1.
+// and s.pairs scanned; part is that scan's partition. The quantizer never reverses
+// an order, so a band's largest line stays its largest when quantized, and only
+// the band the big values end in has to be looked at again: past the scan's big
+// values no line is above 1. For any other partition loadClasses walks the lines.
 func (s *loopSpectrum) bandClasses(gg int, part spectrumPartition) {
 	var tops [40]int32
 	n := (s.lay.nBands + 1) &^ 1 // the kernels take even lengths

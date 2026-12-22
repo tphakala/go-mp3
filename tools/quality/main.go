@@ -439,7 +439,7 @@ func interruptPending(ctx context.Context) bool {
 	case <-ctx.Done():
 		return true
 	case <-time.After(interruptGrace):
-		return false
+		return ctx.Err() != nil // select picks either case when both are ready
 	}
 }
 

@@ -234,6 +234,19 @@ func setInterruptGrace(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { interruptGrace = old })
 }
 
+// TestInterruptPendingAtDeadline: a cancellation that has arrived counts even
+// when the wait is over at the same moment.
+func TestInterruptPendingAtDeadline(t *testing.T) {
+	setInterruptGrace(t, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 100 { // select picks at random between two ready cases
+		if !interruptPending(ctx) {
+			t.Fatal("a cancelled context reads as not interrupted")
+		}
+	}
+}
+
 // cancelOnFailure is a log sink that cancels a run shortly after a case failed.
 type cancelOnFailure struct {
 	bytes.Buffer

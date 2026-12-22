@@ -426,8 +426,9 @@ func fail(errw io.Writer, err error) int {
 	return exitSetup
 }
 
-// interruptGrace is how long interruptPending waits for a cancellation.
-const interruptGrace = 100 * time.Millisecond
+// interruptGrace is how long interruptPending waits for a cancellation. It is a
+// variable so that tests can change it.
+var interruptGrace = 100 * time.Millisecond
 
 // interruptPending reports whether the run was interrupted, and first gives a
 // Ctrl-C under way time to cancel ctx. A terminal sends the signal to the

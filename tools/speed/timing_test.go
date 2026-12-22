@@ -103,6 +103,14 @@ func TestTimeFileCountsRejectedInput(t *testing.T) {
 	}
 }
 
+// setInterruptGrace changes the wait for a cancellation until the test ends.
+func setInterruptGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := interruptGrace
+	interruptGrace = d
+	t.Cleanup(func() { interruptGrace = old })
+}
+
 // An interrupt that lands while -ref is still looking for its encoder ends
 // the run as interrupted, not as a setup error. A terminal signals ffmpeg too,
 // so here the probe has failed before ctx is cancelled.
@@ -111,7 +119,8 @@ func TestInterruptedRefSetupIsInterrupted(t *testing.T) {
 	path := sineWAV(t, t.TempDir(), fileA, 48000, 12000, 440, 0.5)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	time.AfterFunc(50*time.Millisecond, cancel) // well after the fake has exited
+	setInterruptGrace(t, time.Minute)            // the cancel below must land in it, however slow the host
+	time.AfterFunc(200*time.Millisecond, cancel) // well after the fake has exited
 	var out, errb bytes.Buffer
 	if code := run(ctx, []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", path}, &out, &errb); code != exitInterrupted {
 		t.Errorf("exit %d, want %d\nstderr: %s", code, exitInterrupted, errb.String())
@@ -147,6 +156,7 @@ func TestInterruptedLastCaseKeepsJSON(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var out bytes.Buffer
+	setInterruptGrace(t, time.Minute) // the cancel must land in it, however slow the host
 	errw := &cancelOnFailure{cancel: cancel}
 	args := []string{flagRef, "-ffmpeg", bin, flagSecs, "1", flagBitrates, "64", flagJSON, jsonPath, path}
 	if code := run(ctx, args, &out, errw); code != exitInterrupted {

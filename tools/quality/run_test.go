@@ -226,6 +226,14 @@ func TestMeasureResamplesOnce(t *testing.T) {
 	}
 }
 
+// setInterruptGrace changes the wait for a cancellation until the test ends.
+func setInterruptGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := interruptGrace
+	interruptGrace = d
+	t.Cleanup(func() { interruptGrace = old })
+}
+
 // cancelOnFailure is a log sink that cancels a run shortly after a case failed.
 type cancelOnFailure struct {
 	bytes.Buffer
@@ -253,6 +261,7 @@ func TestInterruptedLastCaseKeepsReport(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	setInterruptGrace(t, time.Minute) // the cancel must land in it, however slow the host
 	errw := &cancelOnFailure{cancel: cancel}
 	if code := run(ctx, gridArgs("1", outDir, "-reference=lame", "-lame="+fakeLame), errw); code != exitInterrupted {
 		t.Errorf("run() exit %d, want exitInterrupted %d; stderr:\n%s", code, exitInterrupted, errw.String())

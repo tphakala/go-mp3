@@ -157,7 +157,8 @@ func TestInterruptedProbeIsInterrupted(t *testing.T) {
 	t.Setenv("PATH", binDir)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	time.AfterFunc(50*time.Millisecond, cancel) // well after the fake has exited
+	setInterruptGrace(t, time.Minute)            // the cancel below must land in it, however slow the host
+	time.AfterFunc(200*time.Millisecond, cancel) // well after the fake has exited
 	var errbuf bytes.Buffer
 	if code := run(ctx, gridArgs("1", t.TempDir(), forceFFmpeg), &errbuf); code != exitInterrupted {
 		t.Fatalf("run() exit %d, want exitInterrupted %d; stderr:\n%s", code, exitInterrupted, errbuf.String())

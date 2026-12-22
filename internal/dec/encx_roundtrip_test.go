@@ -493,7 +493,7 @@ func TestEncoderRoundTripSNR(t *testing.T) {
 // TestEncoderSilence requires one second of exact-zero PCM to round-trip
 // to near-zero decoded output, and requires every emitted frame's
 // main-data area to be all zero bytes: silence quantizes to
-// minGlobalGain(all-zero xr) = 0 and partitionSpectrum's rzero scan
+// global_gain 0, the minimum gain, and partitionSpectrum's rzero scan
 // consumes the whole 576-line spectrum, so part23Length is exactly 0 for
 // every granule and the frame's entire post-side-info region is zero
 // stuffing. Checking the raw bytes (rather than needing an exported

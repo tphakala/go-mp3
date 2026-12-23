@@ -173,7 +173,7 @@ decoded, and scored against the original.
   guarantee good perceived quality.
 
 Snapshot (2026-12-05, LAME 3.101 beta 3), 128 kbps, decoded output scored
-against the source:
+against the source over the full band at the clips' own level:
 
 | Clip              | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
 |-------------------|----------------------|--------------------|
@@ -184,7 +184,7 @@ ViSQOL favours go-mp3 on both clips while PEAQ favours LAME by about one grade
 (0.8 and 1.1 ODG); the PEAQ gap is the honest signal that go-mp3's noise
 shaping still lags LAME. This is a small
 directional sample, not a full benchmark; results vary with material and
-bitrate. The harness below reproduces this against a full corpus, and a
+bitrate. The harness below runs this comparison against a full corpus, and a
 lame-free CI regression gate (`task quality:gate`) guards go-mp3's own
 objective quality.
 

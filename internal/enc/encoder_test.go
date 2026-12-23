@@ -261,23 +261,19 @@ func TestEncoderHeldFrameContract(t *testing.T) {
 
 // TestEncoderNaN requires a NaN OR an Inf (+Inf and -Inf both checked)
 // anywhere in samples to return ErrInvalidAudio, append nothing, and
-// poison the encoder until Reset. Each bad value sits at an interior
-// channel/sample index (not the first or last of either), matching how a
-// real corrupt-upstream sample would arrive. Without dedicated Inf
-// coverage, deleting the `|| math.IsInf(f, 0)` half of EncodeFrame's guard
-// would leave this suite green while an Inf silently clamped to 1.0
-// instead of poisoning; each subtest below exercises the full contract
+// poison the encoder until Reset. The bad values are the first sample, an interior one
+// and the last of a call, the first or a later one; each subtest exercises the full contract
 // (reject, append nothing, poison persists across a subsequent clean call
 // and a nil drain call, Reset clears it) for its own bad value.
 func TestEncoderNaN(t *testing.T) {
 	cases := []struct {
-		name    string
-		ch, idx int
-		bad     float32
+		name           string
+		calls, ch, idx int // the calls before the bad one, and where it is
+		bad            float32
 	}{
-		{"NaN", 1, 500, float32(math.NaN())},
-		{"PositiveInf", 0, 300, float32(math.Inf(1))},
-		{"NegativeInf", 1, 800, float32(math.Inf(-1))},
+		{"NaN", 2, 1, 1151, float32(math.NaN())},
+		{"PositiveInf", 1, 0, 0, float32(math.Inf(1))},
+		{"NegativeInf", 0, 1, 800, float32(math.Inf(-1))},
 	}
 
 	for _, c := range cases {
@@ -288,15 +284,21 @@ func TestEncoderNaN(t *testing.T) {
 				t.Fatalf("New: %v", err)
 			}
 			seed := uint64(4)
+			head := []byte("head")
+			for range c.calls {
+				if _, err := e.EncodeFrame(nil, planarSamples(&seed, 2, 0.5)); err != nil {
+					t.Fatalf("EncodeFrame before %s: %v", c.name, err)
+				}
+			}
 			samples := planarSamples(&seed, 2, 0.5)
 			samples[c.ch][c.idx] = c.bad
 
-			dst, err := e.EncodeFrame(nil, samples)
+			dst, err := e.EncodeFrame(head, samples)
 			if !errors.Is(err, ErrInvalidAudio) {
 				t.Fatalf("EncodeFrame with %s: err = %v, want ErrInvalidAudio", c.name, err)
 			}
-			if len(dst) != 0 {
-				t.Fatalf("EncodeFrame with %s: appended %d bytes, want 0", c.name, len(dst))
+			if string(dst) != "head" {
+				t.Fatalf("EncodeFrame with %s: dst = %q, want it unchanged", c.name, dst)
 			}
 
 			// Poisoned: even clean input now fails.
@@ -585,7 +587,7 @@ func TestEncoderDrainFlushesAll(t *testing.T) {
 
 // TestEncoderReservoirDeterminism requires the same quiet/burst program,
 // run twice through fresh Encoders, to produce byte-identical streams: the
-// reservoir's planFrame/commitFrame accounting and the FIFO's placement are
+// reservoir's spendBounds/commitFrame accounting and the FIFO's placement are
 // integer-only and carry no hidden nondeterminism (map iteration order,
 // wall-clock, goroutine scheduling) despite now spanning many frames'
 // worth of buffered state instead of one frame in isolation.
@@ -624,85 +626,16 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // FMA-fusion-blocked (or otherwise non-deterministic across arches), a
 // code bug to fix, never a reason to re-freeze the hex constants.
 //
-// Re-frozen in Phase 4 increment 4 Task 5 (wiring the psychoacoustic
-// model and outer loop into codeFrame): that change deliberately makes
-// scalefactors nonzero for the first time, so every one of these three
-// streams' bytes changed. Confirmed stable across two consecutive runs on
-// amd64 before freezing; the arm64 CI leg is the cross-arch confirmation.
-//
-// Re-frozen again in Phase 4 increment 5 Task 3 (wiring the bit reservoir,
-// frame-FIFO, and masking-driven budget escalation into codeFrame): none of
-// these three cases drains before hashing, so the reservoir changes what
-// main_data_begin, budgets, and ancillary padding every one of the four
-// coded frames gets, the escalation redistributes budget to meet the masking
-// contract, and the FIFO may hold a frame back that used to be flushed
-// immediately, all of which change the emitted bytes even though the
-// underlying audio and bitrate grid are unchanged. These hashes were
-// confirmed byte-identical on native arm64 (rpi5, go1.26.1) as well as
-// amd64 before freezing, directly exercising the escalation's noise>xmin and
-// betterPass float branches across arches; the arm64 CI leg re-confirms it.
-//
-// Re-frozen again in Phase 4 increment 6 Task 2 (per-frame M/S joint
-// stereo). The two amp-1.0 decorrelated stereo cases (44100_2ch_128kbps and
-// 32000_2ch_32kbps) are L/R-dominant but not pure L/R: at full-scale
-// broadband noise each carries exactly ONE frame whose four-way PE
-// comparison legitimately selects M/S (headers: mode 01, mode_extension
-// 10), so both stereo hashes changed. This is a deliberate perceptual
-// re-freeze, NOT a coding-path leak: forcing e.msFrame=false in codeFrame's
-// DECIDE phase reverts all three hashes to the exact pre-M/S values
-// (44100_2ch_128kbps c734a1491e179a2bf6386ef3d465c2177817660b901226d8ab0523ee7930ebda,
-// 48000_1ch_320kbps mono d1d7d99887552f2b2ddc4dde49e74be60fa14988a6732d0f02424a0d1f60da19,
-// 32000_2ch_32kbps 11996294f75b9b529296cae97507e6e84f329ad43462fc387acfaa7687fc1a23),
-// which proves the L/R coding path and mono are byte-identical to the
-// pre-M/S encoder and the delta reflects only the M/S decision. The mono
-// case (same granule coding path) is unchanged and stays an L/R-coding
-// regression anchor. The new correlated case (identical channels, L==R)
-// selects M/S on every frame (mode_extension 10 throughout), giving the
-// M/S emission path its own cross-arch golden coverage. Confirmed stable
-// across two consecutive amd64 runs before freezing; the arm64 CI leg is
-// the cross-arch confirmation.
-//
-// Re-frozen again in Phase 4 increment 7 Task B2 (attack-driven window
-// switching, the one-frame PCM lookahead, and a psymodel window with
-// lookahead, design decisions 9-11): every one of these four streams'
-// bytes changed, for two compounding reasons named explicitly here rather
-// than left implicit. First, the psymodel's analysis window no longer ends at
-// a granule's own last sample, so every granule's Xmin/PE differs even for
-// content that never switches block type. Second, TestEncodeGolden and
-// TestEncodeGoldenForcedLR no longer drain (a 4-call loop with no trailing nil call, unchanged from
-// before this task), and the held-frame lookahead (decision 11) means
-// call 1 now only stashes its samples and emits nothing: the hashed
-// stream is 3 coded frames' worth of bytes, not 4, and none of them is
-// call 4's own content (that frame stays held, never coded within these 4
-// calls). This is the expected, documented consequence of "N calls (no
-// drain) emit N-1 frames" for the held-frame design, not a coding-path
-// regression.
-//
-// Re-frozen ONCE MORE in Phase 4 increment 7's stream-start grammar fix
-// (the attackNoPrior seed plus blockTypeFor opening a short run with a
-// start block). An earlier draft of this comment claimed these four cases
-// "genuinely exercise block switching at cold start" because full-scale
-// broadband noise from pcmHist's all-zero initial state tripped attackDetect
-// at granule 0. That cold-start switch was a BUG, not coverage: the zero
-// attack carry fabricated a false stream-start attack and the state machine
-// emitted an illegal 0->2 transition. The fix gives the very first sub-block
-// no prior energy to ratio against, so these steady programs (broadband
-// noise and tones, with no real transient) now stay long from the first
-// granule, and their bytes changed a final time. TestEncodeGolden is
-// therefore again block-switching-blind by design: dedicated switch-machinery
-// coverage lives in TestEncodeGoldenTransient (a controlled mid-stream
-// burst), which this fix left byte-identical because it opens on silence.
-// Confirmed stable across two consecutive amd64 runs before freezing; the
-// arm64 CI leg is the cross-arch confirmation.
-//
-// The hashes are now those of the batch outer loop with the psymodel and the
-// attack detector centered on the samples each granule's MDCT codes (mdctCenter),
-// and with mode 01 and mode_extension 00 in the headers of L/R frames; the
-// re-freezes above were made on the one-band search, other windows and mode 00.
+// The cases do not drain, and the last two frames stay in the Encoder: the streams of four
+// calls hold two frames, that of eight holds six. Whether a frame of the stereo noise
+// is coded L/R or M/S is up to the noise, so TestEncodeGoldenForcedLR pins the L/R path; the
+// correlated case (identical channels) is M/S throughout. None switches blocks:
+// attackNoPrior keeps the stream start from looking like an attack, and
+// TestEncodeGoldenTransient covers the switching.
 
 // mono320GoldenSHA is the 48 kHz mono 320 kbps golden stream.
 // TestEncodeGolden and TestEncodeGoldenForcedLR freeze the same hash for it.
-const mono320GoldenSHA = "4af59671f0b289bd602faddd1099c35dd655ec9b7b66eff829af3eb00b4adb26"
+const mono320GoldenSHA = "432d75a84d7ad5ec862f47445a4bea2e8802d1f63b97f16d34a9736d7ddd6ac0"
 
 // transientGoldenSHA freezes the sha256(full encoded stream) for
 // a controlled transient program (design decisions 9/10/11's decision-path coverage,
@@ -714,7 +647,7 @@ const mono320GoldenSHA = "4af59671f0b289bd602faddd1099c35dd655ec9b7b66eff829af3e
 // closing long-block tail is covered too. Never re-freeze on an
 // arm64/amd64 mismatch (a determinism bug to fix); the arm64 CI leg (task
 // B4) is the cross-arch confirmation.
-const transientGoldenSHA = "f303bdc7cdb692f16b45b523549421181ab4e0fa8976bcea1dee374d82246f72"
+const transientGoldenSHA = "4e24223c03f386b035599310bd451fc2fb6b009c3f35be12032fcc4f23ba41e0"
 
 func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
@@ -751,14 +684,14 @@ func TestEncodeGolden(t *testing.T) {
 		correlated           bool // identical channels (L==R): forces M/S on every frame
 		wantHex              string
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "5254ed3f93760f144144a04225d844ab20986767947b18fc2567f529a021f925"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "587fb154e47bc94390e0460f9754eed582cc56e2126f9d41a8b35f837bba0618"},
 		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA},
-		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "694fe52c8f8ca7a1ed7d27afbc2b65fbb48d386655e5224192279dd72acec602"},
-		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "b0e6b7fa0fd99794f4dd940930924a314551bae55b4326395540e827e272a2d8"},
+		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "0424388da225260d9278f639875cadf678dcef9441c50a74c82b862edd008b39"},
+		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "1a5520a92ab62f71e42612b88dc50602323595fe2f0a44cd8b9e0eeed1436436"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "50e8100191da28b9b485410a81e2905f159088969791f71e41c4a33668ed7f44"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "4a40d4927c37a0cb37aaf483db6b32667886549e7cf3b41678fc60aee81577ef"},
 	}
 
 	for _, c := range cases {

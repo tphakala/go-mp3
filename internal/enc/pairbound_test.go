@@ -36,7 +36,7 @@ func TestPairBoundTables(t *testing.T) {
 // gain from minGain up. The kernels' contract starts there.
 func checkPairBound(t *testing.T, ls *loopSpectrum, lay *bandLayout) {
 	t.Helper()
-	for gg := ls.minGain(); gg < 255; gg++ {
+	for gg := ls.minGain; gg < 255; gg++ {
 		if got, want := pairBound(&ls.y, gainStepLo[gg]), pairBoundGo(&ls.y, gainStepLo[gg]); got != want {
 			t.Fatalf("gain %d: pairBound = %d, reference %d", gg, got, want)
 		}

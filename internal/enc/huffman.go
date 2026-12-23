@@ -164,6 +164,10 @@ type codedPairs struct {
 	class [40]uint8      // magClassOf the largest big-values magnitude of each band
 	cost  [40][16]uint16 // prefixCostsGo's column sums; row 0 stays zero
 	floor [40]int32      // prefixCostsGo's sum of band minima; row 0 stays zero
+
+	// split holds the band boundaries (regionBounds) of the last split chooseRegions
+	// picked, zero before the first one. It only shortens the next search.
+	split [2]int
 }
 
 // load scans the lines ix.
@@ -177,6 +181,12 @@ func (p *codedPairs) bigValuesFloor(bigValues int) int {
 		sum += int(pairMin[i&255])
 	}
 	return sum
+}
+
+// mayFit reports whether bigValuesFloor of the first bigValues pairs is at most
+// room. It adds them up only when that is in doubt.
+func (p *codedPairs) mayFit(bigValues, room int) bool {
+	return maxPairMin*bigValues <= room || p.bigValuesFloor(bigValues) <= room
 }
 
 // loadClasses fills class from the lines ix, for callers without a loopSpectrum
@@ -198,15 +208,20 @@ func (p *codedPairs) rangeMin(a, b int, class uint8) int {
 	return rangeMin(&p.cost[b], &p.cost[a], &rangeAdjusts[class])
 }
 
+// rangeClass is the class of the largest magnitude of bands [a, b), 0 when there are none.
+func (p *codedPairs) rangeClass(a, b int) (class uint8) {
+	for _, c := range p.class[a:b] {
+		class = max(class, c)
+	}
+	return class
+}
+
 // rangeTable is the cheapest table for the pairs of bands [a, b) and its bits,
 // the lowest-numbered one on a tie. An empty or all-zero range has class 0 and
 // costs 0 bits with table 0, the first one tried and the "region empty/all-zero"
 // convention regionInfo documents.
 func (p *codedPairs) rangeTable(a, b int) (cost int, table uint8) {
-	var class uint8
-	for _, c := range p.class[a:b] {
-		class = max(class, c)
-	}
+	class := p.rangeClass(a, b)
 	adj := &rangeAdjusts[class]
 	hi, lo := &p.cost[b], &p.cost[a]
 	best := uint16(0xffff) // what mask leaves of a table that cannot code the range
@@ -267,13 +282,18 @@ func (p *codedPairs) regions(part spectrumPartition, lay *bandLayout, blockType,
 // total, so a split whose floor already reaches it cannot win and is never
 // costed; the first split that does win is the same one the plain search finds,
 // ties included. Starting the running best at capBits+1 prunes every split over
-// the cap from the start.
+// the cap from the start. The last search's split is costed first and lowers that cap:
+// the best split costs at most as much, and consecutive codings of a granule-channel
+// mostly pick the same or a similar one.
 func (p *codedPairs) chooseRegions(n, capBits int) (regionInfo, bool) {
 	floor := &p.floor
-	bestBits := capBits + 1
-	if int(floor[n]) >= bestBits {
+	if int(floor[n]) > capBits {
 		return regionInfo{}, false
 	}
+	if a, c := p.split[0], p.split[1]; a > 0 && c <= n {
+		capBits = min(capBits, p.splitCost(a, c, n))
+	}
+	bestBits := capBits + 1
 
 	// Every combo the bound admits has r0+r1+2 <= n, so regionBounds never
 	// clamps it: a = r0+1 and c = r0+r1+2. Each middle range [a, c) is therefore
@@ -336,6 +356,7 @@ func (p *codedPairs) chooseRegions(n, capBits int) (regionInfo, bool) {
 		return regionInfo{}, false
 	}
 
+	p.split = [2]int{bestA, bestC}
 	_, t0 := p.rangeTable(0, bestA)
 	_, t1 := p.rangeTable(bestA, bestC)
 	_, t2 := p.rangeTable(bestC, n)
@@ -345,6 +366,11 @@ func (p *codedPairs) chooseRegions(n, capBits int) (regionInfo, bool) {
 		tableSelect:  [3]uint8{t0, t1, t2},
 		bits:         bestBits,
 	}, true
+}
+
+// splitCost is the cost of the big values with regions ending at bands a, c and n.
+func (p *codedPairs) splitCost(a, c, n int) int {
+	return p.rangeMin(0, a, p.rangeClass(0, a)) + p.rangeMin(a, c, p.rangeClass(a, c)) + p.rangeMin(c, n, p.rangeClass(c, n))
 }
 
 // fixedRegions picks per-table costs for a window-switching granule's
@@ -401,19 +427,12 @@ func writeSpectrum(w *bits.Writer, ix *[576]int32, part spectrumPartition, ri re
 	before := w.BitsWritten()
 	pb := pairBoundaries(lay, part.bigValues)
 	a, c := regionBounds(ri.region0Count, ri.region1Count, lay.nBands)
-	region0End, region1End := pb[a], pb[c]
-
-	for p := range part.bigValues {
-		var table uint8
-		switch {
-		case p < region0End:
-			table = ri.tableSelect[0]
-		case p < region1End:
-			table = ri.tableSelect[1]
-		default:
-			table = ri.tableSelect[2]
+	p := 0
+	for region, end := range [3]int{pb[a], pb[c], part.bigValues} {
+		bt := &bigTables[ri.tableSelect[region]]
+		for ; p < end; p++ {
+			writePair(w, bt, ix[2*p], ix[2*p+1])
 		}
-		writePair(w, bigTables[table], ix[2*p], ix[2*p+1])
 	}
 
 	start := part.bigValues * 2
@@ -425,7 +444,7 @@ func writeSpectrum(w *bits.Writer, ix *[576]int32, part spectrumPartition, ri re
 		var nf uint
 		if ri.count1Table == 0 {
 			e := count1A[idx]
-			f, nf = uint64(e.code)&(uint64(1)<<e.len-1), uint(e.len)
+			f, nf = uint64(e.code), uint(e.len)
 		} else {
 			// Table B: every codeword is 4 bits, the complement of the
 			// presence index (see the count1 doc in hufftables.go).
@@ -445,31 +464,25 @@ func writeSpectrum(w *bits.Writer, ix *[576]int32, part spectrumPartition, ri re
 // values' escape/sign fields, in l3Huffman's exact read order: codeword,
 // then x's [linbits][sign], then y's [linbits][sign]
 // (the `for range 2` nibble loops of l3Huffman in internal/dec/huffman.go).
-func writePair(w *bits.Writer, bt huffTable, x, y int32) {
+//
+// The magnitudes stay unclamped when bt has no escape. That is safe because the
+// region costs (rangeAdjust.mask) never select such a table for a range with a magnitude
+// above its dim-1, and the quantizer clamps every magnitude to maxQuant=8206,
+// the largest value any table can represent (15 + 2^13-1, the linbits-13
+// escape families' capacity), so one feasible table is always left.
+func writePair(w *bits.Writer, bt *huffTable, x, y int32) {
 	ax, ay := abs32(x), abs32(y)
-	// ix/iy stay unclamped when bt.linbits == 0 (no escape): that is safe
-	// only because the caller never hands this function an out-of-range
-	// index for such a table. The quantizer clamps every magnitude to
-	// maxQuant=8206, which is exactly the largest value any table can
-	// represent (15 + 2^13-1, the linbits-13 escape family's capacity),
-	// so the region costs (rangeAdjust.mask) always leave at least one
-	// feasible table for every pair and never selects a non-escape table
-	// whose dim-1 the pair's magnitude exceeds; writePair is only ever
-	// invoked with the table chooseRegions actually picked.
-	ix, iy := ax, ay
-	if bt.linbits > 0 {
-		maxDirect := int32(bt.dim - 1)
-		if ix > maxDirect {
-			ix = maxDirect
-		}
-		if iy > maxDirect {
-			iy = maxDirect
-		}
+	if bt.linbits == 0 {
+		e := bt.codes[int(ax)*bt.dim+int(ay)]
+		f, nf := appendSign(uint64(e.code), uint(e.len), x)
+		f, nf = appendSign(f, nf, y)
+		w.WriteBits(uint32(f), int(nf))
+		return
 	}
-	e := bt.codes[int(ix)*bt.dim+int(iy)]
-	f, nf := uint64(e.code)&(uint64(1)<<e.len-1), uint(e.len)
-	f, nf = appendValue(f, nf, bt, x)
-	f, nf = appendValue(f, nf, bt, y)
+	maxDirect := int32(bt.dim - 1)
+	e := bt.codes[int(min(ax, maxDirect))*bt.dim+int(min(ay, maxDirect))]
+	f, nf := appendEscaped(uint64(e.code), uint(e.len), maxDirect, bt.linbits, x)
+	f, nf = appendEscaped(f, nf, maxDirect, bt.linbits, y)
 	// bits.Writer.WriteBits accepts at most 32 bits per call. The widest field
 	// in bigTables is 36 bits (table 23's (15,15) codeword with both values
 	// escaped and signed), so the top nf-32 bits go first when it overflows.
@@ -480,34 +493,24 @@ func writePair(w *bits.Writer, bt huffTable, x, y int32) {
 	w.WriteBits(uint32(f), int(nf))
 }
 
-// appendValue appends one big-values nibble's escape field (if the index
-// saturated at dim-1) and sign bit (if nonzero) to the nf-bit field f,
-// mirroring l3Huffman's per-nibble decode (see writePair's doc comment).
-func appendValue(f uint64, nf uint, bt huffTable, v int32) (field uint64, nbits uint) {
-	mag := abs32(v)
-	if bt.linbits > 0 {
-		maxDirect := int32(bt.dim - 1)
-		if mag >= maxDirect {
-			f = f<<uint(bt.linbits) | uint64(uint32(mag-maxDirect))&(uint64(1)<<uint(bt.linbits)-1)
-			nf += uint(bt.linbits)
-		}
+// appendEscaped appends the escape field (from maxDirect up) and the sign bit of a
+// value coded under an escape table to the nf-bit field f, mirroring
+// l3Huffman's per-nibble decode (see writePair's doc comment).
+func appendEscaped(f uint64, nf uint, maxDirect int32, linbits int, v int32) (field uint64, nbits uint) {
+	if over := abs32(v) - maxDirect; over >= 0 {
+		f = f<<uint(linbits) | uint64(uint32(over))
+		nf += uint(linbits)
 	}
 	return appendSign(f, nf, v)
 }
 
-// appendSign appends a single sign bit (1 = negative, 0 = positive/zero) to
-// the nf-bit field f iff v is nonzero, matching l3Huffman's one-bit sign
-// flush for a nonzero value, used by both the big-values and count1 decode
-// loops.
+// appendSign appends the sign bit (1 = negative) of a nonzero v to the nf-bit field f,
+// matching l3Huffman's one-bit sign flush for a nonzero value, used by both the
+// big-values and count1 decode loops. It does not branch, since on quiet lines it is as
+// good as random whether v is zero.
 func appendSign(f uint64, nf uint, v int32) (field uint64, nbits uint) {
-	if v == 0 {
-		return f, nf
-	}
-	f <<= 1
-	if v < 0 {
-		f |= 1
-	}
-	return f, nf + 1
+	signs := uint(uint32(v|-v) >> 31)
+	return f<<(signs&1) | uint64(uint32(v)>>31), nf + signs
 }
 
 // --- Test-only cross-package surface ---

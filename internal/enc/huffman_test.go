@@ -188,9 +188,7 @@ func TestChooseRegionsExhaustiveSmall(t *testing.T) {
 
 // TestChooseRegionsExhaustiveDense runs the brute-force comparison on random
 // dense granules over all six layouts, including the 39-band short layouts
-// whose pb and codedPairs indexes reach the end of their [40] dimension (a
-// blockLong-typed granule over them is what TestOuterLoopShortConverges
-// drives). Region counts, table selections, count1 table and total bits must
+// whose pb and codedPairs indexes reach the end of their [40] dimension. Region counts, table selections, count1 table and total bits must
 // all match.
 func TestChooseRegionsExhaustiveDense(t *testing.T) {
 	var seed uint64 = 2718
@@ -323,7 +321,8 @@ func TestCount1BitsMatchesQuadWalk(t *testing.T) {
 // TestChooseRegionsCap checks codedPairs.chooseRegions against the brute-force
 // winner at caps around its big-values cost m: below m no split fits, so it
 // must report no fit; at m (a split that fits exactly), above it and with the
-// never-binding cap it must return the brute-force winner, ties included. The
+// never-binding cap it must return the brute-force winner, ties included, whatever
+// split the search before left behind. The
 // spectra are the dense ones of TestChooseRegionsExhaustiveDense, over every
 // layout, so the pruning sees 22 and 39 bands and sparse and dense tails.
 func TestChooseRegionsCap(t *testing.T) {
@@ -342,7 +341,11 @@ func TestChooseRegionsCap(t *testing.T) {
 				c1Bits, c1Table := count1Cost(&ix, part)
 				m := want.bits - c1Bits
 				for _, capBits := range []int{m - 1, m, m + 1, uncapped} {
-					got, ok := loadPairs(&ix, part, lay).regions(part, lay, blockLong, c1Bits, c1Table, capBits)
+					p := loadPairs(&ix, part, lay)
+					// A split left by the search before, on some other spectrum or layout.
+					p.split[0] = 1 + int(testsignal.LCG(&seed)*16)
+					p.split[1] = p.split[0] + 1 + int(testsignal.LCG(&seed)*8)
+					got, ok := p.regions(part, lay, blockLong, c1Bits, c1Table, capBits)
 					if wantOK := capBits >= m; ok != wantOK {
 						t.Fatalf("nBands=%d scale=%d trial=%d bigValues=%d cap=%d (m=%d): ok=%v, want %v",
 							lay.nBands, scale, trial, part.bigValues, capBits, m, ok, wantOK)
@@ -562,7 +565,7 @@ func TestPairCostMatchesWritePair(t *testing.T) {
 				want := impossibleCost
 				if bt.codes != nil && max(ax, ay) <= top {
 					w := bits.NewWriter(nil)
-					writePair(&w, bt, ax, -ay)
+					writePair(&w, &bt, ax, -ay)
 					want = w.BitsWritten()
 				}
 				if got := pairCost(bt, ax, ay); got != want {
@@ -669,7 +672,7 @@ func checkWritePairWide(t *testing.T, table int, bt huffTable, ix, iy int32) {
 						got, want := bits.NewWriter(nil), bits.NewWriter(nil)
 						got.WriteBits(0x55, off)
 						want.WriteBits(0x55, off)
-						writePair(&got, bt, x, y)
+						writePair(&got, &bt, x, y)
 						writePairRef(&want, bt, x, y)
 						if got.BitsWritten() != want.BitsWritten() {
 							t.Fatalf("table %d pair (%d,%d) offset %d: %d bits, want %d", table, x, y, off, got.BitsWritten(), want.BitsWritten())

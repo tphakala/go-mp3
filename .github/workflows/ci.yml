@@ -34,8 +34,7 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       # Longer than the 10m per-package default: the full `go test ./...`
-      # suite is compute-heavy (the Phase 4 encoder's masking-driven
-      # escalation in internal/enc, plus internal/dec), so headroom is kept on
+      # suite is compute-heavy, so headroom is kept on
       # shared CI runners across amd64 and arm64. The suite total is dominated
       # by packages other than internal/enc, and the slower shared amd64 runner
       # measures about 10-11 min here; 20m keeps roughly 2x headroom over that.
@@ -80,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         # Both arches again: the noasm build drops the assembly quantizer,
-        # pair-bound, line-scan, region-cost, band-noise and generated analysis kernels
+        # pair-bound, line-scan, region-cost, line-loading and generated analysis kernels
         # and simd's line scaling and real FFT for their pure-Go references, and
         # the encoder goldens must stay bit-exact without the SIMD path just as
         # they do with it. The same build drops

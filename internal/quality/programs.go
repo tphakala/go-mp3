@@ -93,8 +93,9 @@ func clamp1(v float64) float64 { return max(-1, min(1, v)) }
 
 // envelopeHz is the amplitude-modulation rate withSlowEnvelope applies. It is
 // slow enough not to disturb what a tonal program measures, and fast enough
-// that a whole-period misalignment is visible within one correlation window.
-const envelopeHz = 0.7
+// that a whole-period misalignment stands out from the coding noise at 64 kbps and
+// up within one correlation window; below, a tonal program can still align a period off.
+const envelopeHz = 3
 
 // withSlowEnvelope multiplies x in place by a slow amplitude modulation
 // between 0.45 and 1.0, and returns it.

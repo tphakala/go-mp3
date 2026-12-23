@@ -216,3 +216,20 @@ func BenchmarkPexp2(b *testing.B) {
 		x = math.Mod(pexp2(x), 1) // stays in [0, 1)
 	}
 }
+
+// TestPlog2 bounds plog2's error against the standard library and requires powers of two
+// to come out exact.
+func TestPlog2(t *testing.T) {
+	seed := uint64(5)
+	for range 100_000 {
+		x := math.Ldexp(1+testsignal.LCG(&seed), int(testsignal.LCG(&seed)*400)-200)
+		if got, want := plog2(x), math.Log2(x); math.Abs(got-want) > 1e-7 {
+			t.Fatalf("plog2(%v) = %v, want %v", x, got, want)
+		}
+	}
+	for e := -1022; e < 1024; e++ {
+		if got := plog2(math.Ldexp(1, e)); got != float64(e) {
+			t.Fatalf("plog2(2^%d) = %v", e, got)
+		}
+	}
+}

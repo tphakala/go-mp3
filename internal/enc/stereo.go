@@ -14,12 +14,12 @@ const (
 // bits per frame.
 const msPeMarginBits = 16.0
 
-// butterflyXr fills the M and S spectra from the two channels' MDCT spectra:
-// m[i] = (l[i]+r[i])*sqrtHalf, s[i] = (l[i]-r[i])*sqrtHalf.
-func butterflyXr(xrL, xrR, xrM, xrS *[576]float64) {
-	for i := range xrL {
-		xrM[i] = (xrL[i] + xrR[i]) * sqrtHalf
-		xrS[i] = (xrL[i] - xrR[i]) * sqrtHalf
+// butterflyXr turns the MDCT spectra of the left and right channel into those of mid and
+// side in place: a = (l+r)*sqrtHalf, b = (l-r)*sqrtHalf.
+func butterflyXr(a, b *[576]float64) {
+	for i, l := range a {
+		r := b[i]
+		a[i], b[i] = (l+r)*sqrtHalf, (l-r)*sqrtHalf
 	}
 }
 

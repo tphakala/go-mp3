@@ -1,0 +1,81 @@
+//go:build !noasm
+
+#include "textflag.h"
+
+// func loadLinesNEON(xr *[576]float64, width *[39]int, nBands int, sgn, x34 *[576]float32, top, roots *[40]float32)
+TEXT ·loadLinesNEON(SB), NOSPLIT, $0-56
+	MOVD xr+0(FP), R0
+	MOVD width+8(FP), R1
+	MOVD nBands+16(FP), R2
+	MOVD sgn+24(FP), R3
+	MOVD x34+32(FP), R4
+	MOVD top+40(FP), R5
+	MOVD roots+48(FP), R6
+lband:
+	MOVD.P 8(R1), R7
+	VEOR V16.B16, V16.B16, V16.B16 // partial sums of the roots, lanes 0 to 3
+	VEOR V17.B16, V17.B16, V17.B16 // lanes 4 to 7
+	VEOR V18.B16, V18.B16, V18.B16 // largest magnitudes
+	SUBS $8, R7
+	BLT  lfold
+lloop8:
+	VLD1.P 64(R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VFCVTN  V0.D2, V4.S2
+	VFCVTN2 V1.D2, V4.S4
+	VFCVTN  V2.D2, V5.S2
+	VFCVTN2 V3.D2, V5.S4
+	VST1.P [V4.S4, V5.S4], 32(R3)
+	VFABS V4.S4, V4.S4
+	VFABS V5.S4, V5.S4
+	VFSQRT V4.S4, V6.S4
+	VFSQRT V5.S4, V7.S4
+	VFMAX V4.S4, V18.S4, V18.S4
+	VFMAX V5.S4, V18.S4, V18.S4
+	VFADD V6.S4, V16.S4, V16.S4
+	VFADD V7.S4, V17.S4, V17.S4
+	VFMUL V6.S4, V4.S4, V4.S4
+	VFMUL V7.S4, V5.S4, V5.S4
+	VFSQRT V4.S4, V4.S4
+	VFSQRT V5.S4, V5.S4
+	VST1.P [V4.S4, V5.S4], 32(R4)
+	SUBS $8, R7
+	BGE  lloop8
+lfold:
+	VFADD V17.S4, V16.S4, V16.S4
+	ADDS $4, R7 // lines left less four
+	BLT  ltail2
+	VLD1.P 32(R0), [V0.D2, V1.D2]
+	VFCVTN  V0.D2, V4.S2
+	VFCVTN2 V1.D2, V4.S4
+	VST1.P [V4.S4], 16(R3)
+	VFABS V4.S4, V4.S4
+	VFSQRT V4.S4, V6.S4
+	VFMAX V4.S4, V18.S4, V18.S4
+	VFADD V6.S4, V16.S4, V16.S4
+	VFMUL V6.S4, V4.S4, V4.S4
+	VFSQRT V4.S4, V4.S4
+	VST1.P [V4.S4], 16(R4)
+	SUB  $4, R7
+ltail2:
+	CMP  $-2, R7
+	BLT  lnext
+	VLD1.P 16(R0), [V0.D2]
+	VFCVTN V0.D2, V4.S2 // the upper two lanes are 0 and add nothing
+	FMOVD.P F4, 8(R3)
+	VFABS V4.S4, V4.S4
+	VFSQRT V4.S4, V6.S4
+	VFMAX V4.S4, V18.S4, V18.S4
+	VFADD V6.S4, V16.S4, V16.S4
+	VFMUL V6.S4, V4.S4, V4.S4
+	VFSQRT V4.S4, V4.S4
+	FMOVD.P F4, 8(R4)
+lnext:
+	VEXT $8, V16.B16, V16.B16, V17.B16
+	VFADD V17.S4, V16.S4, V16.S4
+	VFADDP V16.S4, V16.S4, V16.S4
+	VFMAXV V18.S4, V18
+	FMOVS.P F16, 4(R6)
+	FMOVS.P F18, 4(R5)
+	SUBS $1, R2
+	BNE  lband
+	RET

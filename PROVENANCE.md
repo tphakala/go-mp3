@@ -97,13 +97,16 @@ form (internal/enc/fft.go) of the operation order that library documents, a
 self-sorting radix-8 transform (C. Van Loan, Computational Frameworks for the
 Fast Fourier Transform, 1992).
 
-The encoder's outer loop (internal/enc/loop.go) adjusts every scalefactor
-band whose quantization noise exceeds its allowed distortion and repeats the
-rate loop, the distortion control (outer) loop Brandenburg describes ("MP3 and
-AAC Explained", AES 17th International Conference, 1999). Its exact step
-(raising a band by the scalefactor steps its quantization noise at the judged
-pass's gain needs), its futile-pass rule, its patience stop and its escalation
-cap are this project's own. No encoder source was consulted.
+The division of a frame's bits (internal/enc/alloc.go) aims at a common
+noise-to-mask ratio. Taking the average noise-to-mask ratio as the distortion to
+minimize is a criterion of the literature (A. Aggarwal, S. L. Regunathan and
+K. Rose, "A Trellis-Based Optimal Parameter Value Selection for Audio Coding",
+IEEE Transactions on Audio, Speech, and Language Processing 14(2), 2006;
+S. Voran, "Perception-based bit-allocation algorithms for audio coding", IEEE
+WASPAA 1997); no equation was taken from either paper. The band
+targets, the closed form of the noise of the quantizer in ISO/IEC 11172-3
+C.1.5.4, the presence rule and the budget's use of the reservoir are this
+project's own. No encoder source was consulted.
 
 ## Float parity fallback sites
 

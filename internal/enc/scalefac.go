@@ -16,11 +16,22 @@ var pretabLong = [21]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3
 var scfsiGroups = [4][2]int{{0, 6}, {6, 11}, {11, 16}, {16, 21}}
 
 const (
-	slen1Bands = 11 // sfbs 0..10 coded with slen1
-	slen2Bands = 10 // sfbs 11..20 coded with slen2
-	sfMaxLo    = 15 // max scf representable in sfbs 0..10 (slen1 <= 4)
-	sfMaxHi    = 7  // max scf representable in sfbs 11..20 (slen2 <= 3)
+	sfMaxLo = 15 // max scf representable in sfbs 0..10 (slen1 <= 4)
+	sfMaxHi = 7  // max scf representable in sfbs 11..20 (slen2 <= 3)
 )
+
+// scfCap returns the largest scalefactor band b can carry: sfMaxLo in the slen1
+// bands, sfMaxHi above them, 0 in the bands without one.
+func scfCap(b int, lay *bandLayout) int {
+	switch {
+	case b < lay.slen1End:
+		return sfMaxLo
+	case b < lay.nScf:
+		return sfMaxHi
+	default:
+		return 0
+	}
+}
 
 // PretabLongPin exposes pretabLong to the internal/dec encx_ cross-check
 // (test-only entry; the AppendFramePin precedent).

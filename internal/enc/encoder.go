@@ -35,7 +35,7 @@ func ValidBitrateKbps(kbps int) bool {
 
 // XminScale converts the psymodel's energy domain (PsyOut.Xmin/En, the
 // Hann-windowed FFT analysis over raw [-1,1] PCM) into the coding path's
-// xr domain (PCMScale-scaled MDCT lines quantizeBandGo/noiseGranule work
+// xr domain (PCMScale-scaled MDCT lines quantizeBandGo works
 // in): xminXr[sfb] = PsyOut.Xmin[sfb] * XminScale. MEASURED then frozen by
 // internal/dec's TestPsyXrCalibration (Step 3 of Task 5): the two domains
 // differ by the fixed gain between the analysis FFT and the
@@ -70,15 +70,15 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // TestPsyXrCalibration uses for XminScale (sum(xr[i]^2 over a coding
 // band)/PsyOut.EnS[band], density-floored, median-of-medians across a
 // 3-sample-rate x 2-program grid of STATIONARY content, entirely bypassing
-// Encoder/quantizeBandGo/outerLoop so the freeze is not tautological) and
+// the Encoder and quantizeBandGo so the freeze is not tautological) and
 // found a systematic, tightly-clustered factor of about 15.76x XminScale
 // (the six per-case medians spanned only 1.31e-05 to 1.53e-05, a much
 // TIGHTER spread than XminScale's own long-block calibration grid), not
 // the "applies unchanged" the decision predicted. This surfaced as a real
-// masking-contract regression before the freeze: TestEncoderMaskingContract
-// failed on a hard silence-to-full-amplitude onset once short blocks were
-// live, because XminScale alone made XminS-derived thresholds far tighter
-// than the short-band coding path could ever satisfy, independent of budget.
+// masking-contract regression before the freeze: thresholds were missed
+// on a hard silence-to-full-amplitude onset once short blocks were live,
+// because XminScale alone made XminS-derived thresholds far tighter than the
+// short-band coding path could ever satisfy, independent of budget.
 // Freezing this separate, measured constant is exactly decision 14's
 // documented contingency for that outcome, not a silent absorption.
 const XminScaleShort float64 = 0x1.f72d3b5af9b7dp-17
@@ -157,10 +157,8 @@ type Encoder struct {
 
 	// xr and xminXr hold every granule-channel's spectrum and calibrated
 	// threshold for the WHOLE frame (granule-major, channel-minor, the same
-	// shape as gr below), not just one scratch slot: codeFrame's analysis
-	// pass (Task 3) must finish every granule-channel before planFrame can
-	// see the frame's total demand, so the coding pass that follows needs
-	// every earlier granule-channel's xr/xminXr still around.
+	// shape as gr below), not just one scratch slot, because the allocator divides
+	// the frame's bits between all of them.
 	xr     [2][2][576]float64
 	xminXr [2][2][39]float64 // long fills indices 0..21, the rest stay zero
 
@@ -171,9 +169,8 @@ type Encoder struct {
 	// for the frame being coded; elsewhere they are not computed for the
 	// frame and must not be read, so a new reader of them needs that guard
 	// (see analyzePsy).
-	psyOuts  [4][2]PsyOut // [representation][granule] psymodel output
-	xrM, xrS [576]float64 // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)
-	msFrame  bool         // this frame codes M/S (mode_extension 10) rather than L/R (00)
+	psyOuts [4][2]PsyOut // [representation][granule] psymodel output
+	msFrame bool         // this frame codes M/S (mode_extension 10) rather than L/R (00)
 
 	// reorderScratch holds a short granule's spectrum in MDCT order:
 	// reorderShort cannot work in place (coding order interleaves the
@@ -186,7 +183,7 @@ type Encoder struct {
 	// pcmHistLen. prevTail is the samples immediately preceding the held
 	// frame; held is the frame codeFrame is about to code (two granules);
 	// next is the frame just staged by the current EncodeFrame call,
-	// consulted only as lookahead (attack detection for wantShort, which reads
+	// consulted only as lookahead (attack detection for attacks, which reads
 	// its first 47 samples). It is also the filterbank's memory:
 	// AnalyzeSubbands reads the 480 samples before each granule from it.
 	// slidePcmHist advances it by one frame (1152 samples) after every
@@ -200,26 +197,15 @@ type Encoder struct {
 	held bool
 
 	// attackCarry is attackDetect's cross-call carry (design decision 9):
-	// the energy of the sub-block immediately preceding those of the held
-	// frame's granule 0, i.e. the carry attackDetect returned right after
-	// processing the PREVIOUS call's held granule 1 (which sits, in stream
-	// order, exactly one granule before this call's held granule 0).
-	// Updated at the end of every analyzeAttacks call.
+	// the energy of the last sub-block of the next frame's granule 0, which is the
+	// following call's held granule 0 and has its verdict in attacks already.
+	// It is attackNoPrior at the start of a stream.
 	attackCarry [2]float64
 
-	// attackPrimed is false until the first analyzeAttacks call has run.
-	// While false, the held frame's granule 0 is the stream's first, which is
-	// not judged, and granule 1 has no genuine preceding energy: see
-	// analyzeAttacks. Its zero value is correct both at construction and after
-	// Reset (*e = Encoder{}).
-	attackPrimed bool
-
-	// wantShort caches this codeFrame call's three attack verdicts per
+	// attacks holds this codeFrame call's three attack verdicts per
 	// channel, in stream order: index 0 = held granule 0, 1 = held granule
-	// 1, 2 = next granule 0 (which is held granule 1's wantNext). Next
-	// granule 1 is not needed: analyzeAttacks recomputes all verdicts from
-	// the slid pcmHist on the following call.
-	wantShort [2][3]bool
+	// 1, 2 = next granule 0 (which is held granule 1's wantNext).
+	attacks [2][3]attackRise
 
 	// blockPrev is channel ch's most recently CODED granule's decided
 	// block type: seeds blockTypeFor's prev argument for the next call's
@@ -232,11 +218,9 @@ type Encoder struct {
 	// the DSP chain runs, since MDCTGranule and layoutFor both need it.
 	bt [2][2]int
 
-	pad         paddingState
-	gr          [2][2]granuleCoding
-	bestScratch granuleCoding // the outer loop's caller-owned best-pass scratch
-	ls          loopSpectrum  // the outer loop's scaled lines and band noise (about 130 kB, reset per call)
-	esc         escState      // codeFrame's masking-driven escalation scratch (Stage 2)
+	pad   paddingState
+	gr    [2][2]granuleCoding
+	alloc allocator // the division of the frame's bits (alloc.go)
 
 	resv reservoir // bit reservoir accountant: tracks main-data occupancy across frames
 	fifo frameFIFO // pending-frame ring: the physical realization of the reservoir
@@ -246,7 +230,7 @@ type Encoder struct {
 	// slot via push before mainScratch is reused for renderMainData, so the
 	// two renders never alias). Sized to the LARGER of the Huffman field
 	// ceiling and the frame's main-data area (renderMainData pads up to the
-	// area when the reservoir forces a high spendMin; see Reset), plus
+	// area when the reservoir forces a high minimum; see Reset), plus
 	// mainScratchSlack headroom, preallocated once in Reset so codeFrame
 	// never grows it.
 	mainScratch []byte
@@ -261,45 +245,7 @@ type Encoder struct {
 	countGranules int64
 	scfsiSaved    int64
 
-	diagHook func(g, ch int, diag DiagGranule) // test-only, nil in every production path; see SetDiagHookPin
-}
-
-// maskEscalationMaxCalls bounds codeFrame's Stage 2 masking-driven budget
-// escalation (design decision 9, third revision): a cost ceiling on
-// escTryBudget calls (each one outerLoop run), not a correctness
-// requirement. It is checked before each escalation attempt (escAttempt),
-// and an attempt makes at most two escTryBudget calls (the full-capacity
-// budget and the flat-budget probe when they differ), so a frame makes at
-// most maskEscalationMaxCalls+1 calls. At 2 the escalation usually stops at
-// the cap before the fixpoint sweep reaches its fixpoint. Termination is
-// proven without the cap (see escalateForMasking's doc comment), and the
-// kept coding is never worse than Stage 1's whatever the cap
-// (TestEscalationKeepsBestCoding).
-const maskEscalationMaxCalls = 2
-
-// escState is codeFrame's per-frame Stage 2 scratch, preallocated in the
-// Encoder value and re-seeded at the start of every masking-driven
-// escalation (design decision 9, third revision): the cross-budget
-// best-pass cache (best[i] plus its cached bestExcess/bestRatio/bestOver
-// metrics, ordered by loop.go's betterPass; escalateForMasking seeds best[i]
-// and codeFrame's stage-1 loop seeds the metrics) that guarantees escalation is
-// monotone non-worsening per granule-channel and doubles as the kept
-// coding's current over-count (bestOver[i] == 0 means satisfied, since
-// gr[i] always equals best[i]); parked marks a granule-channel the main
-// loop gave up on (its full-capacity shot did not reduce its over-count);
-// triedHi/triedLo record the exact budget pair of the granule-channel's
-// most recent attempt, which the fixpoint sweep compares against a fresh
-// offer to decide whether a re-attempt is needed; calls counts escTryBudget
-// calls against maskEscalationMaxCalls. Sized to the maximum nGC (4, stereo);
-// mono codeFrame calls use only the first two entries, indexed g*nch+ch same
-// as gr.
-type escState struct {
-	best                  [4]granuleCoding
-	bestExcess, bestRatio [4]float64
-	bestOver              [4]int
-	parked                [4]bool
-	triedHi, triedLo      [4]int
-	calls                 int
+	frameHook func() // test-only, nil in every production path: runs when a frame's codings in gr are final
 }
 
 // New returns a new Encoder for cfg, or an error if cfg is not a legal
@@ -332,7 +278,7 @@ func (e *Encoder) Reset(cfg Config) error {
 	if psy == nil {
 		psy = new(PsyModel)
 	}
-	*e = Encoder{cfg: cfg, psy: psy}
+	*e = Encoder{cfg: cfg, psy: psy, attackCarry: [2]float64{attackNoPrior, attackNoPrior}}
 	e.srIndex = srIndexForRate[cfg.SampleRate]
 	e.bitrateIndex = bitrateIndexForKbps[cfg.BitrateKbps]
 	e.nch = cfg.Channels
@@ -347,7 +293,7 @@ func (e *Encoder) Reset(cfg Config) error {
 	e.psy.Reset(e.srIndex)
 	// renderMainData reuses this buffer for two renders: the coded Huffman
 	// bytes (bounded by the part_2_3_length ceiling) and the ancillary pad
-	// up to spendMin==lo, which reaches the frame's main-data area when
+	// up to renderMainData's spendMin, which reaches the frame's main-data area when
 	// occupancy sits at the reservoir cap. Size for the LARGER so codeFrame
 	// never grows it (a grown slice is never stored back, so growth would
 	// allocate on every frame); mono high-rate (e.g. 320kbps/32kHz, area
@@ -388,9 +334,8 @@ func (e *Encoder) Drained() bool { return e.drained }
 // For a non-nil call, samples must have exactly Channels entries, each of
 // exactly 1152 samples; a violation panics (a caller-bug class, distinct
 // from ErrInvalidAudio, matching bits.Writer's n-range panic precedent).
-// The encoder then scans every sample for NaN or Inf before touching any
-// state: a hit returns dst unchanged with ErrInvalidAudio and poisons the
-// stream. Once the scan passes, every finite sample is clamped to [-1, 1]
+// A NaN or an Inf among the samples returns dst unchanged with ErrInvalidAudio and
+// poisons the stream. Every finite sample is clamped to [-1, 1]
 // at ingest, which also guarantees global_gain 255 keeps every quantized
 // line within maxQuant, so loud input cannot drive the quantizer out of range.
 // A channel whose 1152 samples all stay below 2^-29 (-175 dBFS) is encoded as
@@ -440,32 +385,24 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 		}
 	}
 
+	// Call 1 stashes its samples directly into the held slot and returns without
+	// coding (design decision 11: there is no lookahead yet, since held granule 1's
+	// wantNext needs a NEXT frame's granule 0). Every later call stashes them into
+	// next, then codes the frame that has been sitting in held since the previous call,
+	// now that next supplies its lookahead.
+	slot := pcmPrevTailLen + pcmHeldLen
+	if !e.held {
+		slot = pcmPrevTailLen
+	}
 	for ch := range samples {
-		for _, s := range samples[ch] {
-			f := float64(s)
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				e.poisoned = true
-				return dst, ErrInvalidAudio
-			}
+		if !ingest(e.pcmHist[ch][slot:], samples[ch]) {
+			e.poisoned = true
+			return dst, ErrInvalidAudio
 		}
 	}
-
 	if !e.held {
-		// Call 1: stash directly into the held slot and return without
-		// coding (design decision 11: there is no lookahead yet, since
-		// held granule 1's wantNext needs a NEXT frame's granule 0).
-		for ch := range samples {
-			ingest(e.pcmHist[ch][pcmPrevTailLen:], samples[ch])
-		}
 		e.held = true
 		return dst, nil
-	}
-
-	// Call n >= 2: stash into next, then code the frame that has been
-	// sitting in held since the previous call, now that next supplies its
-	// lookahead.
-	for ch := range samples {
-		ingest(e.pcmHist[ch][pcmPrevTailLen+pcmHeldLen:], samples[ch])
 	}
 	dst = e.codeFrame(dst)
 	e.slidePcmHist()
@@ -473,76 +410,52 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 }
 
 // slidePcmHist advances pcmHist by one frame (1152 samples) after a
-// codeFrame call: the end of the held frame becomes the new prevTail, next
-// becomes the new held, and next itself is cleared to zero (silence) pending
-// the following call's stash or the drain's own explicit zero.
+// codeFrame call: the end of the held frame becomes the new prevTail, and next
+// becomes the new held. next keeps its samples: the following
+// call's stash overwrites all of them, and the drain clears it before its two frames.
 func (e *Encoder) slidePcmHist() {
 	for ch := range e.nch {
 		h := &e.pcmHist[ch]
 		copy(h[:], h[pcmHeldLen:])
-		for i := pcmPrevTailLen + pcmHeldLen; i < pcmHistLen; i++ {
-			h[i] = 0
-		}
 	}
 }
 
-// analyzeAttacks runs attackDetect over the three granules the block
-// decision needs (held granule 0, held granule 1, next granule 0), in
-// stream order, chaining each call's carry into the next and filling
-// e.wantShort[ch]. A granule is judged on the 576 samples centered on
-// mdctCenter, so that each third of them is what one of the MDCT's short
-// windows is responsible for.
-// e.attackCarry[ch] is left holding the carry in effect right before next
-// granule 0's own call, which is exactly the carry the FOLLOWING codeFrame
-// call needs to seed its own held granule 0 (that granule IS this call's
-// next granule 0, once pcmHist slides).
+// analyzeAttacks fills e.attacks with the attack verdicts of the three granules
+// the block decision needs (held granule 0, held granule 1, next granule 0), in
+// stream order. A granule is judged on the 576 samples centered on mdctCenter, so
+// that each third of them is what one of the MDCT's short windows is responsible for;
+// next granule 0 reads the first 47 samples of next.
+//
+// Held granule 0 was the call before's next granule 0, whose samples
+// have not changed since, so its verdict and the energy it carries into granule 1 are
+// kept from there. In the first call all but the last 47 of its samples lie before the
+// stream, so it is not judged (its verdict stays none), and what it holds is no level
+// to compare the next sub-block with: either would make an attack of sound the stream
+// opens with.
 func (e *Encoder) analyzeAttacks() {
 	for ch := range e.nch {
-		h := &e.pcmHist[ch]
-		const start = pcmPrevTailLen + mdctCenter - 288
-		heldG0 := h[start : start+576]
-		heldG1 := h[start+576 : start+1152]
-		nextG0 := h[start+1152 : start+1728] // its last 47 samples are in next
-
-		// All but the last 47 of the stream's first granule's samples lie before
-		// the stream, so it is not judged (its verdict stays false), and what it
-		// holds is no level to compare the next sub-block with: either would make
-		// an attack of sound the stream opens with.
-		var last1 float64
-		last0 := attackNoPrior
-		if e.attackPrimed {
-			e.wantShort[ch][0], last0 = attackDetect(heldG0, e.attackCarry[ch])
-		}
-		e.wantShort[ch][1], last1 = attackDetect(heldG1, last0)
-		e.wantShort[ch][2], _ = attackDetect(nextG0, last1)
-
-		e.attackCarry[ch] = last1
+		granule := func(g int) []float32 { return e.pcmHist[ch][pcmPrevTailLen+576*g+mdctCenter-288:][:576] }
+		found := &e.attacks[ch]
+		found[0] = found[2]
+		var carry float64
+		found[1], carry = attackDetect(granule(1), e.attackCarry[ch])
+		found[2], e.attackCarry[ch] = attackDetect(granule(2), carry)
 	}
-	e.attackPrimed = true
 }
 
 // decideBlockTypes advances the per-channel window state machine (design
 // decision 10) for the held frame's two granules, from the cached
-// wantShort verdicts and each channel's blockPrev, and leaves blockPrev
+// attack verdicts and each channel's blockPrev, and leaves blockPrev
 // holding this frame's granule 1 for the next call.
 func (e *Encoder) decideBlockTypes() {
 	for ch := range e.nch {
-		bt0 := blockTypeFor(e.blockPrev[ch], e.wantShort[ch][0], e.wantShort[ch][1])
-		bt1 := blockTypeFor(bt0, e.wantShort[ch][1], e.wantShort[ch][2])
+		want := func(granule int) bool { return e.attacks[ch][granule].any() }
+		bt0 := blockTypeFor(e.blockPrev[ch], want(0), want(1))
+		bt1 := blockTypeFor(bt0, want(1), want(2))
 		e.bt[0][ch] = bt0
 		e.bt[1][ch] = bt1
 		e.blockPrev[ch] = bt1
 	}
-}
-
-// layFor returns the coding-order band geometry for granule-channel index
-// i (g*e.nch+ch, matching e.gr's indexing), from that granule's own decided
-// block type: escalateForMasking and its helpers use this instead of a
-// single frame-shared layout, since a frame's granule-channels can now
-// carry different block types.
-func (e *Encoder) layFor(i int) *bandLayout {
-	g, ch := i/e.nch, i%e.nch
-	return layoutFor(e.bt[g][ch], e.srIndex)
 }
 
 // silentPeak is 1/64 of a 24-bit PCM step (-175 dBFS). A channel's call that
@@ -562,8 +475,9 @@ const (
 // to [-1, 1], the documented input domain: it bounds |xr| so loopSpectrum.minGain
 // plus the quantizer's maxQuant clamp guarantee every |ix| <= 8206, which the two
 // linbits-13 escape tables (23 and 31) can always represent (maxDirect 15 +
-// 2^13 - 1 = 8206), regardless of how loud the finite input was.
-func ingest(dst, src []float32) {
+// 2^13 - 1 = 8206), regardless of how loud the finite input was. It returns false when
+// a sample is NaN or Inf; what it stored is then not to be used.
+func ingest(dst, src []float32) (finite bool) {
 	dst = dst[:len(src)]
 	// Magnitudes are compared as bits: without the sign bit, they order like
 	// the numbers, and the sign of the sample costs no branch.
@@ -584,6 +498,7 @@ func ingest(dst, src []float32) {
 	if peak < silent {
 		clear(dst)
 	}
+	return peak < math.Float32bits(float32(math.Inf(1)))
 }
 
 // forceLRForTest, when true, pins codeFrame's DECIDE outcome to L/R
@@ -604,35 +519,22 @@ var forceLRForTest bool
 // runs, pcmHist already holds prevTail/held/next for the frame about to be
 // coded.
 //
-// ANALYZE: attackDetect runs over three granules (held granule 0 and 1, next
-// granule 0; see analyzeAttacks) to get this frame's wantShort verdicts,
-// decideBlockTypes turns those into bt[g][ch] (design decision 10), then for
-// each granule and channel the DSP chain
+// ANALYZE: analyzeAttacks brings this frame's attack
+// verdicts up to date, decideBlockTypes turns those into bt[g][ch] (design decision
+// 10), then for each granule and channel the DSP chain
 // (AnalyzeSubbands -> MDCTGranule, then reorderShort into coding order for a
 // short block) produces the spectrum, and the four-way psychoacoustic analysis
 // runs over the pcmHist window centered like the MDCT (pcmWindowStart) to get
 // this granule's masking thresholds and perceptual entropy (analyzePsy).
-// e.xminXr and e.gr.peBits are NOT written here: they are wired from the
+// e.xminXr is NOT written here: it is wired from the
 // chosen representation in the CODE phase, strictly after DECIDE, so an L/R
-// PE can never budget an M/S frame.
+// threshold can never shape an M/S frame.
 //
-// Between ANALYZE and CODE: e.resv.planFrame turns the four (or two, mono)
-// demands into per-granule-channel Huffman budgets that together never
-// exceed the demand-driven huffTarget. When the reservoir's occupancy
-// forces this frame to physically spend more than that (occupancy sitting
-// at the cap with sustained low-demand content has nowhere else to put the
-// difference), codeFrame tops every budget back up to use the WHOLE forced
-// spend instead of letting the gap fall through to ancillary padding: see
-// the topping-up step's own comment below for the measured regression that
-// makes this necessary, not optional.
-//
-// CODE: for each granule-channel, the outer loop picks scalefactors and
-// quantizes against its planned budget, against that granule's OWN
-// bandLayout (layoutFor(bt[g][ch], srIndex): a frame's granule-channels
-// can now carry different block types). After both granules, scfsi is
+// CODE: allocate (alloc.go) codes the granule-channels within the reservoir's spend
+// range for this frame, each against its OWN bandLayout (a frame's
+// granule-channels can carry different block types). Then scfsi is
 // detected and applied per channel (its savings shrink the part23 sum: an
-// automatic reservoir deposit, no different from a granule-channel that
-// simply needed fewer bits than planned).
+// automatic reservoir deposit).
 //
 // Reservoir handoff: this frame's main_data_begin is the reservoir's
 // occupancy BEFORE this frame's own spend (mdb), since that many
@@ -640,10 +542,8 @@ var forceLRForTest bool
 // reach back into. The header+side info render into mainScratch and get
 // pushed into the FIFO as a new pending slot; the main data renders into
 // the same (now-reused) mainScratch, floored at the reservoir's own
-// physical spend lower bound (spendMin, never the coded huffTarget, so a
-// granule-channel that coded more cheaply than its PE demand predicted
-// banks the difference as a real reservoir deposit instead of burning it as
-// ancillary padding), and threads through the FIFO's pending slots via
+// physical spend lower bound (lo: what the codings leave of the frame's bits is a
+// reservoir deposit, not padding, until the reservoir is full), and threads through the FIFO's pending slots via
 // place. commitFrame then advances occupancy by this frame's actual spend,
 // and flushInto appends every slot that is now complete.
 func (e *Encoder) codeFrame(dst []byte) []byte {
@@ -651,7 +551,6 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 	nGC := 2 * e.nch
 	area := mainAreaBytes(e.bitrateIndex, e.srIndex, padding, e.nch)
 	capBytes := resCapBytes(e.bitrateIndex, e.srIndex, e.nch)
-	meanGB := area * 8 / nGC
 
 	// ANALYZE: attack detection and the window-switching decision come
 	// first (design decisions 9/10), since the DSP chain below needs
@@ -692,106 +591,49 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 
 	// CODE: strictly after DECIDE. For an M/S frame, butterfly each
 	// granule's L/R spectra into M/S in place, so e.xr now holds exactly
-	// what the outer loop, escalation, and render read. Each coded channel
-	// takes its threshold (Xmin/XminS) and demand (PE/PES) ONLY from its
+	// what the allocator and the render read. Each coded channel
+	// takes its threshold (Xmin/XminS) ONLY from its
 	// chosen representation (chosenRep: repL/repR for L/R, repM/repS for
 	// M/S), selected by that granule's OWN decided block type; the phase
 	// indexes psyOuts exclusively through chosenRep so a cross-
-	// representation wiring mistake is compile-visible, not a silent
-	// budget leak.
+	// representation wiring mistake is compile-visible, not silent.
+	var energy [4]float64 // of the coded spectra, by the model, indexed g*nch+ch
 	for g := range 2 {
 		if e.msFrame {
-			butterflyXr(&e.xr[g][0], &e.xr[g][1], &e.xrM, &e.xrS)
-			e.xr[g][0] = e.xrM
-			e.xr[g][1] = e.xrS
+			butterflyXr(&e.xr[g][0], &e.xr[g][1])
 		}
 		for ch := range e.nch {
 			bt := e.bt[g][ch]
 			e.gr[g][ch].blockType = bt
 			lay := layoutFor(bt, e.srIndex)
-			rep := e.chosenRep(ch)
+			out := &e.psyOuts[e.chosenRep(ch)][g]
 			// The short branch reads only outputs analyzePsy computed this
 			// frame: for L/R the chosen representation's reference channel
 			// is ch itself, and an M/S frame has the same block type on both
 			// channels (blockTypesAgree), so bt is channel 0's type.
+			xmin, en, scale := out.Xmin[:], out.En[:], XminScale
 			if bt == blockShort {
-				for s := range lay.nBands {
-					e.xminXr[g][ch][s] = float64(e.psyOuts[rep][g].XminS[s] * XminScaleShort)
-				}
-				e.gr[g][ch].peBits = granuleDemandBits(e.psyOuts[rep][g].PES, meanGB)
-			} else {
-				for s := range lay.nBands {
-					e.xminXr[g][ch][s] = float64(e.psyOuts[rep][g].Xmin[s] * XminScale)
-				}
-				e.gr[g][ch].peBits = granuleDemandBits(e.psyOuts[rep][g].PE, meanGB)
+				xmin, en, scale = out.XminS[:], out.EnS[:], XminScaleShort
 			}
-		}
-	}
-
-	var demands [4]int
-	for g := range 2 {
-		for ch := range e.nch {
-			demands[g*e.nch+ch] = e.gr[g][ch].peBits
-		}
-	}
-	spend, huffTarget, budgets := e.resv.planFrame(&demands, nGC, area, capBytes)
-
-	// planFrame's budgets sum to only huffTarget*8 bits, the psychoacoustic
-	// DEMAND-driven coded target. But the physical spend the reservoir will
-	// force this frame to (spend, clamped no higher when occupancy is not
-	// saturated) can run ahead of that target: once occupancy sits at cap
-	// with sustained low-PE content (nothing to draw the reservoir back
-	// down for), spend pins at area every frame while huffTarget stays at
-	// the demand floor, and the gap between them was, before this step,
-	// wasted as ancillary zero bytes. Regressed TestEncoderRoundTripSNR
-	// stereo cases down by tens of dB confirmed this in practice: at
-	// 44.1kHz/128kbps/stereo, budgets floored to ~382 bits/granule-channel
-	// (half the pre-reservoir flat rate, 762) while the forced spend had
-	// room for the full 764 (spend/nGC), and the outer loop's resulting coarser
-	// quantization tanked raw waveform SNR even though it stayed inside
-	// every band's masking threshold. Topping budgets up to use the WHOLE
-	// forced spend (not just the demand estimate) turns that would-be
-	// ancillary waste back into real precision: it can only add bits
-	// relative to planFrame's own budgets, so every existing invariant
-	// (sum(budgets) <= spend*8 <= hi*8, each budget <= maxPart23Length)
-	// still holds, and a granule-channel that does not need the extra
-	// simply leaves it as ancillary padding exactly as before, matching
-	// this increment's headline expectation that the reservoir can only
-	// help, never hurt, over the old flat-budget scheme.
-	if extraBits := (spend - huffTarget) * 8; extraBits > 0 {
-		share := extraBits / nGC
-		rem := extraBits - share*nGC
-		for i := range nGC {
-			add := share
-			if i == nGC-1 {
-				add += rem
+			for s := range lay.nBands {
+				e.xminXr[g][ch][s] = float64(xmin[s] * scale)
 			}
-			budgets[i] = min(budgets[i]+add, maxPart23Length)
+			energy[g*e.nch+ch] = float64(sum64(en) * scale)
 		}
 	}
 
-	for g := range 2 {
-		for ch := range e.nch {
-			budget := budgets[g*e.nch+ch]
-			lay := layoutFor(e.bt[g][ch], e.srIndex)
-			gc := &e.gr[g][ch]
-			e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
-			// The escalation seeds its best-pass cache with this coding's
-			// masking metrics; the loop spectrum still holds the noise of the call
-			// that just coded it, so noiseOf serves it without measuring the
-			// 576 lines again.
-			i := g*e.nch + ch
-			var noise [39]float64
-			e.ls.noiseFor(&e.xr[g][ch], gc, lay, &noise)
-			e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = maskingMetrics(&noise, &e.xminXr[g][ch], lay)
-		}
+	lo, hi := e.resv.spendBounds(area, capBytes)
+	e.allocate(nGC, area, capBytes, lo, hi, energy)
+	for i := range nGC {
+		e.sumGlobalGain += int64(e.gr[i/e.nch][i%e.nch].globalGain)
+		e.countGranules++
 	}
-
-	e.escalateForMasking(nGC, padding, area, capBytes)
+	if e.frameHook != nil {
+		e.frameHook()
+	}
 
 	for ch := range e.nch {
 		mask := detectScfsi(&e.gr[0][ch], &e.gr[1][ch])
-		e.gr[1][ch].scfsi = mask
 		e.scfsiSaved += int64(applyScfsi(&e.gr[1][ch], mask))
 	}
 
@@ -806,9 +648,7 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 	n := frameLength(e.bitrateIndex, e.srIndex, padding)
 	e.fifo.push(hdr, n)
 
-	lo, _ := e.resv.spendBounds(area, capBytes)
-	spendMin := max(lo, 0)
-	mainData := renderMainData(e.mainScratch[:0], &e.gr, e.nch, spendMin)
+	mainData := renderMainData(e.mainScratch[:0], &e.gr, e.nch, lo)
 	e.fifo.place(mainData)
 	e.resv.commitFrame(area, len(mainData))
 
@@ -868,14 +708,14 @@ func (e *Encoder) analyzePsy(g int) {
 		short[rep] = e.repShort(rep, g)
 		out[rep] = &e.psyOuts[rep][g]
 	}
-	e.psy.analyze(l, r, short, out)
+	e.psy.analyze(l, r, short, e.nch == 2, out) // the entropies serve the M/S decision only
 }
 
 // chosenRep maps a coded channel index (0 or 1) to the psymodel
 // representation codeFrame's CODE phase reads for it: repL/repR for an L/R
 // frame, repM/repS for an M/S frame. The CODE phase indexes psyOuts
 // exclusively through this helper so a cross-representation wiring mistake
-// (budgeting an M/S frame from an L/R PE, say) is a compile-visible oddity
+// (shaping an M/S frame by an L/R threshold, say) is a compile-visible oddity
 // rather than a silent bug.
 func (e *Encoder) chosenRep(ch int) int {
 	if e.msFrame {
@@ -888,271 +728,6 @@ func (e *Encoder) chosenRep(ch int) int {
 		return repL
 	}
 	return repR
-}
-
-// escFreeCap returns the frame's current free capacity in bits: the
-// identity hi*8 minus the sum of every granule-channel's kept coding
-// (part23Length). Reclaim is implicit in this identity (design decision
-// 9, third revision): a granule-channel that improved to fewer bits, or
-// was never granted more, automatically contributes less to the sum and
-// more to the free capacity, with no separate budget-bookkeeping array to
-// keep in sync.
-func (e *Encoder) escFreeCap(nGC, hi int) int {
-	total := 0
-	for i := range nGC {
-		g, ch := i/e.nch, i%e.nch
-		total += e.gr[g][ch].part23Length
-	}
-	return hi*8 - total
-}
-
-// escOffer returns granule-channel i's full-capacity budget right now:
-// its kept coding's part23Length plus every bit of the frame's current
-// free capacity, capped at the field limit.
-func (e *Encoder) escOffer(i, nGC, hi int) int {
-	g, ch := i/e.nch, i%e.nch
-	return min(maxPart23Length, e.gr[g][ch].part23Length+e.escFreeCap(nGC, hi))
-}
-
-// escNeediest returns the unsatisfied (bestOver != 0), unparked
-// granule-channel with the largest kept over-count, tie-broken by the
-// largest kept noise/xmin ratio (a bit-portable float, and the ratio
-// betterPass also compares), tie-broken by lowest index via ascending scan
-// with strict-greater-only replacement. Returns -1 if none is eligible.
-func (e *Encoder) escNeediest(nGC int) int {
-	best := -1
-	for i := range nGC {
-		if e.esc.parked[i] || e.esc.bestOver[i] == 0 {
-			continue
-		}
-		if best < 0 || e.esc.bestOver[i] > e.esc.bestOver[best] ||
-			(e.esc.bestOver[i] == e.esc.bestOver[best] && e.esc.bestRatio[i] > e.esc.bestRatio[best]) {
-			best = i
-		}
-	}
-	return best
-}
-
-// runOuterLoop runs outerLoop for one granule-channel with the Encoder's
-// shared scratch: the best-pass buffer and the loopSpectrum. The loop is
-// a pure function of its inputs.
-func (e *Encoder) runOuterLoop(xr *[576]float64, xmin *[39]float64, budget int, lay *bandLayout, gc *granuleCoding) {
-	outerLoop(xr, xmin, budget, lay, gc, &e.bestScratch, &e.ls)
-}
-
-// escTryBudget re-codes granule-channel i at budget, then keeps the
-// result in the cross-budget best-pass cache (e.esc.best[i]) only if
-// betterPass finds it a strict improvement over the cached metrics;
-// otherwise gr[i] rolls back to the cached best. Counts one call against
-// maskEscalationMaxCalls. Never itself decides satisfied/parked; callers
-// (the main loop, the fixpoint sweep) do that from the resulting
-// over-count (e.esc.bestOver[i] after the call).
-func (e *Encoder) escTryBudget(i, budget int) {
-	e.esc.calls++
-	g, ch := i/e.nch, i%e.nch
-	gc := &e.gr[g][ch]
-	lay := e.layFor(i)
-
-	e.runOuterLoop(&e.xr[g][ch], &e.xminXr[g][ch], budget, lay, gc)
-	var noise [39]float64
-	e.ls.noiseFor(&e.xr[g][ch], gc, lay, &noise)
-	excess, ratio, over := maskingMetrics(&noise, &e.xminXr[g][ch], lay)
-	if betterPass(excess, ratio, over, e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i]) {
-		e.esc.best[i] = *gc
-		e.esc.bestExcess[i], e.esc.bestRatio[i], e.esc.bestOver[i] = excess, ratio, over
-	} else {
-		*gc = e.esc.best[i] // roll back: this budget did not improve masking
-	}
-}
-
-// escAttempt codes granule-channel i at the budget pair (hiB, loB) via
-// escTryBudget, recording the pair as its most recently tried so the
-// fixpoint sweep can detect when a fresh offer differs from it; loB (the
-// flat-budget probe, the no-regression anchor against the pre-reservoir
-// Inc4 coding) is attempted only when it differs from hiB. hiB is always
-// attempted first: a fixed, deterministic order matters because
-// betterPass ties break earliest-wins.
-func (e *Encoder) escAttempt(i, hiB, loB int) {
-	e.esc.triedHi[i] = hiB
-	e.esc.triedLo[i] = loB
-	e.escTryBudget(i, hiB)
-	if loB != hiB {
-		e.escTryBudget(i, loB)
-	}
-}
-
-// escalateForMasking runs codeFrame's Stage 2 masking-driven budget
-// escalation (design decision 9, third revision) after Stage 1's initial
-// coding pass: PE-derived budgets are estimates and can under-allocate
-// below the masking threshold on frames the old flat pre-reservoir budget
-// satisfied. nGC, lay, padding, area, capBytes mirror codeFrame's own
-// locals. The seed metrics e.esc.bestExcess/bestRatio/bestOver of Stage 1's
-// coding are written by codeFrame's stage-1 loop, right after each outerLoop
-// call, so it must run after that loop. Also captures the (now final)
-// per-granule-channel diagnostic via SetDiagHookPin and updates the running
-// global-gain stats, both moved here (from the single Stage 1 coding pass) so
-// they observe the frame's FINAL coding rather than the pre-escalation one.
-//
-// GREEDY NEEDIEST-FIRST MAIN LOOP: free capacity is the identity hi*8
-// minus the sum of every granule-channel's kept part23Length (escFreeCap;
-// reclaim is implicit, so no granule-channel's unused headroom can stay
-// trapped). Each iteration picks the neediest unsatisfied, unparked
-// granule-channel (escNeediest: max kept over-count, tie max kept
-// noise/xmin ratio, tie lowest index) and offers it its ENTIRE free
-// capacity (escOffer), with the flat-budget probe min(flatShare, offer)
-// riding along on every attempt (escAttempt). Progress is judged by
-// INTEGER masking progress, the granule-channel's over-count, NEVER bit
-// counts: a granule-channel whose over-count did not strictly reduce at
-// its FULL offered capacity is parked (out of the main loop for good; the
-// fixpoint sweep below still revisits it), one that reaches over==0
-// leaves the working set satisfied, and one whose over-count did
-// strictly reduce stays eligible for another, later, possibly larger or
-// smaller offer.
-//
-// DROP-RULE DEFECT this replaces (measured 48000/32kbps stereo frame 0,
-// granule 0 channel 1, sfb 12): the previous revision dropped a
-// granule-channel when its kept part23Length failed to GROW after a
-// grant. That bit-count proxy is broken by outerLoop's own
-// non-monotonicity: a bigger budget can return a strictly-better-masking
-// coding that uses FEWER bits, which betterPass accepts, and the bit-count
-// rule then falsely drops a granule-channel that had just genuinely
-// improved, stranding real capacity. Judging progress by
-// over-count instead of bit count makes that impossible: an accepted
-// improvement always reduces (or satisfies) over-count regardless of how
-// many bits it used.
-//
-// FIXPOINT SWEEP: later acceptances move free capacity in both
-// directions (an accepted coding that shrank frees bits for others; one
-// that grew consumes them), so a parked or still-unsatisfied
-// granule-channel can face a different full-capacity offer than the one
-// it was last tried at. The sweep re-attempts every unsatisfied
-// granule-channel (parked or not) whose current offer pair
-// (escOffer(i), min(flatShare, escOffer(i))) differs from its last tried
-// pair (triedHi[i], triedLo[i]), ascending index order, until a full pass
-// makes zero attempts. At maskEscalationMaxCalls the sweep usually ends at
-// the cap, not at its fixpoint.
-//
-// Termination (proven without maskEscalationMaxCalls, itself only a cost
-// ceiling on escTryBudget calls): the main loop's measure Phi = (count
-// of unsatisfied-unparked granule-channels, their summed over-count),
-// compared lexicographically, strictly decreases every non-breaking
-// iteration (satisfying or parking a granule-channel strictly drops the
-// first component; reducing its over-count while it stays eligible
-// strictly drops the second, and the switch below admits no other
-// outcome), and both components are non-negative integers bounded above
-// by nGC and 22*nGC, so the main loop terminates within nGC + 22*nGC
-// iterations regardless of the cost cap. The sweep terminates because an
-// attempt requires a granule-channel's offer pair to have changed since
-// its last attempt, which only happens after a betterPass acceptance
-// somewhere in the frame, and acceptances are strictly improving over a
-// finite set of reachable (excess, ratio, over) outcomes per
-// granule-channel (outerLoop is a pure deterministic function of its
-// inputs), so the frame admits finitely many acceptances total and a
-// pass that makes no attempt therefore ends the sweep for good.
-//
-// No-regression, two tiers: HARD, the cross-budget best-pass cache makes
-// every granule-channel's kept coding the betterPass-best over Stage 1's
-// coding and every budget attempted this frame, so escalation can never leave
-// a granule-channel's masking worse than Stage 1's initial pass
-// (TestEscalationKeepsBestCoding). ANCHORED, the flat-budget probe rides
-// along on every attempt whose hiB differs from it, so every granule-channel
-// the escalation attempts is also coded at min(flatShare, its offer);
-// outerLoop is a pure function of its inputs, so whenever flatShare fits the
-// offer that attempt IS the pre-reservoir Inc4 coding, bit for bit, and the
-// cache keeps it whenever it is the best seen. The HARD tier holds under any
-// cap.
-func (e *Encoder) escalateForMasking(nGC, padding, area, capBytes int) {
-	_, hi := e.resv.spendBounds(area, capBytes)
-	flatShare := granuleBudgetBits(e.bitrateIndex, e.srIndex, padding, e.nch)
-
-	// Seed the cross-budget best-pass cache from Stage 1's initial pass (its
-	// masking metrics were written by codeFrame's stage-1 loop).
-	// triedHi/triedLo start at -1 (an offer can never legally be
-	// negative), an unreachable sentinel that forces the fixpoint sweep
-	// to attempt any granule-channel the main loop never got to.
-	e.esc.calls = 0
-	for i := range nGC {
-		g, ch := i/e.nch, i%e.nch
-		// bestExcess, bestRatio and bestOver were set from this coding by
-		// codeFrame's stage-1 loop.
-		e.esc.best[i] = e.gr[g][ch]
-		e.esc.parked[i] = false
-		e.esc.triedHi[i] = -1
-		e.esc.triedLo[i] = -1
-	}
-
-	// MAIN LOOP: greedy neediest-first, judged by integer over-count
-	// progress alone (never bit counts; see the doc comment above).
-	for e.esc.calls < maskEscalationMaxCalls {
-		g := e.escNeediest(nGC)
-		if g < 0 || e.escFreeCap(nGC, hi) <= 0 {
-			break
-		}
-		gg, gch := g/e.nch, g%e.nch
-		prevOver := e.esc.bestOver[g]
-		hiB := e.escOffer(g, nGC, hi)
-		if hiB <= e.gr[gg][gch].part23Length {
-			e.esc.parked[g] = true // field cap reached, nothing to offer
-			continue
-		}
-		e.escAttempt(g, hiB, min(flatShare, hiB))
-		switch {
-		case e.esc.bestOver[g] == 0:
-			// Satisfied: escNeediest excludes it for good from here on.
-		case e.esc.bestOver[g] >= prevOver:
-			e.esc.parked[g] = true // no over-count progress at full capacity
-		default:
-			// over strictly reduced: stays eligible for another offer.
-		}
-	}
-
-	// FIXPOINT SWEEP: re-attempt every unsatisfied granule-channel
-	// (parked or not) whose current offer pair differs from its last
-	// tried pair, ascending, until a full pass makes zero attempts.
-	for changed := true; changed && e.esc.calls < maskEscalationMaxCalls; {
-		changed = false
-		for i := range nGC {
-			if e.esc.bestOver[i] == 0 {
-				continue
-			}
-			hiB := e.escOffer(i, nGC, hi)
-			loB := min(flatShare, hiB)
-			if hiB != e.esc.triedHi[i] || loB != e.esc.triedLo[i] {
-				e.escAttempt(i, hiB, loB)
-				changed = true
-				if e.esc.calls >= maskEscalationMaxCalls {
-					break
-				}
-			}
-		}
-	}
-
-	// gr[i] == e.esc.best[i] for every i here: every attempt either accepts
-	// into the cache or rolls back to it.
-	for i := range nGC {
-		g, ch := i/e.nch, i%e.nch
-		gc := &e.gr[g][ch]
-		lay := e.layFor(i)
-
-		if e.diagHook != nil {
-			var noise [39]float64
-			noiseGranule(&e.xr[g][ch], &gc.ix, gc.globalGain, &gc.sf, lay, &noise)
-			atCap := diagAtCap(&gc.sf, lay)
-			var exempt [39]bool
-			for s := range lay.nBands {
-				exempt[s] = diagFloorBound(&e.xr[g][ch], lay, gc.part23Length, gc, &noise, s, atCap[s], &e.ls)
-			}
-			e.diagHook(g, ch, DiagGranule{
-				Noise:     noise,
-				XminXr:    e.xminXr[g][ch],
-				Exempt:    exempt,
-				BlockType: gc.blockType,
-			})
-		}
-
-		e.sumGlobalGain += int64(gc.globalGain)
-		e.countGranules++
-	}
 }
 
 // Stats counts what the encoder emitted since New/Reset.
@@ -1220,108 +795,12 @@ func (e *Encoder) Stats() Stats {
 // push every real sample through the pipeline and out the decoder.
 const ChainDelay = 1057
 
-// --- Test-only cross-package surface ---
-//
-// DiagGranule/SetDiagHookPin mirror frame.go's AppendFramePin precedent:
-// the minimal exported surface internal/dec's pipeline loop-contract gate
-// needs to inspect the real Encoder's per-granule noise/xmin relationship,
-// without duplicating codeFrame's logic or exposing scfState across the
-// package boundary.
-
-// DiagGranule is one granule-channel's post-escalation diagnostic
-// snapshot (captured AFTER Stage 2's masking-driven budget escalation, so
-// every field reflects the frame's FINAL coding, design decision 9): the
-// per-sfb quantization noise the final coding produced (recomputed via
-// noiseGranule against that granule-channel's own gc.ix/globalGain/sf),
-// the calibrated xminXr threshold the outer loop targeted, which bands
-// are beyond the loop's reach (diagFloorBound: structurally capped, or
-// empirically proven futile to amplify further), where a residual xmin
-// violation is expected, not a defect, and the granule-channel's block
-// type. Test-only, filled by SetDiagHookPin.
-type DiagGranule struct {
-	Noise  [39]float64
-	XminXr [39]float64
-	Exempt [39]bool
-
-	// BlockType is this granule-channel's decided window shape
-	// (blocktypes.go's blockLong/Start/Short/Stop), added for Inc7's block
-	// switching: a caller needs it to pick the matching bandLayout
-	// (layoutFor) before measuring Noise against XminXr, since a frame's
-	// granule-channels can carry different block types.
-	BlockType int
-}
-
-// SetDiagHookPin installs a test-only hook that codeFrame invokes once per
-// granule-channel, immediately after the outer loop lands its result in
-// gc, with that granule-channel's diagnostic snapshot (g: 0 or 1, ch: the
-// channel index). Nil (the default, and the only value any production
-// path sets) disables it: the single not-nil check codeFrame makes per
-// granule-channel costs nothing measurable, and the Exempt computation
-// (diagFloorBound, a per-band recode-and-compare probe) runs only when a
-// hook is installed, so this method and its hook body never allocate or
-// spend cycles on the encode path.
-func (e *Encoder) SetDiagHookPin(hook func(g, ch int, diag DiagGranule)) {
-	e.diagHook = hook
-}
-
-// diagAtCap reports, per band, whether sf's scalefactor sits at its
-// representable cap (scalefacScale==1 and scf[b] at sfMaxLo/sfMaxHi), or a
-// band that carries no scalefactor at all (b >= lay.nScf): bands the outer
-// loop cannot amplify any further under this state.
-func diagAtCap(sf *scfState, lay *bandLayout) [39]bool {
-	var atCap [39]bool
-	for b := range lay.nBands {
-		if b >= lay.nScf {
-			atCap[b] = true
-			continue
-		}
-		maxv := sfMaxLo
-		if b >= lay.slen1End {
-			maxv = sfMaxHi
-		}
-		atCap[b] = sf.scalefacScale == 1 && sf.scf[b] >= maxv
+// SetFrameHookPin installs a test-only hook that codeFrame calls once per frame with the
+// block types by granule and channel (internal/dec's encx_ tests). A nil hook removes it.
+func (e *Encoder) SetFrameHookPin(hook func(blockTypes *[2][2]int)) {
+	if hook == nil {
+		e.frameHook = nil
+		return
 	}
-	return atCap
-}
-
-// diagFloorBound reports whether band s in gc's final coding is beyond the
-// outer loop's reach: either structurally capped (atCap, diagAtCap's
-// per-band result) or empirically floor-bound, meaning one more
-// scalefactor unit on s, recoded against the same budget, would not
-// reduce noise[s]: the probe behind the outer loop's futility rule, a band
-// whose amplification does not lower its noise, as the cross-package
-// diagnostic SetDiagHookPin exposes. diagAtCap alone
-// is NOT sufficient here, since a band can be genuinely floor-bound (its
-// minGain-pinning line prevents any noise reduction) without its
-// scalefactor ever reaching the structural cap, exactly the scenario
-// the outer loop's futility rule exists to catch.
-//
-// ls is scratch: diagFloorBound resets it for xr and lay before its trial
-// coding, so the caller's loopSpectrum contents do not matter.
-func diagFloorBound(xr *[576]float64, lay *bandLayout, budget int, gc *granuleCoding, noiseNow *[39]float64, s int, atCap bool, ls *loopSpectrum) bool {
-	if atCap {
-		return true
-	}
-	sfCap := sfMaxLo
-	if s >= lay.slen1End {
-		sfCap = sfMaxHi
-	}
-	if s >= lay.nScf || gc.sf.scf[s] >= sfCap {
-		return true // no room to even try one more unit
-	}
-
-	trial := *gc
-	trial.sf.scf[s]++
-	idx, part2, ok := chooseScalefacCompress(&trial.sf, 0, lay)
-	if !ok || part2 >= budget {
-		return true // no budget to even try the bump
-	}
-	huffBudget := min(budget, maxPart23Length) - part2
-	ls.reset(xr, lay)
-	codeGranule(xr, huffBudget, lay, &trial, ls)
-	trial.scfCompress, trial.part2Bits = idx, part2
-
-	var noiseTrial [39]float64
-	noiseGranule(xr, &trial.ix, trial.globalGain, &trial.sf, lay, &noiseTrial)
-	return !(noiseTrial[s] < noiseNow[s])
+	e.frameHook = func() { hook(&e.bt) }
 }

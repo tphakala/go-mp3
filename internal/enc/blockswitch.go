@@ -42,8 +42,8 @@ const attackNoPrior = 1e300
 // sub-block energies e[0..2] over the granule's three 192-sample thirds,
 // each compared against the immediately preceding sub-block's energy
 // (e[-1] = prevE, the caller-carried value from the previous granule's
-// last sub-block), Brandenburg/Stoll's published energy-ratio test. attack
-// is true if ANY of the three sub-blocks trips the ratio while also
+// last sub-block), Brandenburg/Stoll's published energy-ratio test. rise holds that
+// ratio for the sub-blocks that trip it while also
 // clearing the absolute floor (a ratio test alone is meaningless against
 // near-zero energy). lastE is e[2], the new carry for the NEXT granule's
 // call.
@@ -51,7 +51,7 @@ const attackNoPrior = 1e300
 // Every sub-block energy sum is FMA-blocked (e0 += float64(v0 * v0)); the
 // ratio comparison (attackRatio*prev) feeds only a comparison, never a
 // +/-, so it needs no such wrap.
-func attackDetect(pcm []float32, prevE float64) (attack bool, lastE float64) {
+func attackDetect(pcm []float32, prevE float64) (rise attackRise, lastE float64) {
 	// The three sums run side by side; each still adds its samples in order.
 	var e0, e1, e2 float64
 	p0, p1, p2 := pcm[:192], pcm[192:384], pcm[384:576]
@@ -66,12 +66,19 @@ func attackDetect(pcm []float32, prevE float64) (attack bool, lastE float64) {
 	prev := prevE
 	for k := range 3 {
 		if e[k] > attackFloorE && e[k] > attackRatio*prev {
-			attack = true
+			rise[k] = e[k] / max(prev, 0x1p-40)
 		}
 		prev = e[k]
 	}
-	return attack, e[2]
+	return rise, e[2]
 }
+
+// attackRise describes the attacks of a granule: for each of its three short windows, by
+// what factor the energy rises over the window before when that is an attack, else 0.
+type attackRise [3]float64
+
+// any reports whether the granule holds an attack.
+func (r attackRise) any() bool { return r != attackRise{} }
 
 // blockTypeFor advances the per-channel window state machine (design
 // decision 10) by one granule: prev is the previous granule's decided

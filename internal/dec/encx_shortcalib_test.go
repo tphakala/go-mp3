@@ -82,10 +82,8 @@ func rmsF32(y []float32, start, end int) float64 {
 // systematically wrong short-band budgeting; either would move these
 // measured windows off 0 dB by much more than ordinary quantization noise
 // does. This complements TestPsyXrCalibrationShort (which measures the
-// XminScaleShort constant itself, bypassing the coding path entirely) and
-// TestOuterLoopPipelineContract (which checks the masking contract end to
-// end): this one is the amplitude-domain, decoded-audio check
-// decision 14 asks for specifically.
+// XminScaleShort constant itself, bypassing the coding path entirely): this one is
+// the amplitude-domain, decoded-audio check decision 14 asks for specifically.
 func TestShortBlockCalibrationRoundTrip(t *testing.T) {
 	const sampleRate, kbps, nch = 44100, 128, 1
 
@@ -97,8 +95,8 @@ func TestShortBlockCalibrationRoundTrip(t *testing.T) {
 	}
 
 	var sawShort bool
-	e.SetDiagHookPin(func(g, ch int, diag enc.DiagGranule) {
-		if diag.BlockType != 0 { // blockLong == 0; any other value is short/start/stop
+	e.SetFrameHookPin(func(blockTypes *[2][2]int) {
+		if *blockTypes != [2][2]int{} { // blockLong == 0; any other value is short/start/stop
 			sawShort = true
 		}
 	})

@@ -167,11 +167,11 @@ func FuzzQuantLinesParity(f *testing.F) {
 // TestMaxExponent requires maxExponent to be the last exponent whose band
 // quantizes within maxQuant, for magnitudes around every step of the scale.
 func TestMaxExponent(t *testing.T) {
-	fits := func(m float64, q int) bool {
-		v := m * stepQ(q)
+	fits := func(m float32, q int) bool {
+		v := float64(m) * stepQ(q)
 		return math.Sqrt(v*math.Sqrt(v))+quantRounding <= maxQuant
 	}
-	check := func(m float64) {
+	check := func(m float32) {
 		t.Helper()
 		q := maxExponent(m)
 		if q < qMin-1 || q >= qMin+qSpan || q >= qMin && !fits(m, q) || q < qMin+qSpan-1 && fits(m, q+1) {
@@ -179,12 +179,12 @@ func TestMaxExponent(t *testing.T) {
 		}
 	}
 	for q := qMin - 2; q < qMin+qSpan+2; q++ {
-		m := fitMax / stepQ(q)
-		for _, v := range []float64{m, math.Nextafter(m, 0), math.Nextafter(m, math.Inf(1)), m * 1.1} {
+		m := float32(fitMax / stepQ(q))
+		for _, v := range []float32{m, math.Nextafter32(m, 0), math.Nextafter32(m, float32(math.Inf(1))), m * 1.1} {
 			check(v)
 		}
 	}
-	for _, m := range []float64{0, 5e-324, 1e-30, 1e300, math.MaxFloat64, math.Inf(1)} {
+	for _, m := range []float32{0, 0x1p-149, 1e-30, math.MaxFloat32, float32(math.Inf(1))} {
 		check(m)
 	}
 }
@@ -233,18 +233,9 @@ func TestReportedLinesAreRedone(t *testing.T) {
 		if got != want {
 			t.Fatalf("trial %d gain %d: quantizeAt differs from quantizeBandGo", trial, gg)
 		}
-		off = 0
-		for b := range lay.nBands {
-			w := lay.width[b]
-			q := quantGainBase - gg + sf.bandExtraQuarters(b, lay)
-			if n, exact := ls.bandNoiseAt(b, off, w, q-qMin), bandNoise(xr[off:off+w], want[off:off+w], stepQ(-q)); n != exact {
-				t.Fatalf("trial %d gain %d band %d: bandNoiseAt = %v, want %v", trial, gg, b, n, exact)
-			}
-			off += w
-		}
 		ls.pairs.load(&got)
 		part := ls.pairs.scan.partition()
-		ls.bandClasses(gg, part)
+		ls.bandClasses(gg, &got, part)
 		if !slices.Equal(ls.pairs.class[:lay.nBands], loadPairs(&got, part, lay).class[:lay.nBands]) {
 			t.Fatalf("trial %d gain %d: bandClasses differs from the lines' classes", trial, gg)
 		}

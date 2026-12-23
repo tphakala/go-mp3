@@ -336,41 +336,17 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 	t.Run("second stream after Reset", roundTrip)
 }
 
-// roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate,
-// tightened to 3dB below the measured minimum across the whole grid (every
-// sample rate, both channel modes) for that bitrate. These are perceptual-
-// reservoir backstops, not quality claims: the psychoacoustic escalation is
-// checked per granule-channel by internal/enc's TestEscalationKeepsBestCoding
-// (never worse than its Stage 1 coding or any coding of its last attempt),
-// per-band noise against the threshold end to end by
-// TestOuterLoopPipelineContract (320 kbps, 44.1 kHz mono), and this coarse
-// whole-stream SNR metric is only a gross-regression tripwire on top of them.
-//
-// Re-measured in Phase 4 increment 5 Task 3/4, after wiring the bit
-// reservoir and masking-driven budget escalation into codeFrame. 32/64/128
-// kbps dropped noticeably below their pre-reservoir floors (e.g. 32kbps
-// 48kHz stereo: 29.89dB pre-reservoir -> 21.77dB here); this is EXPECTED,
-// not a regression: the escalation banks bits below the old flat-SMR
-// constant-quantization baseline whenever content has low perceptual
-// entropy (buildMultiTone, a handful of tones, is exactly that), trading
-// raw whole-stream SNR for bits the masking contract does not need there.
-// The drop was confirmed benign four ways: the masking-contract test of that
-// time (since removed) passed on this exact content class; the streams
-// remain independently decodable by both this project's own decoder and
-// ffmpeg/mpg123 (task compat, MP3_REQUIRE_COMPAT=1); reservoirReplay (encx_frame_test.go)
-// proves the reservoir's byte accounting and placement are exact, not
-// merely "happens to decode"; and TestEncodeGolden's byte-for-byte re-freeze
-// confirms the change is the escalation redistributing bits, not a
-// calibration break. 192/320 kbps barely moved (their floors here are
-// within 0.1dB of the pre-reservoir values): those bitrates already had
-// enough budget that the escalation rarely needs to trade SNR for
-// masking-contract compliance.
+// roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate, 3 dB below the
+// lowest value measured over the grid (every sample rate, both channel modes). They
+// are a tripwire for a broken chain, not a quality claim: the allocator
+// spends bits by noise-to-mask ratio, not by waveform error, so a tone program at a low
+// bitrate comes back with an SNR far below what a flat quantizer step would give.
 var roundTripSNRFloorsDB = map[int]float64{
-	32:  18.77, // measured min 21.77dB (48kHz stereo), max 45.22dB (32kHz mono)
-	64:  43.63, // measured min 46.63dB (44.1kHz stereo), max 65.58dB (44.1kHz mono); 44.1kHz-only spot check
-	128: 65.26, // measured min 68.26dB (48kHz stereo), max 78.23dB (44.1kHz mono)
-	192: 75.23, // measured min 78.23dB, max 78.29dB (44.1kHz-only spot check)
-	320: 74.29, // measured min 77.29dB (32kHz), max 78.37dB (44.1kHz stereo)
+	32:  17.4, // measured 20.49 dB (48 kHz stereo) to 35.33 dB (32 kHz mono)
+	64:  34.9, // measured 37.90 dB (stereo) to 49.78 dB (mono), 44.1 kHz only
+	128: 51.2, // measured 54.27 dB (48 kHz stereo) to 79.29 dB (44.1 kHz mono); the first 25 ms, in which the reservoir fills, set the lowest
+	192: 76.2, // measured 79.21 dB to 79.63 dB, 44.1 kHz only
+	320: 74.9, // measured 77.92 dB (32 kHz mono) to 80.49 dB (44.1 kHz mono)
 }
 
 // TestEncoderRoundTripSNR is the full-chain round-trip gate: for every
@@ -717,77 +693,11 @@ func TestPsyXrCalibration(t *testing.T) {
 	}
 }
 
-// TestOuterLoopPipelineContract drives the real
-// production Encoder (psymodel + outer loop wired together end to end,
-// Task 5) over a full one-second buildMultiTone stream at 320 kbps /
-// 44.1 kHz / mono, using enc.SetDiagHookPin to capture each granule-
-// channel's per-sfb quantization noise, calibrated xminXr threshold, and
-// exemption status (enc.DiagGranule.Exempt: structurally scalefactor-
-// capped, or empirically proven futile to amplify further, the probe
-// enc's diagFloorBound runs). It requires every
-// non-exempt band of every granule, those of the drain included, to satisfy
-// noise <= xminXr*2: a loose factor-of-2 tolerance appropriate for an
-// end-to-end pipeline sanity check. The silence flush frame is where the model
-// and the MDCT have to look at the same samples: a model that looks later sees
-// the silence after the end while the MDCT still codes the tone.
-func TestOuterLoopPipelineContract(t *testing.T) {
-	const sampleRate, kbps, nch = 44100, 320, 1
-	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: nch, BitrateKbps: kbps})
-	if err != nil {
-		t.Fatalf("enc.New: %v", err)
-	}
-
-	nFrames := framesForOneSecond(sampleRate)
-
-	frameIdx := -1
-	var violations []string
-	e.SetDiagHookPin(func(g, ch int, diag enc.DiagGranule) {
-		if g == 0 && ch == 0 {
-			frameIdx++
-		}
-		for s := range 22 {
-			if diag.Exempt[s] || diag.XminXr[s] <= 0 {
-				continue
-			}
-			if diag.Noise[s] > diag.XminXr[s]*2 {
-				violations = append(violations, fmt.Sprintf("frame %d gr %d ch %d sfb %d: noise %g > xminXr*2 %g",
-					frameIdx, g, ch, s, diag.Noise[s], diag.XminXr[s]*2))
-			}
-		}
-	})
-
-	pcm := buildMultiTone(sampleRate, nFrames*1152, 0)
-	var stream []byte
-	for f := range nFrames {
-		samples := [][]float32{make([]float32, 1152)}
-		for i := range 1152 {
-			samples[0][i] = float32(pcm[f*1152+i])
-		}
-		stream, err = e.EncodeFrame(stream, samples)
-		if err != nil {
-			t.Fatalf("frame %d: EncodeFrame: %v", f, err)
-		}
-	}
-	stream, err = e.EncodeFrame(stream, nil) // drain
-	if err != nil {
-		t.Fatalf("drain: EncodeFrame: %v", err)
-	}
-	_ = stream
-
-	for _, v := range violations {
-		t.Error(v)
-	}
-	if len(violations) > 0 {
-		t.Fatalf("%d loop-contract violations (see above)", len(violations))
-	}
-	t.Logf("checked %d granule-channels, 0 violations", (frameIdx+1)*2*nch)
-}
-
 // TestEncoderScfsiSaves requires a stationary program to yield a nonzero
 // enc.Stats.ScfsiBitsSaved end to end. The program is LCG noise shaped by a
 // first-order low-pass (1 s, 44.1 kHz, mono, 64 kbps): its spectral tilt keeps
 // consecutive granules' scalefactors in a band group equal often enough that
-// detectScfsi/applyScfsi save bits across the stream (40 bits, measured). It
+// detectScfsi/applyScfsi save bits across the stream (125 bits, measured). It
 // fails if codeFrame stops applying scfsi. The input is generated FMA-safe:
 // each product is converted explicitly before the sum.
 func TestEncoderScfsiSaves(t *testing.T) {

@@ -7,16 +7,14 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// BenchmarkEscalationFrame measures per-frame encode wall time on the
-// escalation-heavy configurations issue #37 targets. Low-bitrate broadband
-// stereo pins the masking-driven budget escalation at its call cap.
+// BenchmarkNoiseFrame measures per-frame encode wall time on broadband stereo
+// noise, the input that costs the encoder the most.
 // ns/op is per-frame time. Run with a low benchtime, for example:
 //
-//	go test ./internal/enc -run x -bench BenchmarkEscalationFrame -benchtime 20x
+//	go test ./internal/enc -run x -bench BenchmarkNoiseFrame -benchtime 20x
 //
-// Broadband noise (planarSamples) keeps escalation deep every frame; two
-// warmup frames prime dst's backing array so the timed loop never grows it.
-func BenchmarkEscalationFrame(b *testing.B) {
+// Two warmup frames prime dst's backing array so the timed loop never grows it.
+func BenchmarkNoiseFrame(b *testing.B) {
 	cases := []struct {
 		name string
 		cfg  Config
@@ -75,12 +73,11 @@ func transientSamples(seed *uint64, nch int, amp float32) [][]float32 {
 // BenchmarkTransientFrame measures per-frame encode wall time on the
 // short-block configurations issue #37's Inc7 re-measurement targets: a
 // high-bitrate mono config, the existing broadband stereo baseline (for
-// direct comparison against BenchmarkEscalationFrame's own
+// direct comparison against BenchmarkNoiseFrame's own
 // stereo-128k-44100 case), and the same 128kbps stereo config driven with
 // transient content instead, isolating the added cost of block switching
-// (attack detection, the short psychoacoustic analysis, short MDCT,
-// subblock_gain escalation) from ordinary masking-driven escalation. ns/op
-// is per-frame time; run with a low benchtime as BenchmarkEscalationFrame's
+// (attack detection, the short psychoacoustic analysis, short MDCT and
+// layouts). ns/op is per-frame time; run with a low benchtime as BenchmarkNoiseFrame's
 // doc comment recommends.
 func BenchmarkTransientFrame(b *testing.B) {
 	cases := []struct {
@@ -141,19 +138,8 @@ func tonalSamples(nch int, amp float32) [][]float32 {
 
 // BenchmarkTonalFrame measures per-frame encode wall time on ordinary tonal
 // content: a stationary multi-partial tone (tonalSamples), the opposite of
-// BenchmarkEscalationFrame's broadband noise. Stereo 128 kbps 44.1 kHz, so it
+// BenchmarkNoiseFrame's broadband noise. Stereo 128 kbps 44.1 kHz, so it
 // compares directly against that benchmark's stereo-128k-44100 cases.
-//
-// It exists because most of the other frame benchmarks are escape-heavy: the share of
-// big-values pairs with a magnitude above 15 is, measured on amd64 over 20
-// frames after the warmup:
-//
-//	BenchmarkEscalationFrame stereo-128k-44100        73.0%
-//	BenchmarkEscalationFrame stereo-32k-48000         99.6%
-//	BenchmarkTransientFrame  mono-320k-44100          79.7%
-//	BenchmarkTransientFrame  stereo-128k-broadband    73.0%
-//	BenchmarkTransientFrame  stereo-128k-transient    16.6%
-//	BenchmarkTonalFrame      stereo-128k-44100 (here) 16.3%
 func BenchmarkTonalFrame(b *testing.B) {
 	cfg := Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}
 	b.Run("stereo-128k-44100", func(b *testing.B) {

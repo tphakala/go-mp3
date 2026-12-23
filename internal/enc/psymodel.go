@@ -189,7 +189,7 @@ func (t *psyKernelTables) toBands(e, nb []float32, en, xmin []float64, stride in
 }
 
 // sum64 adds the values of v.
-func sum64(v []float32) (s float64) {
+func sum64[T float32 | float64](v []T) (s float64) {
 	for _, x := range v {
 		s += float64(x)
 	}
@@ -198,7 +198,7 @@ func sum64(v []float32) (s float64) {
 
 // PsyOut is one granule-channel's psychoacoustic model output over the 22
 // long scalefactor bands of the current sample rate. Xmin is the allowed
-// noise energy per band (the outer loop's distortion target), En the
+// noise energy per band (what the allocator derives the band's target from), En the
 // model's signal energy per band, and PE the perceptual entropy in BITS
 // (Johnston's convention: line counts times log2 of the energy-to-threshold
 // ratio), so the block-switch decision can compare against the literature's
@@ -271,7 +271,7 @@ func (p *PsyModel) Reset(srIndex int) {
 // alone, as repL, and fills all of out. pcm is centered on the samples the
 // granule's MDCT codes (see analyze).
 func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
-	p.analyze(pcm, nil, [4]bool{repL: true}, [4]*PsyOut{repL: out})
+	p.analyze(pcm, nil, [4]bool{repL: true}, true, [4]*PsyOut{repL: out})
 }
 
 // analyze runs the analysis of one granule: of repL alone when r is nil, else of
@@ -279,12 +279,13 @@ func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
 // transform is linear. The long-block analysis carries history from granule to
 // granule, so analyze must see every granule in stream order. The short-block one
 // has none and runs only for the representations named in short; the others keep
-// their short-path outputs.
+// their short-path outputs. The perceptual entropies are computed when entropy is
+// set, and are 0 otherwise.
 //
 // l and r are 1024 samples of the two channels, in [-1, 1], oldest first, with
 // the center of the samples the granule's MDCT codes (mdctCenter) in their
 // middle.
-func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, out [4]*PsyOut) {
+func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, entropy bool, out [4]*PsyOut) {
 	p.transform(repL, l)
 	if short[repL] || short[repM] || short[repS] {
 		p.transformShort(repL, l)
@@ -306,9 +307,9 @@ func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, out [4]*PsyOut) {
 		}
 	}
 	for rep := range reps {
-		p.analyzeLong(rep, out[rep])
+		p.analyzeLong(rep, entropy, out[rep])
 		if short[rep] {
-			p.analyzeShort(rep, out[rep])
+			p.analyzeShort(rep, entropy, out[rep])
 		}
 	}
 }
@@ -330,8 +331,8 @@ func (p *PsyModel) transformShort(rep int, pcm *[1024]float32) {
 }
 
 // analyzeLong runs the long-block analysis on representation rep's spectrum and
-// fills out.Xmin, out.En and out.PE.
-func (p *PsyModel) analyzeLong(rep int, out *PsyOut) {
+// fills out.Xmin, out.En and, when entropy is set, out.PE.
+func (p *PsyModel) analyzeLong(rep int, entropy bool, out *PsyOut) {
 	t, h := &psyLongKernelTables[p.srIndex], &p.history[rep]
 	before, next := (h.newest+2)%3, (h.newest+1)%3
 	psyUnpredict(&p.spectra[rep], &h.spectra[h.newest], &h.spectra[before], &h.spectra[next], &p.energy)
@@ -344,15 +345,19 @@ func (p *PsyModel) analyzeLong(rep int, out *PsyOut) {
 
 	e := (*[partLn]float32)(p.e[:])
 	t.toBands(e[:], nb[:], out.En[:], out.Xmin[:], 1)
-	psyEntropy(e, nb, (*[partLn]float32)(t.lines), &p.bits)
-	out.PE = sum64(p.bits[:])
+	out.PE = 0
+	if entropy {
+		psyEntropy(e, nb, (*[partLn]float32)(t.lines), &p.bits)
+		out.PE = sum64(p.bits[:])
+	}
 }
 
 // analyzeShort runs the short-block analysis on the spectra of representation
-// rep's three short windows and fills out.XminS, out.EnS and out.PES. It keeps
+// rep's three short windows and fills out.XminS, out.EnS and, when entropy
+// is set, out.PES. It keeps
 // nothing between calls: that a granule is coded short is itself the answer to
 // a pre-echo, so there is no threshold history either.
-func (p *PsyModel) analyzeShort(rep int, out *PsyOut) {
+func (p *PsyModel) analyzeShort(rep int, entropy bool, out *PsyOut) {
 	t := &psyShortKernelTables[p.srIndex]
 	energy, e := (*[specLnS]float32)(p.energy[:]), (*[partLnS]float32)(p.e[:])
 	nb, bits := &p.nbShort, (*[partLnS]float32)(p.bits[:])
@@ -362,7 +367,9 @@ func (p *PsyModel) analyzeShort(rep int, out *PsyOut) {
 		t.sumPartitions(energy[:], energy[:], e[:], e[:]) // there is only one row to sum
 		psyThresholdShort(e, (*[psyMaxPartsS * partLnS]float32)(t.sprd), (*[partLnS]float32)(t.weight), (*[partLnS]float32)(t.quiet), nb)
 		t.toBands(e[:], nb[:], out.EnS[w:], out.XminS[w:], 3)
-		psyEntropyShort(e, nb, (*[partLnS]float32)(t.lines), bits)
-		out.PES += sum64(bits[:])
+		if entropy {
+			psyEntropyShort(e, nb, (*[partLnS]float32)(t.lines), bits)
+			out.PES += sum64(bits[:])
+		}
 	}
 }

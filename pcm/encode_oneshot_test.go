@@ -124,12 +124,13 @@ func (c *countingCtx) Err() error {
 }
 
 // TestEncodeInterleavedContextCancel cancels at each check point of the loop.
-// Input is 3 whole frames plus 100 samples, so the checks are: 0..2 before each
-// whole-frame Write, 3 before the partial chunk (which lands in carry), 4 before
-// Close, 5 (tagged path only) before the tag and body are written.
+// Input is 4 whole frames plus 100 samples, so the checks are: 0..3 before each
+// whole-frame Write, 4 before the partial chunk (which lands in carry), 5 before
+// Close, 6 (tagged path only) before the tag and body are written.
 func TestEncodeInterleavedContextCancel(t *testing.T) {
+	const nWhole = 4
 	base := Config{SampleRate: 44100, Channels: 2, Bitrate: 128000}
-	pcm := genSineS16(3*mp3.FrameSize+100, 2, 1000, 44100)
+	pcm := genSineS16(nWhole*mp3.FrameSize+100, 2, 1000, 44100)
 
 	var fullTagged, fullOmit bytes.Buffer
 	if err := EncodeInterleaved(&fullTagged, base, pcm); err != nil {
@@ -148,13 +149,13 @@ func TestEncodeInterleavedContextCancel(t *testing.T) {
 	}{
 		{"tagged pre-canceled", false, 0},
 		{"tagged mid-stream", false, 2},
-		{"tagged before carry chunk", false, 3},
-		{"tagged before Close with carry", false, 4},
-		{"tagged after Close before write", false, 5},
+		{"tagged before carry chunk", false, nWhole},
+		{"tagged before Close with carry", false, nWhole + 1},
+		{"tagged after Close before write", false, nWhole + 2},
 		{"omit pre-canceled", true, 0},
 		{"omit mid-stream", true, 2},
-		{"omit before carry chunk", true, 3},
-		{"omit before Close with carry", true, 4},
+		{"omit before carry chunk", true, nWhole},
+		{"omit before Close with carry", true, nWhole + 1},
 	}
 	for _, tc := range rows {
 		cause := context.Canceled
@@ -175,10 +176,11 @@ func TestEncodeInterleavedContextCancel(t *testing.T) {
 				t.Fatalf("Err called %d times, want %d (stop at the first failing check)", ctx.calls, tc.k+1)
 			}
 			if tc.omit {
-				// The encoder emits nothing until its lookahead has filled: with two
-				// frames fed (k=2) w is still empty, with three it is not. From the
-				// fourth chunk on, the frames already coded must be on w.
-				if tc.k >= 3 && w.Len() == 0 {
+				// The first frame leaves the encoder only once the main data behind it
+				// is complete: with three frames fed (k=3) w is still empty, with all
+				// four it is not. From the partial chunk on, the frames already coded
+				// must be on w.
+				if tc.k >= nWhole && w.Len() == 0 {
 					t.Fatal("canceled omit stream wrote no frames; encoded frames must already be on w")
 				}
 				if w.Len() >= fullOmit.Len() {
@@ -201,7 +203,7 @@ func TestEncodeInterleavedContextCancel(t *testing.T) {
 			}
 
 			// The same Encoder, reused, must not carry state (including the
-			// stale carry of the k=4 row) from the canceled call.
+			// stale carry of the k=5 row) from the canceled call.
 			var again bytes.Buffer
 			if err := encodeInterleaved(t.Context(), e, &again, cfg, pcm); err != nil {
 				t.Fatal(err)

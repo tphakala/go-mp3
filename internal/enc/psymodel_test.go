@@ -470,7 +470,7 @@ func unscaled(v []float32, n int) []float64 {
 // analyzeGranule runs p's long-block analysis on one window and returns every
 // partition's energy and threshold.
 func analyzeGranule(p *PsyModel, pcm []float64, out *PsyOut) (e, nb []float64) {
-	p.analyze(samples32(pcm), nil, [4]bool{}, [4]*PsyOut{repL: out})
+	p.analyze(samples32(pcm), nil, [4]bool{}, true, [4]*PsyOut{repL: out})
 	h, n := &p.history[repL], psyRateTables[p.srIndex].nParts
 	return unscaled(p.e[:], n), unscaled(h.nb[h.last][:], n)
 }
@@ -546,7 +546,7 @@ func TestPsyModelReset(t *testing.T) {
 		sineGen(64, 0.5)(g, pcm)
 		l := samples32(pcm)
 		sineGen(64, 0.2)(g, pcm)
-		p.analyze(l, samples32(pcm), [4]bool{true, true, true, true}, [4]*PsyOut{&out[repL], &out[repR], &out[repM], &out[repS]})
+		p.analyze(l, samples32(pcm), [4]bool{true, true, true, true}, true, [4]*PsyOut{&out[repL], &out[repR], &out[repM], &out[repS]})
 		return out
 	}
 	for rate, sr := range tstSampleRates {
@@ -819,18 +819,18 @@ func BenchmarkPsy(b *testing.B) {
 	})
 	b.Run("long", func(b *testing.B) {
 		for b.Loop() {
-			p.analyzeLong(repL, &out)
+			p.analyzeLong(repL, true, &out)
 		}
 	})
 	b.Run("short", func(b *testing.B) {
 		for b.Loop() {
 			p.transformShort(repL, in)
-			p.analyzeShort(repL, &out)
+			p.analyzeShort(repL, true, &out)
 		}
 	})
 	b.Run("stereo", func(b *testing.B) {
 		for b.Loop() {
-			p.analyze(in, in, [4]bool{}, [4]*PsyOut{&out, &out, &out, &out})
+			p.analyze(in, in, [4]bool{}, true, [4]*PsyOut{&out, &out, &out, &out})
 		}
 	})
 }
@@ -930,16 +930,14 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 // XminScale's own calibration lives) purely for direct access to the
 // unexported blockShort/reorderShort/mdctCenter
 // symbols the short-block DSP chain needs; the independence property that
-// matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
+// matters (bypassing Encoder and quantizeBandGo entirely, so the
 // freeze is not tautological) is preserved identically.
 //
 // Decision 14 predicted XminScale itself would apply unchanged to XminS.
 // That prediction did not hold: this measurement found a systematic,
 // tightly-clustered factor of about 15.76x XminScale (the six per-case
 // medians span only 1.31e-05 to 1.53e-05, TIGHTER than XminScale's own
-// long-block calibration grid), surfaced by a genuine
-// TestEncoderMaskingContract regression (a hard silence-to-full-amplitude
-// onset became fixable only after freezing this separate constant).
+// long-block calibration grid).
 func TestPsyXrCalibrationShort(t *testing.T) {
 	rates := []int{44100, 48000, 32000}
 	programs := []struct {

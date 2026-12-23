@@ -12,9 +12,7 @@ import "testing"
 // within capacity, not grow it) and any first-call-only lazy state; the
 // measured 5 runs reuse the same pre-grown dst and sample buffers. Alloc
 // count is deterministic per call (not a statistical measurement), so a
-// small run count is enough to catch a regression while keeping this test
-// affordable: each run pays the masking-driven escalation's outer-loop cost
-// at 128k stereo broadband content.
+// small run count is enough to catch a regression.
 //
 // A nonzero result means the hot path grew a per-call allocation and must
 // be moved back into a reused Encoder field; go build -gcflags=-m

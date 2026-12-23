@@ -84,12 +84,12 @@ func TestBandClasses(t *testing.T) {
 		sf := randomScfState(&seed, lay)
 		ls.reset(&xr, lay)
 		ls.setAmp(&sf)
-		for gg := ls.minGain(); gg < 256; gg++ {
+		for gg := ls.minGain; gg < 256; gg++ {
 			var ix [576]int32
 			ls.quantizeAt(gg, &ix)
 			ls.pairs.load(&ix)
 			part := ls.pairs.scan.partition()
-			ls.bandClasses(gg, part)
+			ls.bandClasses(gg, &ix, part)
 			if got, want := ls.pairs.class[:lay.nBands], loadPairs(&ix, part, lay).class[:lay.nBands]; !slices.Equal(got, want) {
 				t.Fatalf("trial %d gain %d bigValues %d: classes %v, want %v", trial, gg, part.bigValues, got, want)
 			}

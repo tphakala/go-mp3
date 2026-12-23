@@ -303,8 +303,8 @@ func fuzzClickTrainSeed() []byte {
 // fuzzSubGranuleAlternatingSeed builds a mono seed alternating silence and
 // a full-scale impulse train at sub-granule period (576 samples, half a
 // frame): the maximal stress case (agy review suggestion) for the attack
-// detector's energy carry across granules and the outer loop's
-// subblock_gain escalation, since every granule boundary flips the
+// detector's energy carry across granules and the allocator's use of
+// subblock_gain, since every granule boundary flips the
 // verdict.
 func fuzzSubGranuleAlternatingSeed() []byte {
 	return fuzzSeedSamples(4*1152, func(i int) uint32 {

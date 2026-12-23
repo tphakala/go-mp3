@@ -293,13 +293,14 @@ func exactSteps(ls *loopSpectrum, b, off, w int, sf *scfState, lay *bandLayout, 
 // cancel the step in every other band of the window.
 //
 // gc is caller-owned working state that every pass overwrites; on return it
-// holds the best pass, if one was coded. best is caller-owned scratch (the
-// Encoder preallocates a single reusable buffer) that the loop never allocates
-// into, only copies gc's value in and back out of. ls is the quantization
-// state: outerLoop resets it for xr and lay on entry and shares it across its
-// iterations (xr never changes inside a call, and the noise is keyed by band
-// and quantizer exponent, so scalefactor changes between iterations reuse what
-// they can).
+// holds the best pass. With a budget of 0 or less no pass is coded, and gc is
+// not a usable coding: its scalefactor state is cleared, the rest is the
+// caller's. best is caller-owned scratch (the Encoder preallocates a single
+// reusable buffer) that the loop never allocates into, only copies gc's value
+// in and back out of. ls is the quantization state: outerLoop resets it for xr
+// and lay on entry and shares it across its iterations (xr never changes inside
+// a call, and the noise is keyed by band and quantizer exponent, so scalefactor
+// changes between iterations reuse what they can).
 // The returned iteration count feeds tests and diagnostics.
 func outerLoop(xr *[576]float64, xmin *[39]float64, budgetBits int, lay *bandLayout, gc, best *granuleCoding, ls *loopSpectrum) (iters int) {
 	ls.reset(xr, lay)

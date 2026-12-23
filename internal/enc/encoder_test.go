@@ -691,7 +691,7 @@ func TestEncodeGolden(t *testing.T) {
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "4a40d4927c37a0cb37aaf483db6b32667886549e7cf3b41678fc60aee81577ef"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "6a981c800c6593bb49b5d4d94514ecfa39dabbfff388a2c8cbbcf43adbe0670b"},
 	}
 
 	for _, c := range cases {

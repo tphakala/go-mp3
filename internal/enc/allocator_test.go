@@ -834,20 +834,33 @@ func TestOnsetKeepsTheFactor(t *testing.T) {
 
 // TestScalefactorsComeBack requires a signal that wants its scalefactors to be coded with them,
 // from a factor so low that they cost too much: frames coded without them have to bring the
-// factor back to where they are affordable. Short bursts over silence stayed without for good
-// when such a frame counted its distance from the base of the amplified bands, with every
-// reservoir bit gone.
+// factor back to where they are affordable. Such a frame counts its distance from the base of
+// its own exponents: when it counts from that of the amplified bands, the faint square wave
+// leaves 56 of 420 bytes in the reservoir on average, not 323. Most of that signal's frames
+// go without scalefactors either way.
 func TestScalefactorsComeBack(t *testing.T) {
-	for _, kbps := range []int{48, 64} {
-		e := mustEncoder(t, Config{SampleRate: 44100, Channels: 2, BitrateKbps: kbps})
+	bursts := func(ch, i int) float64 {
+		if i/200%4 == 0 {
+			return 0.5 * whiteAt(ch, i)
+		}
+		return 1e-4 * whiteAt(ch, i)
+	}
+	faintSquare := func(_, i int) float64 {
+		return math.Copysign(1e-6, math.Sin(2*math.Pi*440*float64(i)/48000+0.01))
+	}
+	for _, tc := range []struct {
+		cfg  Config
+		at   func(ch, i int) float64
+		most int // frames without scalefactors, of 100
+	}{
+		{Config{SampleRate: 44100, Channels: 2, BitrateKbps: 48}, bursts, 30},
+		{Config{SampleRate: 44100, Channels: 2, BitrateKbps: 64}, bursts, 30},
+		{Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, faintSquare, 100},
+	} {
+		e := mustEncoder(t, tc.cfg)
 		capBytes := resCapBytes(e.bitrateIndex, e.srIndex, e.nch)
 		bare, fill := 0, 0
-		encodeFrames(t, e, 201, func(ch, i int) float64 {
-			if i/200%4 == 0 {
-				return 0.5 * whiteAt(ch, i)
-			}
-			return 1e-4 * whiteAt(ch, i)
-		}, func(frame int) {
+		encodeFrames(t, e, 201, tc.at, func(frame int) {
 			if frame < 100 {
 				return
 			}
@@ -860,9 +873,8 @@ func TestScalefactorsComeBack(t *testing.T) {
 			}
 			fill += e.resv.occ
 		})
-		t.Logf("%d kbps: %d of 100 frames without scalefactors, mean reservoir %d of %d", kbps, bare, fill/100, capBytes)
-		if bare > 30 || fill/100 < capBytes/4 {
-			t.Errorf("%d kbps: %d of 100 frames without scalefactors and a mean reservoir of %d bytes, want at most 30 and at least %d", kbps, bare, fill/100, capBytes/4)
+		if bare > tc.most || fill/100 < capBytes/4 {
+			t.Errorf("%d kbps: %d of 100 frames without scalefactors and a mean reservoir of %d bytes, want at most %d and at least %d", tc.cfg.BitrateKbps, bare, fill/100, tc.most, capBytes/4)
 		}
 	}
 }

@@ -84,9 +84,11 @@ const (
 
 	// Scalefactors may take this part of a frame's target at the factor its search starts from;
 	// those of the factors settle moves to are not judged again. Where they would take more
-	// (stereo at 32 and 40 kbps, or a frame that has to refill the reservoir), their bits are
-	// worth more as lines, above all to tones.
-	scaleShare = 0.4
+	// (mostly stereo up to 56 kbps and mono at 32, or a frame that has to refill the
+	// reservoir), their bits are worth more as lines, above all to tones. Against 0.4, ViSQOL
+	// rates stereo music higher from 32 to 48 kbps; PEAQ rates tracks at 48 kHz higher, and
+	// those at 44.1 kHz 0.15 grades lower at 48 kbps.
+	scaleShare = 0.25
 
 	reservoirTarget = 0.8  // the fill the budget steers to
 	reservoirPull   = 0.15 // the part of the distance to it that one frame makes up

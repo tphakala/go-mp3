@@ -342,9 +342,9 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // spends bits by noise-to-mask ratio, not by waveform error, so a tone program at a low
 // bitrate comes back with an SNR far below what a flat quantizer step would give.
 var roundTripSNRFloorsDB = map[int]float64{
-	32:  17.4, // measured 20.49 dB (48 kHz stereo) to 35.33 dB (32 kHz mono)
-	64:  34.9, // measured 37.90 dB (stereo) to 49.78 dB (mono), 44.1 kHz only
-	128: 51.2, // measured 54.27 dB (48 kHz stereo) to 79.29 dB (44.1 kHz mono); the first 25 ms, in which the reservoir fills, set the lowest
+	32:  18.8, // measured 21.84 dB (44.1 kHz stereo) to 39.65 dB (32 kHz mono)
+	64:  37.1, // measured 40.11 dB (stereo) to 51.18 dB (mono), 44.1 kHz only
+	128: 51.3, // measured 54.38 dB (48 kHz stereo) to 79.29 dB (44.1 kHz mono); the first 25 ms, in which the reservoir fills, set the lowest
 	192: 76.2, // measured 79.21 dB to 79.63 dB, 44.1 kHz only
 	320: 74.9, // measured 77.92 dB (32 kHz mono) to 80.49 dB (44.1 kHz mono)
 }

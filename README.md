@@ -141,7 +141,7 @@ seconds of each synthetic stereo program at 128 kbps and 44.1 kHz unless noted:
 | tone plus low-level noise            | 409x                  | 221x           |
 | transient (click train over a tone)  | 350x                  | 186x           |
 | broadband noise                      | 412x                  | 222x           |
-| broadband noise, 32 kbps at 48 kHz   | 401x                  | 204x           |
+| broadband noise, 32 kbps at 48 kHz   | 412x                  | 209x           |
 
 On ten files (three recordings, a louder copy of each, a stereo mix and three of
 the synthetic programs) at 64, 96 and 128 kbps, on one core, go-mp3 encodes 4.4
@@ -170,10 +170,10 @@ excerpts with content up to 20 kHz, all at one level:
 
 | Material                      | Bitrate  | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
 |-------------------------------|----------|----------------------|--------------------|
-| 10 stereo music tracks        | 64 kbps  | 4.02 / -3.15         | 3.72 / -2.35       |
+| 10 stereo music tracks        | 64 kbps  | 4.03 / -3.16         | 3.72 / -2.35       |
 |                               | 96 kbps  | 4.45 / -2.20         | 4.16 / -1.45       |
 |                               | 128 kbps | 4.58 / -1.13         | 4.33 / -0.77       |
-| 4 recordings (a soundscape,   | 64 kbps  | 4.03 / -2.04         | 3.49 / -1.75       |
+| 4 recordings (a soundscape,   | 64 kbps  | 4.03 / -1.94         | 3.49 / -1.75       |
 | two owls, a stereo mix)       | 96 kbps  | 4.41 / -1.10         | 4.22 / -1.00       |
 |                               | 128 kbps | 4.49 / -0.81         | 4.38 / -0.28       |
 

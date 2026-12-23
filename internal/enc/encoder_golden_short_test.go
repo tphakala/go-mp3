@@ -149,7 +149,7 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}, shortShapesProgram(),
 			"574f66e84be2b1b948ed4bfdd13731f443b708dee3d16be00ce356837caa5c80", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, shortShapesProgram(),
-			"f69c4223172f946bdb8e5a8889dbe0af2062e514ee1bd9c69546d4bdb7581740", shortPathShape{mixed: 1, msShort: 1}},
+			"956f34fc361f7da83cffd12b78618f0b983d5dbf69a52350026e8a7044f34502", shortPathShape{mixed: 1, msShort: 1}},
 		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64}, shortShapesProgram(),
 			"6fee3dee403727d4073015bf032b6b49f021bb308a48ae521a9d30648ae62bb9", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320}, clickTrainProgram(2, 8),
@@ -157,7 +157,7 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320}, clickTrainProgram(1, 8),
 			"48cf96f94e27c4c481f7841ac8bc0c07dfbb03ff4f55d086021d2c06d5993be4", shortPathShape{}},
 		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, transientProgram(2, 8),
-			"733986bd7366cd0be9510e1d8dcff70add040a758fee59ae600a8406f42840f2", shortPathShape{msShort: 1}},
+			"2201bd5d98093a131eaf1f639401842946b90dffad82c0607efff1ab9f804e51", shortPathShape{msShort: 1}},
 		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64}, transientProgram(1, 8),
 			"475efeaae6ce53b0b066116e2aafde653a3e953ef6e59c102dc6a3908da79860", shortPathShape{}},
 	}

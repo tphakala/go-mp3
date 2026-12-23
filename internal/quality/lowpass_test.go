@@ -75,6 +75,20 @@ func TestLowPassImpulse(t *testing.T) {
 	}
 }
 
+// TestLowPassEnd: a signal that stops in a short last block comes back as it
+// does with silence after it, so nothing of the block before is left in it.
+func TestLowPassEnd(t *testing.T) {
+	const n = lowPassStep + 200
+	x := genTone(n, 48000, 1000, 0.5)
+	got := LowPass([][]float64{x}, 48000, 20000)[0]
+	want := LowPass([][]float64{append(slices.Clone(x), make([]float64, stftSize)...)}, 48000, 20000)[0]
+	for i, v := range got {
+		if !(math.Abs(v-want[i]) <= 1e-12) {
+			t.Fatalf("sample %d is %g, want %g", i, v, want[i])
+		}
+	}
+}
+
 func TestLowPassUnchanged(t *testing.T) {
 	x := genNoise(4096, 0.5, 3)
 	for _, c := range []struct {

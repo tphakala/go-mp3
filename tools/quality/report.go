@@ -188,7 +188,7 @@ func cell(s string) string {
 func writeMarkdown(w io.Writer, r *report) error {
 	var b strings.Builder
 	b.WriteString("# go-mp3 versus LAME quality report\n\n")
-	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- Band of MOS and ODG: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
+	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- MOS and ODG cover: %s, at a normalized level (reference peak at -6 dBFS)\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
 		r.GeneratedUTC, r.GoMP3Rev, r.LAMEVersion, orNone(r.Tools), bandText(r.BandHz), r.Seconds, r.Attempted, r.Failed)
 	if r.scoreCacheHits != nil {
 		fmt.Fprintf(&b, "- Score cache hits: %d\n", *r.scoreCacheHits)
@@ -265,9 +265,9 @@ func writeHeader(b *strings.Builder, lead, leadSep string, suffixes []string) {
 // bandText describes the band the perceptual scores cover.
 func bandText(hz int) string {
 	if hz == 0 {
-		return "full"
+		return "the full band"
 	}
-	return fmt.Sprintf("up to %g kHz", float64(hz)/1000)
+	return fmt.Sprintf("the content up to %g kHz", float64(hz)/1000)
 }
 
 func orNone(s []string) string {

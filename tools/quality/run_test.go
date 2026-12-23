@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,10 +191,10 @@ func TestMeasureResamplesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	bins := t.TempDir()
-	// $5 is the input and $8 the output of to48k's command line.
-	ffmpeg := writeFakeBin(t, bins, "ffmpeg", `echo x >> calls; cp "$5" "$8"`)
-	// The scorers answer only for the resampled reference and decode, in order.
-	t.Setenv("PAIR48", "gomp3-ref-aligned-48k.wav gomp3-aligned-48k.wav")
+	// ${11} is the input and ${16} the output of to48k's command line.
+	ffmpeg := writeFakeBin(t, bins, "ffmpeg", `echo x >> calls; cp "${11}" "${16}"`)
+	// The scorers answer only for the scored reference and decode, in order.
+	t.Setenv("PAIR48", "gomp3-ref-aligned.wav gomp3-aligned.wav")
 	visqol := writeFakeBin(t, bins, "visqol", `[ "$2 $4" = "$PAIR48" ] && echo "MOS-LQO: 4.25"`)
 	peaq := writeFakeBin(t, bins, "peaq-odg", `[ "$2 $3" = "$PAIR48" ] && echo "Objective Difference Grade: -0.5"`)
 	for _, c := range []struct {
@@ -239,12 +241,7 @@ func TestRunBand(t *testing.T) {
 	lame := writeFakeBin(t, bins, "lame", `cp "$REF_MP3" "$8"`)
 	visqol := writeFakeBin(t, bins, "visqol", `echo "MOS-LQO: 4.25"`)
 	peaq := writeFakeBin(t, bins, "peaq-odg", `echo "Objective Difference Grade: -0.5"`)
-	x := make([]float64, rate)
-	for i := range x {
-		ti := 2 * math.Pi * float64(i) / rate
-		x[i] = 0.3*math.Sin(low*ti) + 0.3*math.Sin(high*ti)
-	}
-	ref := [][]float64{x}
+	ref := tones(rate, 0.6, low, high)
 	if err := writeWAVFile(filepath.Join(corpus, "tones.wav"), rate, ref); err != nil {
 		t.Fatal(err)
 	}
@@ -265,8 +262,8 @@ func TestRunBand(t *testing.T) {
 		text  string
 		top   float64 // the highest tone the scorers get
 	}{
-		{nil, 20000, "up to 20 kHz", low},
-		{[]string{"-band=0"}, 0, "full", high},
+		{nil, 20000, "the content up to 20 kHz", low},
+		{[]string{"-band=0"}, 0, "the full band", high},
 	} {
 		outDir, work := t.TempDir(), t.TempDir()
 		args := gridArgs("1", outDir, "-lame="+lame, "-visqol="+visqol, "-peaq="+peaq, "-corpus="+corpus, "-work="+work)
@@ -288,7 +285,7 @@ func TestRunBand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "- Band of MOS and ODG: " + c.text + "\n"; !strings.Contains(string(md), want) {
+		if want := "- MOS and ODG cover: " + c.text + ", at a normalized level (reference peak at -6 dBFS)\n"; !strings.Contains(string(md), want) {
 			t.Errorf("%q: markdown lacks %q", c.flags, want)
 		}
 		b, err := os.ReadFile(filepath.Join(outDir, jsonName))
@@ -309,6 +306,122 @@ func TestRunBand(t *testing.T) {
 	}
 	if cases[0] != cases[1] {
 		t.Errorf("-band changed the cases:\n%s\nwith -band 0:\n%s", cases[0], cases[1])
+	}
+}
+
+// tones returns one second of equally loud tones at rate, amp high together.
+func tones(rate int, amp float64, freqs ...float64) [][]float64 {
+	x := make([]float64, rate)
+	for i := range x {
+		for _, f := range freqs {
+			x[i] += amp / float64(len(freqs)) * math.Sin(2*math.Pi*f*float64(i)/float64(rate))
+		}
+	}
+	return [][]float64{x}
+}
+
+// TestQualityHarnessResample: a real ffmpeg resample keeps the length, the
+// channels and a level past full scale. Named TestQualityHarness* so the compat
+// job runs it.
+func TestQualityHarnessResample(t *testing.T) {
+	tl := tools{ffmpeg: requireFFmpeg(t)}
+	signal := func(rate int) [][]float64 {
+		return [][]float64{tones(rate, 1.5, 1000)[0], tones(rate, 0.3, 3000)[0]}
+	}
+	got, err := to48k(t.Context(), tl, t.TempDir(), "x", signal(44100), 44100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := signal(48000)
+	if len(got) != len(want) || len(got[0]) != len(want[0]) {
+		t.Fatalf("%d channels of %d samples, want %d of %d", len(got), len(got[0]), len(want), len(want[0]))
+	}
+	for c := range want { // the ends hold the resampler's own transients
+		if snr := quality.SNR(want[c][1000:47000], got[c][1000:47000]); !(snr > 60) {
+			t.Errorf("channel %d: %g dB from the same tone made at 48 kHz", c, snr)
+		}
+	}
+}
+
+// TestMeasureScoredFiles reads back the two WAVs the scorers get. The reference
+// peaks at -6 dBFS whatever its own level, the decode keeps its level against
+// it, neither is clipped, and a resample to 48 kHz comes before the low-pass.
+func TestMeasureScoredFiles(t *testing.T) {
+	prog, ok := quality.ProgramByName(progToneClick) // its attacks overshoot when low-passed
+	if !ok {
+		t.Fatal("program missing")
+	}
+	bins := t.TempDir()
+	visqol := writeFakeBin(t, bins, "visqol", `echo "MOS-LQO: 4.25"`)
+	// The fake resample returns a 1 kHz tone with one above the band, as real
+	// resampling adds images there.
+	ffmpeg := writeFakeBin(t, bins, "ffmpeg", `cp "$RESAMPLED" "${16}"`)
+	resampled := filepath.Join(bins, "resampled.f32")
+	var raw []byte
+	for _, v := range tones(48000, 0.5, 1000, 21000)[0] {
+		raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(float32(v)))
+	}
+	if err := os.WriteFile(resampled, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RESAMPLED", resampled)
+	clicks := genRef(prog, 48000, 1)
+	quiet := [][]float64{make([]float64, len(clicks[0]))}
+	for i, v := range clicks[0] {
+		quiet[0][i] = v * 0.02
+	}
+	for _, c := range []struct {
+		name     string
+		ref, in  [][]float64 // the reference and what the encoder is given
+		rate     int
+		band     int
+		refPeak  float64
+		degLevel float64 // of the scored decode, against the scored reference
+	}{
+		{"loud", clicks, clicks, 48000, 20000, 0.5, 1},
+		{"quiet", quiet, quiet, 48000, 20000, 0.5, 1},
+		{"full band", quiet, quiet, 48000, 0, 0.5, 1},
+		{"decode past full scale", tones(48000, 0.2, 1000), tones(48000, 0.8, 1000), 48000, 20000, 0.25, 4},
+		{"silent reference", [][]float64{make([]float64, 48000)}, tones(48000, 0.2, 1000), 48000, 20000, 0, 0},
+		{"resampled", tones(44100, 0.5, 1000), tones(44100, 0.5, 1000), 44100, 20000, 0.5, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stream, err := encodeGoMP3(c.in, c.rate, 320)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			tl := tools{ffmpeg: ffmpeg, scorers: &scorers{visqol: visqol, bandHz: c.band}}
+			var log bytes.Buffer
+			if _, err := measure(t.Context(), tl, dir, "go-mp3", "gomp3", c.ref, stream, c.rate, false, &log); err != nil || log.Len() > 0 {
+				t.Fatalf("measure: %v, log %q", err, log.String())
+			}
+			var files [2][][]float64
+			for i, name := range []string{"gomp3-ref-aligned.wav", "gomp3-aligned.wav"} {
+				p, err := wavProgram(filepath.Join(dir, name), []int{48000})
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[i] = p.Gen(48000, 0)
+				if bw := quality.Bandwidth(files[i][0], 48000); c.band > 0 && bw > 20500 {
+					t.Errorf("%s reaches %g Hz", name, bw)
+				}
+			}
+			peakOf := func(ch [][]float64) float64 { return max(slices.Max(ch[0]), -slices.Min(ch[0])) }
+			if p := peakOf(files[0]); math.Abs(p-c.refPeak) > 0.01 {
+				t.Errorf("reference peaks at %g, want %g", p, c.refPeak)
+			}
+			if c.refPeak == 0 { // no gain: the decode has its own level
+				if p := peakOf(files[1]); math.Abs(p-0.2) > 0.01 {
+					t.Errorf("decode peaks at %g, want 0.2", p)
+				}
+				return
+			}
+			// A clipped decode would lie below its level.
+			if g := quality.Compare(files[0], files[1], 48000).Gain; !(math.Abs(g/c.degLevel-1) <= 0.01) {
+				t.Errorf("decode at %g times the reference, want %g", g, c.degLevel)
+			}
+		})
 	}
 }
 

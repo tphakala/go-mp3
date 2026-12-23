@@ -370,6 +370,7 @@ func TestMeasureScoredFiles(t *testing.T) {
 	for i, v := range clicks[0] {
 		quiet[0][i] = v * 0.02
 	}
+	stereo := [][]float64{tones(48000, 0.1, 1000)[0], tones(48000, 0.2, 1000)[0]}
 	for _, c := range []struct {
 		name     string
 		ref, in  [][]float64 // the reference and what the encoder is given
@@ -380,6 +381,7 @@ func TestMeasureScoredFiles(t *testing.T) {
 	}{
 		{"loud", clicks, clicks, 48000, 20000, 0.5, 1},
 		{"quiet", quiet, quiet, 48000, 20000, 0.5, 1},
+		{"stereo, right louder", stereo, stereo, 48000, 20000, 0.5, 1},
 		{"full band", quiet, quiet, 48000, 0, 0.5, 1},
 		{"decode past full scale", tones(48000, 0.2, 1000), tones(48000, 0.8, 1000), 48000, 20000, 0.25, 4},
 		{"silent reference", [][]float64{make([]float64, 48000)}, tones(48000, 0.2, 1000), 48000, 20000, 0, 0},
@@ -407,7 +409,13 @@ func TestMeasureScoredFiles(t *testing.T) {
 					t.Errorf("%s reaches %g Hz", name, bw)
 				}
 			}
-			peakOf := func(ch [][]float64) float64 { return max(slices.Max(ch[0]), -slices.Min(ch[0])) }
+			peakOf := func(ch [][]float64) float64 {
+				var p float64
+				for _, x := range ch {
+					p = max(p, slices.Max(x), -slices.Min(x))
+				}
+				return p
+			}
 			if p := peakOf(files[0]); math.Abs(p-c.refPeak) > 0.01 {
 				t.Errorf("reference peaks at %g, want %g", p, c.refPeak)
 			}

@@ -22,24 +22,25 @@ import (
 //
 // Each floor is half the slowest factor its program reached on the CI runners,
 // rounded down, so the encoder keeps a 2x margin on a slow runner. Measured
-// over 4 CI runs in December 2026 (slowest and median, 12 s of audio):
+// over 3 CI runs on amd64 and 2 on arm64 in December 2026 (slowest and
+// fastest, 48 s of audio):
 //
-//	program     amd64          arm64
-//	tonal       423.9x 485.9x  297.7x 300.2x
-//	tone+noise  224.9x 259.8x  179.8x 180.0x
-//	transient   267.5x 319.8x  209.6x 211.0x
-//	noise 32k   202.3x 238.6x  160.1x 161.3x
-//	pink mono   364.4x 426.2x  315.3x 316.3x
+//	program     amd64            arm64
+//	tonal       653.6x  842.6x   404.8x 406.0x
+//	tone+noise  502.8x  679.5x   372.0x 373.9x
+//	transient   508.0x  667.1x   350.5x 351.4x
+//	noise 32k   517.5x  680.7x   339.7x 339.8x
+//	pink mono   948.9x 1452.4x   856.9x 862.5x
 //
 // Slower hardware can run below a floor without anything being wrong. When a
 // change moves the encoder's speed on purpose, take new factors from the CI
 // logs (the step logs every program's) and apply the same rule.
 
 const (
-	// throughputAudioSeconds makes one timed run last 150 ms to 300 ms on the
+	// throughputAudioSeconds makes one timed run last 110 ms to 280 ms on the
 	// slowest runner measured, so a scheduler stall of a tenth of a second
 	// does not use up the 2x margin.
-	throughputAudioSeconds = 48
+	throughputAudioSeconds = 96
 	// throughputAttempts is the number of tries per program; a program passes
 	// when any attempt meets its floor, which damps shared-runner noise.
 	throughputAttempts = 2
@@ -60,25 +61,25 @@ func throughputPrograms() []throughputProgram {
 			name:  "tonal_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genTonal,
-			floor: 148,
+			floor: 202,
 		},
 		{
 			name:  "tone_noise_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genToneNoise,
-			floor: 89,
+			floor: 186,
 		},
 		{
 			name:  "transient_stereo_128k_44100",
 			cfg:   stereo128k,
 			gen:   genTransient,
-			floor: 104,
+			floor: 175,
 		},
 		{
 			name:  "noise_stereo_32k_48000",
 			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 2, Bitrate: 32000},
 			gen:   genNoise,
-			floor: 80,
+			floor: 169,
 		},
 		{
 			// Dense mono at a low rate: the rate loop dominates, as on loud
@@ -86,7 +87,7 @@ func throughputPrograms() []throughputProgram {
 			name:  "pink_noise_mono_64k_48000",
 			cfg:   mp3.EncoderConfig{SampleRate: 48000, Channels: 1, Bitrate: 64000},
 			gen:   genPinkNoise,
-			floor: 157,
+			floor: 428,
 		},
 	}
 }

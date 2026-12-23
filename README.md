@@ -137,11 +137,11 @@ seconds of each synthetic stereo program at 128 kbps and 44.1 kHz unless noted:
 
 | Program                              | Intel NUC7 (i5-7260U) | Raspberry Pi 5 |
 |--------------------------------------|-----------------------|----------------|
-| tonal (a few partials)               | 462x                  | 233x           |
-| tone plus low-level noise            | 412x                  | 222x           |
+| tonal (a few partials)               | 461x                  | 232x           |
+| tone plus low-level noise            | 409x                  | 221x           |
 | transient (click train over a tone)  | 350x                  | 186x           |
-| broadband noise                      | 411x                  | 223x           |
-| broadband noise, 32 kbps at 48 kHz   | 445x                  | 223x           |
+| broadband noise                      | 412x                  | 222x           |
+| broadband noise, 32 kbps at 48 kHz   | 401x                  | 204x           |
 
 On ten files (three recordings, a louder copy of each, a stereo mix and three of
 the synthetic programs) at 64, 96 and 128 kbps, on one core, go-mp3 encodes 4.4

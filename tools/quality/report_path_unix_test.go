@@ -35,6 +35,9 @@ func TestCheckReportPath(t *testing.T) {
 	if err := syscall.Mkfifo(in("fifo"), 0); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("locked/new", in("link")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(locked, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -52,14 +55,20 @@ func TestCheckReportPath(t *testing.T) {
 		{"empty path", "", false},
 		{"new file in a read-only directory", filepath.Join(locked, "new"), false},
 		{"existing file in a read-only directory", filepath.Join(locked, "existing"), true},
+		{"link to a new file in a read-only directory", in("link"), false},
+		{"new file after a missing directory and ..", dir + "/missing/../new", false},
 		{"fifo", in("fifo"), true},
 		{"null device", os.DevNull, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if err := checkReportPath(c.path); (err == nil) != c.ok {
+			if _, err := checkReportPath(c.path); (err == nil) != c.ok {
 				t.Fatalf("checkReportPath: %v, want ok %v", err, c.ok)
 			}
 		})
+	}
+	// Both reports may go to one device: neither overwrites the other there.
+	if err := checkReports(&options{out: os.DevNull, jsonOut: os.DevNull}); err != nil {
+		t.Errorf("checkReports with both reports on the null device: %v", err)
 	}
 
 	for path := range files {
@@ -67,8 +76,8 @@ func TestCheckReportPath(t *testing.T) {
 			t.Errorf("%s holds %q (err %v), want it untouched", path, b, err)
 		}
 	}
-	if names := cacheEntries(t, dir); len(names) != 5 {
-		t.Errorf("directory holds %v, want only the five entries made here", names)
+	if names := cacheEntries(t, dir); len(names) != 6 {
+		t.Errorf("directory holds %v, want only the six entries made here", names)
 	}
 }
 

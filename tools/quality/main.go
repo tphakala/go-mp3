@@ -62,6 +62,7 @@ func realMain() int {
 type options struct {
 	rates, bitrates          []int
 	programs                 []quality.Program
+	corpus                   string
 	seconds                  int
 	jobs                     int
 	lame, visqol, peaq, work string
@@ -78,7 +79,7 @@ func parseFlags(args []string) (*options, error) {
 	rates := fs.String("rates", "44100", "comma-separated sample rates (32000, 44100, 48000)")
 	bitrates := fs.String("bitrates", "128,192,256,320", "comma-separated CBR bitrates in kbps")
 	programs := fs.String("programs", "", "comma-separated program names to run (default: all synthetic programs)")
-	corpus := fs.String("corpus", "", "directory of WAV files to add as programs (named by file name)")
+	fs.StringVar(&o.corpus, "corpus", "", "directory of WAV files to add as programs (named by file name)")
 	fs.IntVar(&o.seconds, "seconds", 6, "program length in seconds for synthetic programs")
 	fs.IntVar(&o.jobs, "jobs", runtime.GOMAXPROCS(0), "number of cases to run concurrently (each forks CPU-heavy external tools)")
 	fs.StringVar(&o.lame, "lame", "", "lame binary (default: lame on PATH; used by -reference auto and lame)")
@@ -134,7 +135,7 @@ func parseFlags(args []string) (*options, error) {
 			return nil, fmt.Errorf("-bitrates: %d is not a legal MPEG-1 Layer III CBR bitrate (want one of 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)", kbps)
 		}
 	}
-	if o.programs, err = selectPrograms(*programs, *corpus, o.rates); err != nil {
+	if o.programs, err = selectPrograms(*programs, o.corpus, o.rates); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -171,9 +172,8 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 	if o.crosscheck && tl.ffmpeg == "" {
 		return fail(errw, errors.New("-crosscheck needs ffmpeg on PATH"))
 	}
-	// Both reports, before the grid: a completed run must not lose its results
-	// to a path that could never be written. The run's own directories come
-	// first, because one of them can turn a report path into a directory.
+	// The run's own directories come before checkReports, because one of them
+	// can turn a report path into a directory.
 	for _, d := range []struct{ name, path string }{
 		{"report", filepath.Dir(o.out)}, {"report", filepath.Dir(o.jsonOut)},
 		{"work directory", o.work}, {"score cache", o.scoreCache},
@@ -185,10 +185,8 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 			return fail(errw, fmt.Errorf("%s: %w", d.name, err))
 		}
 	}
-	for _, p := range []string{o.out, o.jsonOut} {
-		if err := checkReportPath(p); err != nil {
-			return fail(errw, fmt.Errorf("report %q: %w", p, err))
-		}
+	if err := checkReports(o); err != nil {
+		return fail(errw, err)
 	}
 	workDir := o.work
 	if workDir == "" {
@@ -257,6 +255,7 @@ type caseJob struct {
 	idx  int // 1-based, dense over dispatched jobs; also names the case dir
 	spec caseSpec
 	ref  [][]float64
+	dir  string // set by runGrid
 }
 
 // buildJobs expands the (rate, program, bitrate) grid into the dispatch list,
@@ -315,33 +314,43 @@ func genRef(p quality.Program, sampleRate, seconds int) [][]float64 {
 
 // runGrid runs every case concurrently (up to o.jobs at a time), appending
 // results to rep in deterministic grid order and returning how many cases
-// failed. Only setup-class errors (a work directory that cannot be created)
-// are returned; a per-case failure is counted, not fatal. A cancelled context
-// (Ctrl-C) stops dispatch and returns what completed so far; run() then
-// discards that partial result and exits with exitInterrupted rather than
-// writing a truncated report.
+// failed. Only setup-class errors (a case directory that cannot be created or
+// takes a report path) are returned, before any case runs; a per-case failure
+// is counted, not fatal. A cancelled context (Ctrl-C) stops dispatch and
+// returns what completed so far; run() then discards that partial result and
+// exits with exitInterrupted rather than writing a truncated report.
 func runGrid(ctx context.Context, tl tools, o *options, workDir string, rep *report, errw io.Writer) (int, error) {
 	jobs := buildJobs(ctx, o, errw)
+	if ctx.Err() != nil { // make no case directories
+		return 0, nil //nolint:nilerr // cancelled: run() turns that into the interrupted exit code
+	}
 	total := len(jobs)
 	// Every program was skipped (for instance a corpus whose files match none
 	// of -rates): with nothing to run the harness would otherwise write empty
-	// reports and exit 0, which reads as a clean pass. A cancelled build is a
-	// different case; run() turns that into the interrupted exit code.
-	if total == 0 && ctx.Err() == nil {
+	// reports and exit 0, which reads as a clean pass.
+	if total == 0 {
 		return 0, errors.New("no cases to run: every program was skipped (check -rates against the corpus and -programs)")
 	}
 
-	// Cancel the shared context on a setup error so in-flight workers stop.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// Every case directory, before any case runs: one of them can take a report
+	// path. Index-prefixed: a corpus file may share a synthetic program's name,
+	// and two cases writing one directory would collide.
+	for ji := range jobs {
+		j := &jobs[ji]
+		j.dir = filepath.Join(workDir, fmt.Sprintf("%03d-%s-%d-%d", j.idx, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps))
+		if err := os.MkdirAll(j.dir, 0o755); err != nil {
+			return 0, err
+		}
+	}
+	for _, path := range []string{o.out, o.jsonOut} {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return 0, fmt.Errorf("report %q is a case directory of this run", path)
+		}
+	}
 
 	results := make([]*caseResult, total) // nil = not completed
 	failedFlags := make([]bool, total)    // true = ran and failed
-	var (
-		wg        sync.WaitGroup
-		setupOnce sync.Once
-		setupErr  error
-	)
+	var wg sync.WaitGroup
 	// Serialize every log write for the run: workers emit progress lines here
 	// AND, through runCase, per-tool warnings from measure, all to one sink
 	// concurrently. os.Stderr locks internally, but a non-*os.File writer (a
@@ -370,16 +379,8 @@ dispatch:
 				return
 			}
 			j := &jobs[ji]
-			// Index-prefixed: a corpus file may share a synthetic program's
-			// name, and two cases writing one directory would collide.
-			dir := filepath.Join(workDir, fmt.Sprintf("%03d-%s-%d-%d", j.idx, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps))
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				setupOnce.Do(func() { setupErr = err })
-				cancel()
-				return
-			}
 			start := time.Now()
-			res, err := runCase(ctx, tl, dir, j.spec, j.ref, o.crosscheck, logw)
+			res, err := runCase(ctx, tl, j.dir, j.spec, j.ref, o.crosscheck, logw)
 			if err != nil {
 				failedFlags[ji] = true
 				logf(logw, "[%d/%d] %s %d Hz %d kbps: FAILED: %v\n", j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps, err)
@@ -387,7 +388,7 @@ dispatch:
 			}
 			results[ji] = &res
 			if reclaim {
-				_ = os.RemoveAll(dir) // reclaim as we go; nothing reads it now
+				_ = os.RemoveAll(j.dir) // reclaim as we go; nothing reads it now
 			}
 			logf(logw, "[%d/%d] %s %d Hz %d kbps: go-mp3 SNR %s LSD %s MOS %s | LAME SNR %s LSD %s MOS %s (%.1fs)\n",
 				j.idx, total, j.spec.Program.Name, j.spec.SampleRate, j.spec.Kbps,
@@ -397,9 +398,6 @@ dispatch:
 		}(ji)
 	}
 	wg.Wait()
-	if setupErr != nil {
-		return 0, setupErr
-	}
 	// Append in index order: the report stays byte-stable regardless of the
 	// order workers happened to finish in.
 	failed := 0
@@ -464,34 +462,91 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
+// checkReports refuses, before the grid, a report that could not be written
+// after it or would overwrite something of this run: the other report or a
+// corpus file.
+func checkReports(o *options) error {
+	wavs, err := corpusFiles(o.corpus)
+	if err != nil {
+		return err
+	}
+	var files [2]reportFile
+	for i, path := range []string{o.out, o.jsonOut} {
+		if files[i], err = checkReportPath(path); err != nil {
+			return fmt.Errorf("report %q: %w", path, err)
+		}
+		for _, wav := range wavs {
+			if info, err := os.Stat(wav); err == nil && os.SameFile(info, files[i].info) {
+				return fmt.Errorf("report %q is the corpus file %q", path, wav)
+			}
+		}
+	}
+	if files[0].name == files[1].name && os.SameFile(files[0].info, files[1].info) {
+		return fmt.Errorf("-out %q and -json %q name the same file", o.out, o.jsonOut)
+	}
+	return nil
+}
+
+// reportFile identifies the file a report path leads to: info is the file's own
+// and name is empty, or, when it does not exist yet, info is its directory's and
+// name its name there. info is nil for a device or a FIFO.
+type reportFile struct {
+	info os.FileInfo
+	name string
+}
+
 // checkReportPath looks for reasons writeFile could not write path after the
 // grid; path's directory must exist. It never truncates an existing report,
 // because an interrupted run leaves that report in place, and it leaves no file
 // behind. A device or a FIFO is accepted unchecked: opening and closing a FIFO
-// ends the input of a reader waiting on it. A dangling link is judged by the
-// link's own directory, not its target's.
-func checkReportPath(path string) error {
+// ends the input of a reader waiting on it.
+func checkReportPath(path string) (reportFile, error) {
 	if path == "" {
-		return errors.New("empty path")
+		return reportFile{}, errors.New("empty path")
 	}
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return checkDirWritable(filepath.Dir(path))
+		return checkNewReport(path)
 	case err != nil:
-		return err
+		return reportFile{}, err
 	case info.IsDir():
-		return errors.New("is a directory")
+		return reportFile{}, errors.New("is a directory")
 	case !info.Mode().IsRegular():
-		return nil
+		return reportFile{}, nil
 	}
 	// os.Create's flags without the truncation. Linux can refuse O_CREATE, even
 	// for a file that exists, when another user owns it in a sticky directory.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
-		return err
+		return reportFile{}, err
 	}
-	return f.Close()
+	return reportFile{info: info}, f.Close()
+}
+
+// checkNewReport is checkReportPath for a path that leads to no file yet. It
+// takes paths apart and joins them without cleaning, because os.Create resolves
+// a ".." after a link, or after a missing directory, on disk.
+func checkNewReport(path string) (reportFile, error) {
+	dir, name := filepath.Split(path)
+	// os.Create makes the file a dangling link leads to. Bounded, in case the
+	// links change into a cycle meanwhile.
+	for range 40 {
+		target, err := os.Readlink(dir + name)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			target = dir + target
+		}
+		dir, name = filepath.Split(target)
+	}
+	dir += "." // an empty dir is the current one
+	if err := checkDirWritable(dir); err != nil {
+		return reportFile{}, err
+	}
+	info, err := os.Stat(dir)
+	return reportFile{info, name}, err
 }
 
 // checkDirWritable fails when dir takes no new file. MkdirAll cannot tell: it
@@ -589,16 +644,12 @@ func selectPrograms(filter, corpus string, rates []int) ([]quality.Program, erro
 		}
 		return progs, nil
 	}
-	entries, err := os.ReadDir(corpus)
+	wavs, err := corpusFiles(corpus)
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range entries {
-		// Regular files only: opening a fifo named *.wav blocks forever.
-		if !e.Type().IsRegular() || !strings.EqualFold(filepath.Ext(e.Name()), ".wav") {
-			continue
-		}
-		p, err := wavProgram(filepath.Join(corpus, e.Name()), rates)
+	for _, path := range wavs {
+		p, err := wavProgram(path, rates)
 		if err != nil {
 			return nil, err
 		}
@@ -608,6 +659,25 @@ func selectPrograms(filter, corpus string, rates []int) ([]quality.Program, erro
 		return nil, fmt.Errorf("no programs selected (corpus %q has no usable WAV files)", corpus)
 	}
 	return progs, nil
+}
+
+// corpusFiles lists the WAV files in dir; an empty dir names no corpus.
+func corpusFiles(dir string) ([]string, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		// Regular files only: opening a fifo named *.wav blocks forever.
+		if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".wav") {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
 }
 
 // wavProgram wraps a WAV file as a Program. Its Gen ignores nSamples in

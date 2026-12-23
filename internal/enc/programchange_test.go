@@ -284,7 +284,7 @@ func TestNoiseAfterLouderNoise(t *testing.T) {
 }
 
 // TestScaleShare bounds the part of a stream's bits that go to scalefactors where they are
-// dearest: 0.21 of those of music at 32 kbps stereo, and about half when no frame goes without them.
+// dearest: 0.04 of those of music at 32 kbps stereo, against 0.21 with a scaleShare of 0.4.
 func TestScaleShare(t *testing.T) {
 	cfg := Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}
 	programs := changePrograms()
@@ -298,8 +298,8 @@ func TestScaleShare(t *testing.T) {
 			all += gc.part23Length
 		}
 	})
-	if share := float64(scale) / float64(all); share > 0.3 {
-		t.Errorf("scalefactors take %.2f of the bits, want at most 0.3", share)
+	if share := float64(scale) / float64(all); share > 0.1 {
+		t.Errorf("scalefactors take %.2f of the bits, want at most 0.1", share)
 	}
 }
 

@@ -77,6 +77,7 @@ type report struct {
 	// library either way.
 	LAMEVersion string       `json:"lame_version"`
 	Tools       []string     `json:"tools"`
+	BandHz      int          `json:"band_hz"` // upper limit of the content MOS and ODG cover, 0 for the full band
 	Seconds     int          `json:"seconds"`
 	Attempted   int          `json:"attempted"`
 	Failed      int          `json:"failed"`
@@ -187,8 +188,8 @@ func cell(s string) string {
 func writeMarkdown(w io.Writer, r *report) error {
 	var b strings.Builder
 	b.WriteString("# go-mp3 versus LAME quality report\n\n")
-	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
-		r.GeneratedUTC, r.GoMP3Rev, r.LAMEVersion, orNone(r.Tools), r.Seconds, r.Attempted, r.Failed)
+	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- Band of MOS and ODG: %s\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
+		r.GeneratedUTC, r.GoMP3Rev, r.LAMEVersion, orNone(r.Tools), bandText(r.BandHz), r.Seconds, r.Attempted, r.Failed)
 	if r.scoreCacheHits != nil {
 		fmt.Fprintf(&b, "- Score cache hits: %d\n", *r.scoreCacheHits)
 	}
@@ -259,6 +260,14 @@ func writeHeader(b *strings.Builder, lead, leadSep string, suffixes []string) {
 		}
 	}
 	b.WriteString("\n")
+}
+
+// bandText describes the band the perceptual scores cover.
+func bandText(hz int) string {
+	if hz == 0 {
+		return "full"
+	}
+	return fmt.Sprintf("up to %g kHz", float64(hz)/1000)
 }
 
 func orNone(s []string) string {

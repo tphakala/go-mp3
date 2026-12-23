@@ -3,7 +3,8 @@
 // synthetic corpus and optional user WAV files. Both streams are decoded
 // through this project's own pcm decoder, aligned by cross-correlation, and
 // scored with the internal/quality metrics, plus ViSQOL MOS-LQO and PEAQ ODG
-// when those tools are on PATH. Output is a Markdown report and a JSON twin.
+// when those tools are on PATH, by default without the content above 20 kHz.
+// Output is a Markdown report and a JSON twin.
 package main
 
 import (
@@ -128,7 +129,8 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 // is at sampleRate, the case's rate. It fails the case when the decoded stream
 // has a different channel count or sample rate than ref: scoring it would
 // align and compare signals on different time bases. The external perceptual
-// tools run only when configured; their failures are reported through errw and
+// tools run only when configured, on the content up to tl.bandHz, while the
+// Go-native metrics see all of it; their failures are reported through errw and
 // leave the value NaN rather than failing the case.
 func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]float64, stream []byte, sampleRate int, crosscheck bool, errw io.Writer) (encoderResult, error) {
 	deg, rate, err := decodeStream(stream)
@@ -158,6 +160,10 @@ func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]floa
 	if tl.scorers == nil || (tl.visqol == "" && tl.peaq == "") {
 		return r, nil
 	}
+	// The scorers react to content nobody hears: PEAQ's basic model takes its
+	// noise floor from the range above 21.6 kHz.
+	refA = quality.LowPass(refA, sampleRate, float64(tl.bandHz))
+	degA = quality.LowPass(degA, sampleRate, float64(tl.bandHz))
 	// The reference is aligned per encoder (the lags differ), so its file name
 	// is namespaced too: a shared name would leave -keep holding only the last
 	// encoder's copy, and the other's scores unreproducible.

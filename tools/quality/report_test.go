@@ -381,6 +381,7 @@ func TestRunExitCodes(t *testing.T) {
 		{"non-positive seconds", []string{"-seconds", "0"}},
 		{"unsupported rate", []string{"-rates", "12345"}},
 		{"negative rate", []string{"-rates", "-1"}},
+		{"negative band", []string{"-band", "-1"}},
 		{"unknown program", []string{"-programs", "nope"}},
 		{"missing explicit lame", []string{"-lame", "/nonexistent/lame"}},
 	} {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"math"
 	"os"
@@ -225,6 +226,89 @@ func TestMeasureResamplesOnce(t *testing.T) {
 				t.Errorf("log %q, want %q", got, c.warning)
 			}
 		})
+	}
+}
+
+// TestRunBand drives run() with fake scorers over a 1 kHz and a 22 kHz tone:
+// the WAVs the scorers read lose the 22 kHz one by default and keep it with
+// -band 0. The cases, their Go-native metrics included, are the same either way.
+func TestRunBand(t *testing.T) {
+	const rate, low, high = 48000, 1000.0, 22000.0
+	bins, corpus := t.TempDir(), t.TempDir()
+	// $8 is the output of refEncoder.encode's lame command line.
+	lame := writeFakeBin(t, bins, "lame", `cp "$REF_MP3" "$8"`)
+	visqol := writeFakeBin(t, bins, "visqol", `echo "MOS-LQO: 4.25"`)
+	peaq := writeFakeBin(t, bins, "peaq-odg", `echo "Objective Difference Grade: -0.5"`)
+	x := make([]float64, rate)
+	for i := range x {
+		ti := 2 * math.Pi * float64(i) / rate
+		x[i] = 0.3*math.Sin(low*ti) + 0.3*math.Sin(high*ti)
+	}
+	ref := [][]float64{x}
+	if err := writeWAVFile(filepath.Join(corpus, "tones.wav"), rate, ref); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := encodeGoMP3(ref, rate, 320)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refMP3 := filepath.Join(bins, "ref.mp3")
+	if err := os.WriteFile(refMP3, stream, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REF_MP3", refMP3)
+
+	var cases [2]string
+	for i, c := range []struct {
+		flags []string
+		band  int
+		text  string
+		top   float64 // the highest tone the scorers get
+	}{
+		{nil, 20000, "up to 20 kHz", low},
+		{[]string{"-band=0"}, 0, "full", high},
+	} {
+		outDir, work := t.TempDir(), t.TempDir()
+		args := gridArgs("1", outDir, "-lame="+lame, "-visqol="+visqol, "-peaq="+peaq, "-corpus="+corpus, "-work="+work)
+		args = append(append(args, "-programs=none", "-rates=48000", "-bitrates=320"), c.flags...)
+		var errbuf bytes.Buffer
+		if code := run(t.Context(), args, &errbuf); code != exitOK {
+			t.Fatalf("%q: run() exit %d, want exitOK; stderr:\n%s", c.flags, code, errbuf.String())
+		}
+		for _, name := range []string{"gomp3-ref-aligned", "gomp3-aligned", "lame-ref-aligned", "lame-aligned"} {
+			p, err := wavProgram(filepath.Join(work, "001-tones-48000-320", name+".wav"), []int{rate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bw := quality.Bandwidth(p.Gen(rate, 0)[0], rate); math.Abs(bw-c.top) > 200 {
+				t.Errorf("%q: %s reaches %g Hz, want about %g", c.flags, name, bw, c.top)
+			}
+		}
+		md, err := os.ReadFile(filepath.Join(outDir, "report.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "- Band of MOS and ODG: " + c.text + "\n"; !strings.Contains(string(md), want) {
+			t.Errorf("%q: markdown lacks %q", c.flags, want)
+		}
+		b, err := os.ReadFile(filepath.Join(outDir, jsonName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep struct {
+			BandHz int             `json:"band_hz"`
+			Cases  json.RawMessage `json:"cases"`
+		}
+		if err := json.Unmarshal(b, &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.BandHz != c.band {
+			t.Errorf("%q: json band_hz %v, want %d", c.flags, rep.BandHz, c.band)
+		}
+		cases[i] = string(rep.Cases)
+	}
+	if cases[0] != cases[1] {
+		t.Errorf("-band changed the cases:\n%s\nwith -band 0:\n%s", cases[0], cases[1])
 	}
 }
 

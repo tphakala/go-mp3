@@ -65,6 +65,7 @@ type options struct {
 	corpus                   string
 	seconds                  int
 	jobs                     int
+	bandHz                   int
 	lame, visqol, peaq, work string
 	keep                     bool
 	crosscheck               bool
@@ -87,6 +88,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.StringVar(&o.visqol, "visqol", "", "visqol binary (default: visqol on PATH; skipped when absent)")
 	fs.StringVar(&o.scoreCache, "score-cache", "", "directory for reusing external perceptual scores (default: off)")
 	fs.StringVar(&o.peaq, "peaq", "", "PEAQ binary printing 'Objective Difference Grade:' (default: peaq-odg on PATH; skipped when absent)")
+	fs.IntVar(&o.bandHz, "band", 20000, "upper limit in Hz of the content the perceptual tools score, 0 for the full band")
 	fs.StringVar(&o.work, "work", "", "work directory for intermediate files (default: a temp dir next to -out)")
 	fs.BoolVar(&o.keep, "keep", false, "keep the work directory")
 	fs.BoolVar(&o.crosscheck, "crosscheck", false, "decode each stream through ffmpeg too and warn when it diverges from the pcm decode (needs ffmpeg; diagnostic only, never fails a case)")
@@ -113,6 +115,9 @@ func parseFlags(args []string) (*options, error) {
 	}
 	if o.jobs < 1 {
 		return nil, errors.New("-jobs must be positive")
+	}
+	if o.bandHz < 0 {
+		return nil, errors.New("-band must not be negative")
 	}
 	// Duplicates would run every case for a repeated value again and, worse,
 	// double it in the summary (which counts programs per row), so
@@ -149,6 +154,7 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		return fail(errw, err)
 	}
 	tl, lame := detectTools(o.lame, o.visqol, o.peaq)
+	tl.bandHz = o.bandHz
 	// An explicitly named tool that does not resolve is a setup error, not a
 	// reason to quietly omit its column: the user asked for that measurement.
 	for _, t := range []struct{ flag, name, got string }{
@@ -205,6 +211,7 @@ func run(ctx context.Context, args []string, errw io.Writer) int {
 		GoMP3Rev:      vcsRevision(),
 		LAMEVersion:   referenceVersion(ctx, tl.ref),
 		Seconds:       o.seconds,
+		BandHz:        o.bandHz,
 	}
 	if tl.visqol != "" {
 		rep.Tools = append(rep.Tools, "visqol")

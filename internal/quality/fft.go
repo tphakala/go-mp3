@@ -13,9 +13,8 @@ func hannWindow(n int) []float64 {
 }
 
 // fft computes the in-place forward radix-2 complex FFT of (re, im), whose
-// length must be a power of two. Both production callers (stftFrames and
-// compareSpectra) pass the fixed stftSize, so there is no padding step. No
-// scaling is applied:
+// length must be a power of two. Every production caller passes the fixed
+// stftSize, so there is no padding step. No scaling is applied:
 // X[k] = sum_i x[i] * exp(-2*pi*j*k*i/N).
 func fft(re, im []float64) {
 	n := len(re)
@@ -36,9 +35,9 @@ func fft(re, im []float64) {
 	}
 	// Iterative Cooley-Tukey butterflies. The twiddle loop is the OUTER of the
 	// two, so each factor is reused across every block of its stage. For the
-	// fixed stftSize, the only length stftFrames and compareSpectra transform,
-	// the factors are read from the precomputed stftTwiddles table (the cos/sin
-	// calls dominate the FFT cost); any other length computes them inline. The
+	// fixed stftSize, the only length production code transforms, the factors
+	// are read from the precomputed stftTwiddles table (the cos/sin calls
+	// dominate the FFT cost); any other length computes them inline. The
 	// factors, the butterflies, and their operand order are identical either
 	// way, so the output is bit-for-bit the same.
 	useTable := n == stftSize

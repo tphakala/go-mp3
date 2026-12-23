@@ -29,6 +29,7 @@ type tools struct {
 
 type scorers struct {
 	visqol, peaq string
+	bandHz       int // the scored files hold the content up to here; 0 for all of it
 	cacheDir     string
 	identity     map[string]string
 	hits         atomic.Int64

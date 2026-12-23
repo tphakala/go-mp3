@@ -343,6 +343,15 @@ func TestQualityHarnessResample(t *testing.T) {
 	}
 }
 
+// peakOf returns the largest magnitude over all channels.
+func peakOf(ch [][]float64) float64 {
+	var p float64
+	for _, x := range ch {
+		p = max(p, slices.Max(x), -slices.Min(x))
+	}
+	return p
+}
+
 // TestMeasureScoredFiles reads back the two WAVs the scorers get. The reference
 // peaks at -6 dBFS whatever its own level, the decode keeps its level against
 // it, neither is clipped, and a resample to 48 kHz comes before the low-pass.
@@ -409,15 +418,16 @@ func TestMeasureScoredFiles(t *testing.T) {
 					t.Errorf("%s reaches %g Hz", name, bw)
 				}
 			}
-			peakOf := func(ch [][]float64) float64 {
-				var p float64
-				for _, x := range ch {
-					p = max(p, slices.Max(x), -slices.Min(x))
-				}
-				return p
-			}
 			if p := peakOf(files[0]); math.Abs(p-c.refPeak) > 0.01 {
 				t.Errorf("reference peaks at %g, want %g", p, c.refPeak)
+			}
+			if c.band == 0 { // not filtered: only the final 16-bit rounding is left
+				gain := c.refPeak / peakOf(c.ref)
+				for i, v := range files[0][0] {
+					if want := c.ref[0][i] * gain; math.Abs(v-want) > 0.6/32768 {
+						t.Fatalf("reference sample %d is %g, want %g to 16 bits", i, v, want)
+					}
+				}
 			}
 			if c.refPeak == 0 { // no gain: the decode has its own level
 				if p := peakOf(files[1]); math.Abs(p-0.2) > 0.01 {

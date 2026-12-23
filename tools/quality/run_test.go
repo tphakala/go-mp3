@@ -287,29 +287,48 @@ func TestInterruptedLastCaseKeepsReport(t *testing.T) {
 }
 
 // TestRunUnwritableReportStopsBeforeGrid: a report path that cannot be written,
-// here a directory, is a setup error before any case runs, also when it is a
-// directory only because the run itself creates it. The fake lame marks a case
-// that did run.
+// here a directory, or that would overwrite the other report or a corpus file,
+// is a setup error before any case runs, also when it is a directory only
+// because the run itself creates it. The fake lame marks a case that did run.
 func TestRunUnwritableReportStopsBeforeGrid(t *testing.T) {
 	fakeLame := writeFakeBin(t, t.TempDir(), "lame", "echo FAKE-LAME >&2; exit 1")
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	in := func(name string) string { return filepath.Join(dir, name) }
+	// link leads to the new file d through a linked directory.
+	for name, target := range map[string]string{"self": ".", "link": "self/d"} {
+		if err := os.Symlink(target, in(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corpus := t.TempDir()
+	wav := filepath.Join(corpus, "a.wav")
+	if err := writeWAVFile(wav, 44100, [][]float64{make([]float64, 44100)}); err != nil {
+		t.Fatal(err)
+	}
+	const isDir = "is a directory"
 	for _, c := range []struct {
 		name  string
 		flags []string
+		want  string
 	}{
-		{"existing directory at -out", []string{flagOut, t.TempDir()}},
-		{"existing directory at -json", []string{flagJSON, t.TempDir()}},
-		{"-out is the directory of -json", []string{flagOut, in("a"), flagJSON, in("a/report.json")}},
-		{"-out is -work", []string{flagOut, in("b"), "-work", in("b")}},
-		{"-json is -score-cache", []string{flagJSON, in("c"), "-score-cache", in("c")}},
+		{"existing directory at -out", []string{flagOut, t.TempDir()}, isDir},
+		{"existing directory at -json", []string{flagJSON, t.TempDir()}, isDir},
+		{"-out is the directory of -json", []string{flagOut, in("a"), flagJSON, in("a/report.json")}, isDir},
+		{"-out is -work", []string{flagOut, in("b"), "-work", in("b")}, isDir},
+		{"-json is -score-cache", []string{flagJSON, in("c"), "-score-cache", in("c")}, isDir},
+		{"-json is a link to -out, both new", []string{flagOut, in("d"), flagJSON, in("link")}, "same file"},
+		{"-out is a case directory", []string{"-work", in("e"), flagOut, in("e/001-tone-click-44100-128")}, "case directory"},
+		{"-out is a corpus file", []string{"-corpus", corpus, flagOut, wav}, "corpus file"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var errbuf bytes.Buffer
 			code := run(t.Context(), append(gridArgs("1", t.TempDir(), "-reference=lame", "-lame="+fakeLame), c.flags...), &errbuf)
 			if code != exitSetup || strings.Contains(errbuf.String(), "FAKE-LAME") {
 				t.Fatalf("run() exit %d, want exitSetup %d before any case; stderr:\n%s", code, exitSetup, errbuf.String())
+			}
+			if !strings.Contains(errbuf.String(), c.want) {
+				t.Errorf("stderr %q, want it to say %q", errbuf.String(), c.want)
 			}
 		})
 	}

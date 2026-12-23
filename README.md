@@ -155,37 +155,34 @@ factor that program reached on the CI runners.
 
 ## Audio quality
 
-go-mp3 is the newest and least-tuned encoder in this family. It reproduces the
-waveform faithfully (high SNR), but its psychoacoustic model is less mature than
-LAME's, so its PEAQ score trails LAME's. The encoder is actively being tuned,
-and the harness below measures it against LAME on every run.
-
-Quality is measured objectively, not by ear: real 48 kHz recordings are encoded,
-decoded, and scored against the original.
+Quality is measured objectively, not by ear: music and recordings are encoded,
+decoded, and scored against the original by two tools that weigh errors
+differently.
 
 - ViSQOL (MOS, 1-5, higher is better): predicted listening-test score; 4.5+ is
   effectively transparent.
 - PEAQ (ITU-R BS.1387 ODG, 0 to -4, closer to 0 is better): audibility of
   impairment; 0 imperceptible, -1 audible but not annoying, -2 slightly
   annoying.
-- SNR and spectral distance (dB): raw fidelity. A high SNR alone does not
-  guarantee good perceived quality.
 
-Snapshot (2026-12-05, LAME 3.101 beta 3), 128 kbps, decoded output scored
-against the source over the full band at the clips' own level:
+Snapshot (2026-12-23, LAME 3.101 beta 3 in CBR mode), mean over 10 second
+excerpts with content up to 20 kHz, all at one level:
 
-| Clip              | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
-|-------------------|----------------------|--------------------|
-| nature soundscape | 4.61 / -0.81         | 4.52 / 0.02        |
-| pygmy owl         | 4.38 / -0.97         | 4.14 / 0.11        |
+| Material                      | Bitrate  | go-mp3 ViSQOL / PEAQ | LAME ViSQOL / PEAQ |
+|-------------------------------|----------|----------------------|--------------------|
+| 10 stereo music tracks        | 64 kbps  | 4.02 / -3.15         | 3.72 / -2.35       |
+|                               | 96 kbps  | 4.45 / -2.20         | 4.16 / -1.45       |
+|                               | 128 kbps | 4.58 / -1.13         | 4.33 / -0.77       |
+| 4 recordings (a soundscape,   | 64 kbps  | 4.03 / -2.04         | 3.49 / -1.75       |
+| two owls, a stereo mix)       | 96 kbps  | 4.41 / -1.10         | 4.22 / -1.00       |
+|                               | 128 kbps | 4.49 / -0.81         | 4.38 / -0.28       |
 
-ViSQOL favours go-mp3 on both clips while PEAQ favours LAME by about one grade
-(0.8 and 1.1 ODG); the PEAQ gap is the honest signal that go-mp3's noise
-shaping still lags LAME. This is a small
-directional sample, not a full benchmark; results vary with material and
-bitrate. The harness below runs this comparison against a full corpus, and a
-lame-free CI regression gate (`task quality:gate`) guards go-mp3's own
-objective quality.
+ViSQOL rates go-mp3 above LAME on this material. PEAQ puts it behind, on music
+by about 0.8 grades at 64 and 96 kbps and 0.4 at 128 kbps, and that gap is what
+the tuning works on. This is a small directional sample, not a full benchmark;
+results vary with material and bitrate. The harness below runs the comparison
+on any corpus, and a lame-free CI regression gate (`task quality:gate`) guards
+go-mp3's own objective quality.
 
 ## Quality measurement against LAME
 

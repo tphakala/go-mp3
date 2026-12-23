@@ -534,9 +534,10 @@ func TestEncoderSilence(t *testing.T) {
 // TestPsyXrCalibration runs through the analysis chain before it starts
 // accumulating energy: enough for the filterbank+MDCT overlap history to
 // settle (TestReconstructionGate uses the same 8-granule margin for the
-// same chain) and for the psymodel's 1024-sample causal window to fill
-// with entirely real content (two granules of 576 suffices; this leaves
-// generous margin).
+// same chain) and for the psymodel's 1024-sample window to fill with entirely
+// real content (two granules of 576 suffices; this leaves generous margin). The
+// test's window ends at the granule's last sample, not where the encoder's does:
+// the programs are stationary, so its position does not matter.
 const psyXrCalibrationWarmup = 8
 
 // psyXrCalibrationGranules is the number of granules TestPsyXrCalibration
@@ -724,26 +725,11 @@ func TestPsyXrCalibration(t *testing.T) {
 // exemption status (enc.DiagGranule.Exempt: structurally scalefactor-
 // capped, or empirically proven futile to amplify further, the probe
 // enc's diagFloorBound runs). It requires every
-// non-exempt band of every REAL (non-drain) granule to satisfy
+// non-exempt band of every granule, those of the drain included, to satisfy
 // noise <= xminXr*2: a loose factor-of-2 tolerance appropriate for an
-// end-to-end pipeline sanity check.
-//
-// The drain (silence) frame's two granules are excluded from the
-// assertion (they still encode and decode normally; only the diagnostic
-// check skips them). Measured: on this exact program, only the drain
-// frame's granules show any violation at all (every one of the 78 real-
-// frame granule-channels is clean); this is a known boundary effect, not
-// a defect the gate exists to catch. At the abrupt real-audio-to-silence
-// transition, the psymodel's causal window (which already sees the
-// drain's zeroed samples once codeFrame slides it forward) and the MDCT's
-// 50%-overlap spectrum (which still carries real energy from the
-// PRECEDING granule's second half for one more granule, per
-// enc.ChainDelay's doc comment on the analysis+synthesis chain's lag) are
-// not time-aligned the same way, so the computed threshold can
-// legitimately undershoot the still-real signal for exactly that one
-// boundary granule; later increments (block switching, one-frame
-// lookahead) are the natural place to revisit stream-boundary alignment,
-// not this gate.
+// end-to-end pipeline sanity check. The silence flush frame is where the model
+// and the MDCT have to look at the same samples: a model that looks later sees
+// the silence after the end while the MDCT still codes the tone.
 func TestOuterLoopPipelineContract(t *testing.T) {
 	const sampleRate, kbps, nch = 44100, 320, 1
 	e, err := enc.New(enc.Config{SampleRate: sampleRate, Channels: nch, BitrateKbps: kbps})
@@ -752,16 +738,12 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 	}
 
 	nFrames := framesForOneSecond(sampleRate)
-	drainFrame := nFrames // 0-indexed real frames are [0, nFrames); the drain call lands at index nFrames
 
 	frameIdx := -1
 	var violations []string
 	e.SetDiagHookPin(func(g, ch int, diag enc.DiagGranule) {
 		if g == 0 && ch == 0 {
 			frameIdx++
-		}
-		if frameIdx == drainFrame {
-			return // boundary artifact, excluded: see doc comment
 		}
 		for s := range 22 {
 			if diag.Exempt[s] || diag.XminXr[s] <= 0 {
@@ -786,7 +768,7 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 			t.Fatalf("frame %d: EncodeFrame: %v", f, err)
 		}
 	}
-	stream, err = e.EncodeFrame(stream, nil) // drain: excluded from the assertion, still exercised
+	stream, err = e.EncodeFrame(stream, nil) // drain
 	if err != nil {
 		t.Fatalf("drain: EncodeFrame: %v", err)
 	}
@@ -798,14 +780,14 @@ func TestOuterLoopPipelineContract(t *testing.T) {
 	if len(violations) > 0 {
 		t.Fatalf("%d loop-contract violations (see above)", len(violations))
 	}
-	t.Logf("checked %d real granule-channels, 0 violations", frameIdx*2*nch)
+	t.Logf("checked %d granule-channels, 0 violations", (frameIdx+1)*2*nch)
 }
 
 // TestEncoderScfsiSaves requires a stationary program to yield a nonzero
 // enc.Stats.ScfsiBitsSaved end to end. The program is LCG noise shaped by a
 // first-order low-pass (1 s, 44.1 kHz, mono, 64 kbps): its spectral tilt keeps
 // consecutive granules' scalefactors in a band group equal often enough that
-// detectScfsi/applyScfsi save bits across the stream (58 bits, measured). It
+// detectScfsi/applyScfsi save bits across the stream (40 bits, measured). It
 // fails if codeFrame stops applying scfsi. The input is generated FMA-safe:
 // each product is converted explicitly before the sum.
 func TestEncoderScfsiSaves(t *testing.T) {

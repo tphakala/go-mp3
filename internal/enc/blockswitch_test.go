@@ -133,11 +133,10 @@ func TestBlockTypeForGrammarSimulation(t *testing.T) {
 		// prev starts at blockLong, the implicit initial window state the
 		// decoder assumes before the first granule (zero overlap, same as
 		// after a long block) and the value Encoder.blockPrev's zero value
-		// carries. The FIRST transition is enforced too: a hard onset at
-		// granule 0 must NOT jump straight to short (0->2 is illegal), it
-		// opens the run with a start block, exactly as the real encoder now
-		// does. Enforcing from i=0 is what catches a stream-start grammar
-		// regression.
+		// carries. The FIRST transition is enforced too: a want at step 0
+		// must NOT jump straight to short (0->2 is illegal), it opens the run
+		// with a start block. The encoder never judges its first granule, so
+		// only the tests of blockTypeFor reach that case.
 		prev := blockLong
 		for i := range n - 1 {
 			got := blockTypeFor(prev, wants[i], wants[i+1])

@@ -717,15 +717,15 @@ func TestPsyModelEnergyMonotone(t *testing.T) {
 
 // TestPsyShortPerWindowResolution is the reason short blocks exist: a
 // burst confined to window 2's own span must raise window 2's XminS bands
-// relative to window 0's, which sees none of it. Window 0 spans [64,320) of the
-// buffer, window 1 [256,512) and window 2 [448,704); the burst sits in
-// pcm[600:678). Measured ratio of the sums: about 3.5.
+// relative to window 0's, which sees none of it. Window 0 spans [192,448) of the
+// buffer, window 1 [384,640) and window 2 [576,832); the burst sits in
+// pcm[728:806). Measured ratio of the sums: about 3.5.
 func TestPsyShortPerWindowResolution(t *testing.T) {
 	var p PsyModel
 	p.Reset(0)
 	pcm := make([]float64, 1024)
 	clear(pcm)
-	for i := 600; i < 678; i++ {
+	for i := 728; i < 806; i++ {
 		pcm[i] = 0.9
 	}
 	var out PsyOut
@@ -755,7 +755,7 @@ func TestPsyShortPESSpike(t *testing.T) {
 		t.Errorf("silence PES = %v, want 0", out.PES)
 	}
 	clear(pcm)
-	for i := 600; i < 678; i++ {
+	for i := 728; i < 806; i++ {
 		pcm[i] = 0.9
 	}
 	p.AnalyzeGranule(samples32(pcm), &out)
@@ -770,7 +770,7 @@ func TestPsyShortPESSpike(t *testing.T) {
 // between the kernels. A mismatch between architectures is always a bug there,
 // never a reason to freeze again.
 func TestPsyModelGolden(t *testing.T) {
-	const want = "5d8bf545b6f21312329d97dfb144582d82cb293bda0142dc65101e05d8b7c208"
+	const want = "0b6175409d6bc4420f54738cb3b34b6322d165e625162f6ef9c783a0357c31cf"
 	var vs []float64
 	for rate := range tstSampleRates {
 		var p PsyModel
@@ -837,10 +837,8 @@ func BenchmarkPsy(b *testing.B) {
 
 // psyXrCalibrationShortWarmup/Granules mirror internal/dec's
 // TestPsyXrCalibration constants (psyXrCalibrationWarmup/Granules): enough
-// leading granules for the filterbank+MDCT overlap history and the
-// re-centered psymodel window (design decision 11: pcmWindowCenterOffset =
-// 224 samples of lookahead) to fill with entirely real content before
-// accumulation starts.
+// leading granules for the filterbank+MDCT overlap history to fill with
+// entirely real content before accumulation starts.
 const (
 	psyXrCalibrationShortWarmup   = 8
 	psyXrCalibrationShortGranules = 20
@@ -854,14 +852,14 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 	t.Helper()
 	swidths := &sfbWidthsShort[srIndex]
 
-	// pcmWindowCenterOffset leading samples so granule 0's re-centered
-	// window (decision 11) never reads before the buffer; granule g's own
-	// samples then start at offset pcmWindowCenterOffset + g*576.
-	total := pcmWindowCenterOffset + (psyXrCalibrationShortWarmup+psyXrCalibrationShortGranules+1)*576
+	// Granule g's model window starts lead samples before its first sample, as
+	// in the encoder (pcmWindowStart): with granule 0 at pcm[lead], at g*576.
+	lead := pcmPrevTailLen - pcmWindowStart(0)
+	total := lead + (psyXrCalibrationShortWarmup+psyXrCalibrationShortGranules+1)*576
 	pcm := gen(sr, total)
 
-	samples := make([]float32, HistoryLen+len(pcm)-pcmWindowCenterOffset) // zeros, then granule 0 on
-	for i, v := range pcm[pcmWindowCenterOffset:] {
+	samples := make([]float32, HistoryLen+len(pcm)-lead) // zeros, then granule 0 on
+	for i, v := range pcm[lead:] {
 		samples[HistoryLen+i] = float32(v)
 	}
 	var prev, cur [576]float32
@@ -877,8 +875,7 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 		prev = cur
 		reorderShort(&xrRaw, &xr, swidths)
 
-		start := g * 576 // pcmWindowCenterOffset earlier than granule g's own first sample (at pcmWindowCenterOffset+g*576)
-		psy.AnalyzeGranule(samples32(pcm[start:start+1024]), &psyOut)
+		psy.AnalyzeGranule(samples32(pcm[g*576:][:1024]), &psyOut)
 
 		if g < psyXrCalibrationShortWarmup {
 			continue
@@ -931,7 +928,7 @@ func psyXrCalibrationShortMedian(t *testing.T, sr, srIndex int, gen func(sr, n i
 // 3-sample-rate x 2-program grid of STATIONARY content), generalized to
 // short coding bands. Lives in this package (not internal/dec, where
 // XminScale's own calibration lives) purely for direct access to the
-// unexported blockShort/reorderShort/pcmWindowCenterOffset
+// unexported blockShort/reorderShort/mdctCenter
 // symbols the short-block DSP chain needs; the independence property that
 // matters (bypassing Encoder/quantizeBandGo/outerLoop entirely, so the
 // freeze is not tautological) is preserved identically.

@@ -53,10 +53,9 @@ func burstProgram(seed uint64, nch, nFrames int, floor float32, bursts []burst) 
 
 // shortShapesProgram is a 17-frame stereo program over a quiet noise floor
 // whose bursts give the window state machine (blockTypeFor) these short-run
-// input shapes: a burst inside the stream's first granule, bursts in two
-// consecutive frames, a burst on channel 0 only and one on channel 1 only,
-// and, from frame 10 on, identical channels with a single burst and then two
-// consecutive ones.
+// input shapes: a burst in the first frame, bursts in two consecutive frames,
+// a burst on channel 0 only and one on channel 1 only, and, from frame 10 on,
+// identical channels with a single burst and then two consecutive ones.
 func shortShapesProgram() [][][]float32 {
 	const identicalFrom = 10
 	p := burstProgram(777, 2, 17, 0.015625, []burst{
@@ -133,8 +132,8 @@ func (s *shortPathShape) observe(e *Encoder) {
 // programs that drive short-block granules through the outer loop: stereo
 // short runs, channels with different block types, M/S frames holding short
 // granules, short runs that continue or stay short one more granule (the
-// blockTypeFor bridge), a stream-start attack, and bitrates from 32 to 320
-// kbps across the three sample rates. Never re-freeze on an arm64/amd64
+// blockTypeFor bridge), an attack in the first frame, and bitrates from 32 to
+// 320 kbps across the three sample rates. Never re-freeze on an arm64/amd64
 // mismatch (a determinism bug to fix).
 //
 // Each row also asserts the block-type shapes it exists for, read from the
@@ -148,25 +147,25 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		frames [][][]float32
 		// need holds the least count of each shape the row must reach. Every
 		// row must also code a short granule, whatever need.shortGC says.
-		// 44100_1ch_320kbps_clicks is the row that keeps a nonzero
+		// 44100_1ch_64kbps_transient is the row that keeps a nonzero
 		// subblock_gain.
 		wantHex string
 		need    shortPathShape
 	}{
 		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}, shortShapesProgram(),
-			"e8e0e298bc89daead5c293b022cac8a27860fca3f99818e075aafe552ccdd6e3", shortPathShape{mixed: 1, msShort: 1}},
+			"af4d6cf6977a224b4247a4bb84c1c10a0c3bf5fba3174a07c6fec99946007b74", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, shortShapesProgram(),
-			"36e4fcfe1172bce4d00a399b5ea998e62a7bed8efe11eb092f69de70c27167e4", shortPathShape{mixed: 1, msShort: 1}},
+			"edc5963e7b7a8fa8decfc51545187ace00cd8af3d76b9976769c6a886bbe4c5b", shortPathShape{mixed: 1, msShort: 1}},
 		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64}, shortShapesProgram(),
-			"f2b69c6c9c6a44df24e5ccda42588b91fa2998cd3e6a89a22c939a54b9876056", shortPathShape{mixed: 1, msShort: 1}},
+			"755447d125438465cae0a46723ee2dba6a0bb5e022f2c93403d7336ff7175bf7", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320}, clickTrainProgram(2, 8),
-			"44ad4c0fae45a42fe0caa611d557b242feabb4107b0a5888691762d72fa01409", shortPathShape{msShort: 1}},
+			"3b181795bec076ac0bcdac471f070c2da4e3716cd3cfebafc2e1f4a463a5060d", shortPathShape{msShort: 1}},
 		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320}, clickTrainProgram(1, 8),
-			"34397c3378ce2e69041a3f5e9ef6b36492ad62b78582ec6c068e03f4147f0d6f", shortPathShape{keptSsg: 1}},
+			"435da382b47b991b64d7dea9466a217a878a8b2f124af8ddfe3fe959fe904c83", shortPathShape{}},
 		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, transientProgram(2, 8),
-			"6827876afaa5a919329403c016e6490f05819392a360e5701c1b6bb823418e11", shortPathShape{msShort: 1}},
+			"68a8b335067404396fac11201003aeaa84bb5eb3ada268e79e439445896ebce5", shortPathShape{msShort: 1}},
 		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64}, transientProgram(1, 8),
-			"30490be2acbf7899a9c15fc11d14fa24488925d65d44bdd1cf63e0e820ff3e26", shortPathShape{}},
+			"15550f5ca9b9ed3d6b6a84b2ade3310186648d3695c12e2f64e56fbdd4aaa465", shortPathShape{keptSsg: 1}},
 	}
 
 	for _, c := range cases {

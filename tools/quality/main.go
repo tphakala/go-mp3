@@ -116,8 +116,8 @@ func parseFlags(args []string) (*options, error) {
 	if o.jobs < 1 {
 		return nil, errors.New("-jobs must be positive")
 	}
-	if o.bandHz < 0 {
-		return nil, errors.New("-band must not be negative")
+	if o.bandHz != 0 && o.bandHz < 1000 {
+		return nil, fmt.Errorf("-band: %d Hz is too low (want 0 for the full band, or at least 1000)", o.bandHz)
 	}
 	// Duplicates would run every case for a repeated value again and, worse,
 	// double it in the summary (which counts programs per row), so

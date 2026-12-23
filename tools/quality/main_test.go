@@ -164,6 +164,20 @@ func TestParseFlagsRejectsIllegalBitrate(t *testing.T) {
 	}
 }
 
+// TestParseFlagsBand: -band is 0 or a limit in Hz; a value typed in kHz, which
+// would leave the scorers nearly silent files, and a negative one are refused.
+func TestParseFlagsBand(t *testing.T) {
+	for _, c := range []struct {
+		band string
+		ok   bool
+	}{{"0", true}, {"1000", true}, {"999", false}, {"-1", false}} {
+		_, err := parseFlags([]string{"-band=" + c.band})
+		if (err == nil) != c.ok || (err != nil && !strings.Contains(err.Error(), "-band: ")) {
+			t.Errorf("-band=%s: error %v, want accepted %v", c.band, err, c.ok)
+		}
+	}
+}
+
 // TestParseFlagsReference pins the -reference value set, its default (auto),
 // and the -lame conflict. Single-token -flag=value form, as in gridArgs, to
 // keep bare "-flag" literals from tripping goconst.

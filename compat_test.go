@@ -241,10 +241,10 @@ var (
 // countMSFrames walks stream as consecutive MPEG-1 Layer III frames and
 // returns how many carry mode==1 (joint stereo) and mode_extension==2 (M/S
 // on, intensity stereo off): the exact header bits encoder.go's codeFrame
-// writes when msDecide selects M/S for a frame (internal/enc/encoder.go's
-// mode, modeExt assignment). Used to confirm the "identical" M/S compat
-// program actually produced M/S-coded frames rather than the base L/R grid
-// this package's encoder always falls back to.
+// writes when msDecide selects M/S for a frame; an L/R frame has mode 1 with
+// mode_extension 0 (internal/enc/encoder.go). Used to confirm the "identical"
+// M/S compat program actually produced M/S-coded frames rather than the base
+// L/R grid this package's encoder always falls back to.
 func countMSFrames(t *testing.T, stream []byte) int {
 	t.Helper()
 

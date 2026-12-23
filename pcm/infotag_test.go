@@ -45,6 +45,53 @@ func TestInfoFrameHeaderDecodes(t *testing.T) {
 	}
 }
 
+// TestStreamHeaderModeConstant requires one mode in every header of a stream,
+// the Info tag frame included: 01 (joint stereo) for stereo, where only
+// mode_extension tells M/S frames (10) from L/R ones (00), and 11 for mono.
+// Decoders that compare neighboring headers skip frames where the mode changes
+// (TestGaplessCompatFfmpegModeSwitch).
+func TestStreamHeaderModeConstant(t *testing.T) {
+	const n = 40 * mp3.FrameSize
+	cases := []struct {
+		name     string
+		channels int
+		pcm      []byte
+		mode     byte
+	}{
+		{"stereo", 2, switchingStereoS16(n), 1},
+		{"mono", 1, genSineS16(n, 1, 1000, 44100), 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := EncodeInterleaved(&buf, Config{SampleRate: 44100, Channels: tc.channels, Bitrate: 128000}, tc.pcm); err != nil {
+				t.Fatalf("EncodeInterleaved: %v", err)
+			}
+			stream := buf.Bytes()
+			var byExt [4]int
+			for frame, pos := range frameOffsets(t, stream) {
+				b3 := stream[pos+3]
+				if mode := b3 >> 6; mode != tc.mode {
+					t.Errorf("frame %d: mode = %02b, want %02b", frame, mode, tc.mode)
+				}
+				if frame > 0 { // frame 0 is the tag
+					byExt[b3>>4&3]++
+				}
+			}
+			lr, ms := byExt[0], byExt[2]
+			if byExt[1] != 0 || byExt[3] != 0 {
+				t.Errorf("frames by mode_extension = %v, want intensity stereo never on", byExt)
+			}
+			if lr == 0 {
+				t.Error("no frame with mode_extension 00")
+			}
+			if wantMS := tc.channels == 2; (ms > 0) != wantMS {
+				t.Errorf("%d M/S frames, want some: %v", ms, wantMS)
+			}
+		})
+	}
+}
+
 // TestBuildInfoFrameParses round-trips the write side through the parse side:
 // a frame built with known fields must be detected as an Info tag with those
 // exact frames/bytes, and its LAME extension must yield back the delay/padding.

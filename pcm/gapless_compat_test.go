@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mp3 "github.com/tphakala/go-mp3"
+	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
 // compatCmdTimeout bounds each external decoder invocation so a hung ffmpeg or
@@ -244,6 +245,51 @@ func chirpBurstS16(nPerCh, sampleRate int) []byte {
 		binary.LittleEndian.PutUint16(out[4*i+2:], uint16(int16(r*32767)))
 	}
 	return out
+}
+
+// switchingStereoS16 returns nPerCh interleaved stereo S16 samples of noise
+// that is identical in both channels for two frames, then on the left channel
+// alone for two, and so on: the encoder switches between M/S and L/R frames all
+// along the stream, and the first audio frame is M/S and the second L/R.
+func switchingStereoS16(nPerCh int) []byte {
+	out := make([]byte, 4*nPerCh)
+	for i, v := range testsignal.IdenticalNoise(nPerCh) {
+		s := uint16(int16(v * 32767))
+		binary.LittleEndian.PutUint16(out[4*i:], s)
+		if i/mp3.FrameSize/2%2 == 0 {
+			binary.LittleEndian.PutUint16(out[4*i+2:], s)
+		}
+	}
+	return out
+}
+
+// TestGaplessCompatFfmpegModeSwitch: ffmpeg must decode every frame of a stream
+// that switches between M/S and L/R frames from its start. It drops leading
+// frames until neighboring headers agree, and a change of the mode field is a
+// disagreement. How much of the encoder delay ffmpeg trims from a stream
+// without a tag depends on its version, but it is less than one frame.
+func TestGaplessCompatFfmpegModeSwitch(t *testing.T) {
+	ffmpeg := requirePCMCompatBinary(t, "ffmpeg")
+
+	const n = 40 * mp3.FrameSize
+	src := switchingStereoS16(n)
+	dir := t.TempDir()
+	cfg := Config{SampleRate: 44100, Channels: 2, Bitrate: 128000}
+
+	path := filepath.Join(dir, "tagged.mp3")
+	writeEncoded(t, path, cfg, src)
+	if got, _ := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2); got != n {
+		t.Errorf("tagged stream: ffmpeg decoded %d samples/ch, want %d", got, n)
+	}
+
+	cfg.OmitGaplessTag = true
+	path = filepath.Join(dir, "tagless.mp3")
+	raw := writeEncoded(t, path, cfg, src)
+	frames := len(frameOffsets(t, raw))
+	if got, _ := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2); got <= (frames-1)*mp3.FrameSize {
+		t.Errorf("tagless stream: ffmpeg decoded %d samples/ch of %d frames, want more than %d",
+			got, frames, (frames-1)*mp3.FrameSize)
+	}
 }
 
 // TestGaplessCompatFfmpegSampleMatch: go-mp3's decode of its own gapless-tagged

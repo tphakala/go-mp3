@@ -700,6 +700,8 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // The hashes are now the batch outer loop's, which every row has produced
 // since that loop was added; the re-freezes above were made on the one-band
 // search it replaced.
+// Rows that hold L/R frames were re-frozen once more when those frames took
+// mode 01 with mode_extension 00; no other bit of the streams changed.
 
 // mono320GoldenSHA is the 48 kHz mono 320 kbps golden stream.
 // TestEncodeGolden and TestEncodeGoldenForcedLR freeze the same hash for it.
@@ -752,14 +754,14 @@ func TestEncodeGolden(t *testing.T) {
 		correlated           bool // identical channels (L==R): forces M/S on every frame
 		wantHex              string
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "fe4192e9d401b8a661879076907cb056e0efb13c65ffb83bf5fbb409efae97a7"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "264c6bdee53e97164199d22960c13c4820d6535fd3299a130e3eb0032a1f6fa6"},
 		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA},
 		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "ec6e6c39de34a1ac5513054fb454eef4a0bad8198ff76d9f7aeef8428a49dd13"},
 		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "f3d4bbd763a0a4b033b2a6c9414128c4108302df7848acf241464c8738c4b3c3"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "c80418c860238e79570ead61e27b145f4e9c44048e87e356a200508b20a172bc"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "0e4557e71ae9063b5cbb86ced92872ce08e257de305dfa913381afa4dcbde341"},
 	}
 
 	for _, c := range cases {
@@ -827,9 +829,8 @@ func stereoProgram(n int, kind string) [][2][]float32 {
 
 // countModes walks the encoded stream frame by frame using the internal
 // header helpers: it reads each frame's length from the header (byte 2's
-// bitrate_index/sampling_frequency/padding) and counts mode/mode_extension
-// (byte 3). M/S frames are mode 01 with mode_extension 10; L/R frames are
-// mode 00.
+// bitrate_index/sampling_frequency/padding) and counts mode_extension (byte 3):
+// 10 for M/S frames, 00 for L/R ones. Both have mode 01 (joint stereo).
 func countModes(t *testing.T, dst []byte) (ms, lr int) {
 	t.Helper()
 	for i := 0; i+4 <= len(dst); {
@@ -845,8 +846,10 @@ func countModes(t *testing.T, dst []byte) (ms, lr int) {
 		switch {
 		case mode == 1 && modeExt == 2:
 			ms++
-		case mode == 0:
+		case mode == 1 && modeExt == 0:
 			lr++
+		default:
+			t.Fatalf("countModes: mode %02b, mode_extension %02b at offset %d", mode, modeExt, i)
 		}
 		n := frameLength(bitrateIndex, srIndex, padding)
 		if n <= 0 {
@@ -859,8 +862,8 @@ func countModes(t *testing.T, dst []byte) (ms, lr int) {
 
 func TestEncoderMsSelection(t *testing.T) {
 	// Identical channels: every audio frame must be M/S (parse the
-	// headers: mode 01, mode_extension 10). Hard-panned: every frame L/R
-	// (mode 00). Mono config: byte-identical to the pre-M/S encoder is
+	// headers: mode_extension 10). Hard-panned: every frame L/R
+	// (mode_extension 00). Mono config: byte-identical to the pre-M/S encoder is
 	// covered by the unchanged mono goldens.
 	for _, tc := range []struct {
 		kind   string

@@ -159,16 +159,10 @@ func validateFrameHeaders(t *testing.T, stream []byte, wantSampleRate, wantKbps,
 			if mode != 3 {
 				t.Fatalf("frame %d: mode = %d, want 3 (mono)", frames, mode)
 			}
-		case mode == 1:
-			if modeExt != 2 {
-				t.Fatalf("frame %d: mode 1 (joint stereo), mode_extension = %d, want 2 (M/S on, intensity off: this encoder never emits intensity)", frames, modeExt)
-			}
-		case mode == 0:
-			if modeExt != 0 {
-				t.Fatalf("frame %d: mode 0 (L/R stereo), mode_extension = %d, want 0", frames, modeExt)
-			}
-		default:
-			t.Fatalf("frame %d: mode = %d, want 0 or 1 for a stereo stream", frames, mode)
+		case mode != 1:
+			t.Fatalf("frame %d: mode = %d, want 1 (joint stereo) for a stereo stream", frames, mode)
+		case modeExt != 0 && modeExt != 2:
+			t.Fatalf("frame %d: mode_extension = %d, want 0 (L/R) or 2 (M/S): this encoder never emits intensity", frames, modeExt)
 		}
 
 		frameBytes := hdrFrameBytes(h, 0) + hdrPadding(h)
@@ -520,7 +514,7 @@ var gridSampleRates = [3]int{44100, 48000, 32000}
 var gridBitratesKbps = []int{32, 128, 320}
 
 var gridModes = []gridMode{
-	{0, 2}, // stereo
+	{1, 2}, // joint stereo
 	{3, 1}, // single_channel
 }
 
@@ -578,7 +572,7 @@ func TestEncFrameStructuralGrid(t *testing.T) {
 	for kbps, idx := range kbpsToIndex {
 		t.Run(fmt.Sprintf("sweep_44100_stereo_kbps%d", kbps), func(t *testing.T) {
 			t.Parallel()
-			runStructuralGrid(t, 0, idx, kbps, 0, 2, 20)
+			runStructuralGrid(t, 0, idx, kbps, 1, 2, 20)
 		})
 	}
 }

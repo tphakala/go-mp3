@@ -240,9 +240,9 @@ func granuleBudgetBits(bitrateIndex, srIndex, padding, nch int) int {
 // always 0xFB for this scope, regardless of the arguments.
 //
 // bitrateIndex: 1..14 for {32,40,48,56,64,80,96,112,128,160,192,224,256,320}
-// kbps. srIndex: 0=44100, 1=48000, 2=32000. mode: 0 (stereo) or 3
-// (single_channel). modeExt: mode_extension, 0 unless mode is joint stereo
-// (1); 2 selects M/S with intensity stereo off.
+// kbps. srIndex: 0=44100, 1=48000, 2=32000. mode: 1 (joint
+// stereo) or 3 (single_channel). modeExt: mode_extension, 0 for L/R and mono;
+// 2 selects M/S with intensity stereo off.
 func frameHeader(bitrateIndex, srIndex, padding, mode, modeExt int) [4]byte {
 	return [4]byte{
 		0xFF,
@@ -585,7 +585,7 @@ func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes 
 		}
 	}
 
-	mode := 0
+	mode := 1
 	if nch == 1 {
 		mode = 3
 	}
@@ -632,7 +632,7 @@ func AppendFrameShortPinSG(dst []byte, bitrateIndex, srIndex, nch int, blockType
 		}
 	}
 
-	mode := 0
+	mode := 1
 	if nch == 1 {
 		mode = 3
 	}

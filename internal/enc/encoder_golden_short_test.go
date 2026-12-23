@@ -154,17 +154,17 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		need    shortPathShape
 	}{
 		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}, shortShapesProgram(),
-			"421e796cd9f44d01a39ba190404d94157172826bd5adb4248eef8a8d809e3600", shortPathShape{mixed: 1, msShort: 1}},
+			"e8e0e298bc89daead5c293b022cac8a27860fca3f99818e075aafe552ccdd6e3", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, shortShapesProgram(),
-			"e3720fb7bf283fd344d9cde85f9c69405891158855dfcb8129e719ba37b59a2f", shortPathShape{mixed: 1, msShort: 1}},
+			"36e4fcfe1172bce4d00a399b5ea998e62a7bed8efe11eb092f69de70c27167e4", shortPathShape{mixed: 1, msShort: 1}},
 		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64}, shortShapesProgram(),
-			"516545f9602491114a37270d5bbcb75ce1250bd4a421ce59fba533a0e82b3845", shortPathShape{mixed: 1, msShort: 1}},
+			"f2b69c6c9c6a44df24e5ccda42588b91fa2998cd3e6a89a22c939a54b9876056", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320}, clickTrainProgram(2, 8),
-			"6d3eeba49aa9741a1f0050b7be464c664321fff545cccda76855217fb8b6d71f", shortPathShape{msShort: 1}},
+			"44ad4c0fae45a42fe0caa611d557b242feabb4107b0a5888691762d72fa01409", shortPathShape{msShort: 1}},
 		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320}, clickTrainProgram(1, 8),
 			"34397c3378ce2e69041a3f5e9ef6b36492ad62b78582ec6c068e03f4147f0d6f", shortPathShape{keptSsg: 1}},
 		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, transientProgram(2, 8),
-			"91ca9a319a8f35c9759aa300bbac6a6958720e79ec8be85782c355a4fd6c3425", shortPathShape{msShort: 1}},
+			"6827876afaa5a919329403c016e6490f05819392a360e5701c1b6bb823418e11", shortPathShape{msShort: 1}},
 		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64}, transientProgram(1, 8),
 			"30490be2acbf7899a9c15fc11d14fa24488925d65d44bdd1cf63e0e820ff3e26", shortPathShape{}},
 	}

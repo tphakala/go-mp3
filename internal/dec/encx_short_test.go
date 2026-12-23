@@ -492,9 +492,8 @@ func ldexpQ2Pin(y float64, expQ2 int) float64 {
 // nLongSfb == 0). scalefacScale, preflag, and the granule's own scf[] are
 // all 0 here (buildShortFrameSG/AppendFrameShortPinSG never set them), so
 // iscf's only nonzero contribution for a pure short granule-channel is the
-// subblock_gain term itself: msAdj is also always 0 for these frames (mode
-// is always single_channel or plain stereo, never joint stereo, so
-// hdrIsMsStereo is always false).
+// subblock_gain term itself: msAdj is also always 0 for these frames
+// (mode_extension is always 0, so hdrIsMsStereo is always false).
 func expectScfForSubblockGain(gg int, sg [3]int, i int) float32 {
 	gainExp := gg + bitsDequantizerOut*4 - 210
 	gain := ldexpQ2Pin(float64(1<<(maxScfi/4)), maxScfi-gainExp)

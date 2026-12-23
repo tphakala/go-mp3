@@ -125,6 +125,30 @@ func TestQuantLinesParity(t *testing.T) {
 	}
 }
 
+// TestLinesBounds requires a panic, on every build, for an input shorter than the
+// output, whose array goes on after it.
+func TestLinesBounds(t *testing.T) {
+	lines := func(n int) []float32 { return make([]float32, n, 8) }
+	for _, n := range []int{5, 6} { // quantizeLinesGo takes the odd length
+		for _, tc := range []struct {
+			name string
+			call func(short int)
+		}{
+			{"quantizeLines, y", func(short int) { quantizeLines(make([]int32, n), lines(n-short), lines(n), 1) }},
+			{"quantizeLines, sgn", func(short int) { quantizeLines(make([]int32, n), lines(n), lines(n-short), 1) }},
+			{"absPow34", func(short int) { absPow34(lines(n), lines(n-short)) }},
+			{"scaleLines", func(short int) { scaleLines(lines(n), lines(n-short), 1) }},
+		} {
+			if panics(func() { tc.call(0) }) {
+				t.Errorf("%s: %d lines refused", tc.name, n)
+			}
+			if !panics(func() { tc.call(1) }) {
+				t.Errorf("%s: %d lines from %d", tc.name, n, n-1)
+			}
+		}
+	}
+}
+
 func FuzzQuantLinesParity(f *testing.F) {
 	f.Add(uint64(1), uint16(575), uint16(0), math.Float32bits(1))
 	f.Add(uint64(2), uint16(3), uint16(9), math.Float32bits(0.37))

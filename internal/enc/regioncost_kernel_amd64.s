@@ -26,7 +26,7 @@ band:
 	JGE  store
 
 pair:
-	MOVWLZX (SI)(DX*2), AX
+	MOVBLZX (SI)(DX*2), AX // the low byte, as prefixCostsGo takes it
 	SHLL $5, AX
 	VPADDW (R8)(AX*1), Y0, Y0
 	INCQ DX

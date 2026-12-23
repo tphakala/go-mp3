@@ -54,11 +54,6 @@ func TestLoopSpectrumCheckPanics(t *testing.T) {
 		b[i] = a[i]
 	}
 	lay := &layoutLong[0]
-	panics := func(f func()) (p bool) {
-		defer func() { p = recover() != nil }()
-		f()
-		return false
-	}
 	ls := new(loopSpectrum)
 	ls.reset(&a, lay)
 	var gc granuleCoding

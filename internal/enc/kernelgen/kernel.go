@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -114,6 +115,7 @@ func (k *kernel) load(param string, off, step int) *node {
 
 // load4 is param[off+i + j*stride] for i in 0..3.
 func (k *kernel) load4(param string, off, stride int) (r [4]*node) {
+	k.checkStride(stride)
 	l := k.push(&node{op: opLoad4, ref: k.ref(param, off, stride)})
 	for i := range r {
 		r[i] = k.push(&node{op: opPart, args: []*node{l}, part: i})
@@ -126,9 +128,28 @@ func (k *kernel) store(param string, off int, v *node) {
 	k.push(&node{op: opStore, args: []*node{v}, ref: k.ref(param, off, 1)})
 }
 
-// store4 writes v[i] to param[off+i + j*stride].
+// store4 writes v[i] to param[off+i + j*stride]. It panics unless v holds four
+// different values: the assembly forms transpose them in a register each.
 func (k *kernel) store4(param string, off, stride int, v []*node) {
+	k.checkStride(stride)
+	for i, a := range v {
+		if slices.Contains(v[:i], a) {
+			panic(k.name + ": store4 of the same value twice")
+		}
+	}
+	if len(v) != 4 {
+		panic(fmt.Sprintf("%s: store4 of %d values", k.name, len(v)))
+	}
 	k.push(&node{op: opStore4, args: v, ref: k.ref(param, off, stride)})
+}
+
+// checkStride panics on a stride below 4, which load4 and store4 do not support:
+// groups 1 to 3 elements apart overlap, and stored that way the assembly forms may
+// leave other values than the Go form. repeat4 marks a table and is no stride.
+func (k *kernel) checkStride(stride int) {
+	if stride < 4 || stride == repeat4 {
+		panic(fmt.Sprintf("%s: groups of four with stride %d", k.name, stride))
+	}
 }
 
 func (k *kernel) reverse(a *node) *node { return k.push(&node{op: opReverse, args: []*node{a}}) }

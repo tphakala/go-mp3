@@ -97,7 +97,7 @@ var (
 // negative and step is positive and finite; the kernels are required to agree
 // with this code on such input only.
 func quantizeLinesGo(dst []int32, y, sgn []float32, step float32) (unsure bool) {
-	y, sgn = y[:len(dst)], sgn[:len(dst)]
+	y, sgn = y[:len(dst):len(y)], sgn[:len(dst):len(sgn)] // panics on a shorter one, as the kernels' callers do
 	for i := range dst {
 		s := min(float32(y[i]*step)+quantHi, quantTop)
 		t := float32(s + roundBase)

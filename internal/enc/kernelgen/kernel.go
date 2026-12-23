@@ -143,9 +143,9 @@ func (k *kernel) store4(param string, off, stride int, v []*node) {
 	k.push(&node{op: opStore4, args: v, ref: k.ref(param, off, stride)})
 }
 
-// checkStride panics on a stride load4 and store4 do not take: below 4 the stored
-// groups overlap, and the assembly forms, which write several at a time, leave other
-// values there than the Go form; repeat4 marks a table and is no stride.
+// checkStride panics on a stride below 4, which load4 and store4 do not support:
+// groups 1 to 3 elements apart overlap, and stored that way the assembly forms may
+// leave other values than the Go form. repeat4 marks a table and is no stride.
 func (k *kernel) checkStride(stride int) {
 	if stride < 4 || stride == repeat4 {
 		panic(fmt.Sprintf("%s: groups of four with stride %d", k.name, stride))

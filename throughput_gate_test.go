@@ -24,12 +24,12 @@ import (
 // rounded down, so the encoder keeps a 2x margin on a slow runner. Measured
 // over 4 CI runs in December 2026 (slowest and median, 12 s of audio):
 //
-//	program      amd64          arm64
-//	tonal         424x   486x    298x   300x
-//	tone+noise    225x   260x    180x   180x
-//	transient     268x   320x    210x   211x
-//	noise 32k     202x   239x    160x   161x
-//	pink mono     364x   426x    315x   316x
+//	program     amd64          arm64
+//	tonal       423.9x 485.9x  297.7x 300.2x
+//	tone+noise  224.9x 259.8x  179.8x 180.0x
+//	transient   267.5x 319.8x  209.6x 211.0x
+//	noise 32k   202.3x 238.6x  160.1x 161.3x
+//	pink mono   364.4x 426.2x  315.3x 316.3x
 //
 // Slower hardware can run below a floor without anything being wrong. When a
 // change moves the encoder's speed on purpose, take new factors from the CI

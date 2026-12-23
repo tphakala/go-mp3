@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -127,9 +128,18 @@ func (k *kernel) store(param string, off int, v *node) {
 	k.push(&node{op: opStore, args: []*node{v}, ref: k.ref(param, off, 1)})
 }
 
-// store4 writes v[i] to param[off+i + j*stride].
+// store4 writes v[i] to param[off+i + j*stride]. It panics unless v holds four
+// different values: the assembly forms transpose them in a register each.
 func (k *kernel) store4(param string, off, stride int, v []*node) {
 	k.checkStride(stride)
+	for i, a := range v {
+		if slices.Contains(v[:i], a) {
+			panic(k.name + ": store4 of the same value twice")
+		}
+	}
+	if len(v) != 4 {
+		panic(fmt.Sprintf("%s: store4 of %d values", k.name, len(v)))
+	}
 	k.push(&node{op: opStore4, args: v, ref: k.ref(param, off, stride)})
 }
 

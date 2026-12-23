@@ -81,6 +81,29 @@ func TestGroupsOfFourRefuseStride(t *testing.T) {
 	}
 }
 
+// TestStore4TakesFourDifferentValues requires store4 to refuse any other list:
+// the assembly forms transpose the values in four registers of their own.
+func TestStore4TakesFourDifferentValues(t *testing.T) {
+	k := newKernel("test", 16, arr("in", 64), arr("out", 64))
+	v := k.load4("in", 0, 4)
+	a, b, c, d := v[0], v[1], v[2], v[3]
+	for _, tc := range []struct {
+		name    string
+		values  []*node
+		refused bool
+	}{
+		{"four", []*node{a, b, c, d}, false},
+		{"three", []*node{a, b, c}, true},
+		{"five", []*node{a, b, c, d, k.sqrt(a)}, true},
+		{"first and last the same", []*node{a, b, c, a}, true},
+		{"neighbors the same", []*node{a, b, b, c}, true},
+	} {
+		if got := refuses(func() { k.store4("out", 0, 4, tc.values) }); got != tc.refused {
+			t.Errorf("%s: refused = %v, want %v", tc.name, got, tc.refused)
+		}
+	}
+}
+
 // refuses reports whether build panics.
 func refuses(build func()) (refused bool) {
 	defer func() { refused = recover() != nil }()

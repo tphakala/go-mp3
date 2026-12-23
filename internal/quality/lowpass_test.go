@@ -37,36 +37,40 @@ func TestLowPassTones(t *testing.T) {
 		for i := lowPassHalf; i < len(x)-lowPassHalf; i++ {
 			worst = max(worst, math.Abs(got[i]-want[i])/amp)
 		}
-		if worst > limit {
+		if !(worst <= limit) { // a NaN fails too
 			t.Errorf("%g Hz at %d Hz (kept %v): off by %g of the amplitude, want at most %g", c.freq, c.rate, c.kept, worst, limit)
 		}
 	}
 }
 
 // TestLowPassImpulse: the response is symmetric about the impulse, also across
-// a transform block's border, the other channel stays silent, and the input is
-// left alone.
+// a transform block's border, and complete in a short last block. A silent
+// channel after it stays silent, and the input is left alone.
 func TestLowPassImpulse(t *testing.T) {
-	const n, at = 5000, lowPassStep - 1
-	ch := [][]float64{make([]float64, n), make([]float64, n)}
-	ch[1][at] = 1
-	got := LowPass(ch, 48000, 12000)
-	if len(got) != 2 || len(got[0]) != n || len(got[1]) != n {
-		t.Fatalf("%d channels, want 2 of %d samples", len(got), n)
-	}
-	if ch[1][at] != 1 || ch[1][at+1] != 0 {
-		t.Error("the input was changed")
-	}
-	for i, v := range got[1] {
+	for _, c := range []struct{ n, at int }{
+		{5000, lowPassStep - 1},
+		{lowPassStep + 200, lowPassStep + 100},
+	} {
+		ch := [][]float64{make([]float64, c.n), make([]float64, c.n)}
+		ch[0][c.at] = 1
+		got := LowPass(ch, 48000, 12000)
+		if len(got) != 2 || len(got[0]) != c.n || len(got[1]) != c.n {
+			t.Fatalf("%d channels, want 2 of %d samples", len(got), c.n)
+		}
+		if ch[0][c.at] != 1 || ch[0][c.at+1] != 0 {
+			t.Error("the input was changed")
+		}
 		// A quarter of the sample rate passes half of the band.
-		if i == at && math.Abs(v-0.5) > 1e-4 {
-			t.Errorf("impulse centre %g, want 0.5", v)
+		if v := got[0][c.at]; !(math.Abs(v-0.5) <= 1e-4) {
+			t.Errorf("impulse at %d of %d: centre %g, want 0.5", c.at, c.n, v)
 		}
-		if mirror := 2*at - i; mirror >= 0 && math.Abs(v-got[1][mirror]) > 1e-12 {
-			t.Fatalf("sample %d is %g and its mirror %g", i, v, got[1][mirror])
-		}
-		if got[0][i] != 0 {
-			t.Fatalf("silent channel holds %g at %d", got[0][i], i)
+		for i, v := range got[0] {
+			if mirror := 2*c.at - i; mirror >= 0 && mirror < c.n && !(math.Abs(v-got[0][mirror]) <= 1e-12) {
+				t.Fatalf("impulse at %d of %d: sample %d is %g and its mirror %g", c.at, c.n, i, v, got[0][mirror])
+			}
+			if got[1][i] != 0 {
+				t.Fatalf("impulse at %d of %d: silent channel holds %g at %d", c.at, c.n, got[1][i], i)
+			}
 		}
 	}
 }
@@ -83,16 +87,20 @@ func TestLowPassUnchanged(t *testing.T) {
 	}
 }
 
-// TestLowPassShort: an input shorter than the filter, or empty, keeps its shape.
+// TestLowPassShort: an input shorter than the filter, or empty, keeps its shape
+// and is filtered as any other.
 func TestLowPassShort(t *testing.T) {
 	for _, n := range []int{0, 1, 100} {
-		x := genTone(n, 48000, 23000, 0.5)
-		got := LowPass([][]float64{x}, 48000, 20000)
+		x := make([]float64, n)
+		if n > 0 {
+			x[0] = 1
+		}
+		got := LowPass([][]float64{x}, 48000, 12000)
 		if len(got) != 1 || len(got[0]) != n {
 			t.Fatalf("%d samples: got %d channels", n, len(got))
 		}
-		if n > 1 && slices.Equal(got[0], x) { // sample 0 of the tone is 0
-			t.Errorf("%d samples: not filtered", n)
+		if n > 0 && !(math.Abs(got[0][0]-0.5) <= 1e-4) {
+			t.Errorf("%d samples: impulse came back as %g, want 0.5", n, got[0][0])
 		}
 	}
 	if got := LowPass(nil, 48000, 20000); len(got) != 0 {

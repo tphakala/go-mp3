@@ -77,10 +77,8 @@ func stepQ(q int) float64 {
 // gg: TestEncoderRoundTripSNR measured a flat ~6dB SNR ceiling across
 // every bitrate and sample rate before this fix (exactly what a systematic
 // half-amplitude reconstruction predicts: 20*log10(2) = 6.02dB), jumping to
-// 30-78dB after it (see TestEncoderRoundTripSNR's doc comment,
-// internal/dec/encx_roundtrip_test.go, for the full measured ranges). This
-// mirrors PCMScale and mdctScale (filterbank.go, mdct.go): a value the ISO
-// formula alone predicts incorrectly, because
+// 30-78dB after it. This mirrors PCMScale and mdctScale (filterbank.go,
+// mdct.go): a value the ISO formula alone predicts incorrectly, because
 // minimp3's internal fixed-point conventions don't match the textbook
 // convention exponent-for-exponent, and only an end-to-end round trip
 // against the real decoder can catch it. See PCMScale's doc comment for

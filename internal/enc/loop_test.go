@@ -338,13 +338,15 @@ func TestOuterLoopShortSubblockGainIntegrated(t *testing.T) {
 		t.Fatalf("test setup: layoutShort[0].win[%d] = %d, want window 1", w, lay.win[w])
 	}
 
+	// The float64 conversions keep the products from fusing into the sums on
+	// arm64, so every architecture codes the same input.
 	seed := uint64(31)
 	var xr [576]float64
 	for i := range aw {
-		xr[as+i] = 8000000 + testsignal.LCG(&seed)*1000000
+		xr[as+i] = 8000000 + float64(testsignal.LCG(&seed)*1000000)
 	}
 	for i := range ww {
-		xr[ws+i] = 50 + testsignal.LCG(&seed)*100
+		xr[ws+i] = 50 + float64(testsignal.LCG(&seed)*100)
 	}
 
 	var xmin [39]float64

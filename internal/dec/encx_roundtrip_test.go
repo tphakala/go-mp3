@@ -338,15 +338,6 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 
 // roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate,
 // tightened to 3dB below the measured minimum across the whole grid (every
-// sample rate, both channel modes) for that bitrate, after the brief's
-// initial pre-measurement floors (12/25/35/45/55 dB at 32/64/128/192/320
-// kbps) went green. See TestEncoderRoundTripSNR's doc comment for the full
-// measured ranges these were tightened against, and for Phase 4 increment
-// 4 Task 5's re-measurement (which left every value here unchanged). These
-// remain do-not-regress backstops against constant-SMR flat quantization
-// (Phase 3 has no psychoacoustic model), not quality claims.
-// roundTripSNRFloorsDB are the do-not-regress SNR floors per bitrate,
-// tightened to 3dB below the measured minimum across the whole grid (every
 // sample rate, both channel modes) for that bitrate. These are perceptual-
 // reservoir backstops, not quality claims: the psychoacoustic escalation is
 // checked per granule-channel by internal/enc's TestEscalationKeepsBestCoding
@@ -374,11 +365,6 @@ func TestEncoderDrainCompleteness(t *testing.T) {
 // within 0.1dB of the pre-reservoir values): those bitrates already had
 // enough budget that the escalation rarely needs to trade SNR for
 // masking-contract compliance.
-//
-// Measured values (this comment; floors above are 3dB below the minimum
-// observed per bitrate): 32kbps 21.77-45.22dB, 64kbps 46.63-65.58dB (44.1kHz
-// spot check only), 128kbps 68.26-78.23dB, 192kbps 78.23-78.29dB (44.1kHz
-// spot check only), 320kbps 77.29-78.37dB.
 var roundTripSNRFloorsDB = map[int]float64{
 	32:  18.77, // measured min 21.77dB (48kHz stereo), max 45.22dB (32kHz mono)
 	64:  43.63, // measured min 46.63dB (44.1kHz stereo), max 65.58dB (44.1kHz mono); 44.1kHz-only spot check
@@ -399,50 +385,9 @@ var roundTripSNRFloorsDB = map[int]float64{
 // were only correct at the one measurement point would misalign every
 // other case's comparison and collapse its SNR well below the floor.
 //
-// Measured values (this comment; floors above are 3dB below the minimum
-// observed per bitrate): 32kbps 29.89-56.06dB, 64kbps 54.22-75.32dB (44.1kHz
-// spot check only), 128kbps 74.89-78.30dB, 192kbps 78.29-78.37dB (44.1kHz
-// spot check only), 320kbps 77.29-78.37dB. Mono consistently lands at the
-// high end (no inter-channel content to lose) and 32kbps stereo at the low
-// end (the tightest bit budget). These SNR levels reflect a real bug fix
-// this gate discovered: internal/enc/quantize.go's invStep originally used
-// the textbook ISO annex C.1.5.4 constant 210, but this project's decoder
-// (a faithful minimp3 port, internal/dec/scalefactors.go) actually
-// dequantizes against 214 (globalGain - 4 - 210, the -4 from minimp3's own
-// bitsDequantizerOut convention), a mismatch that silently halved every
-// reconstructed sample's amplitude and capped SNR at a flat ~6dB regardless
-// of bitrate; see quantGainBase's doc comment in quantize.go for the full
-// derivation. Even after the fix, constant-SMR flat quantization (Phase 3
-// has no psychoacoustic model yet) keeps these numbers well below what a
-// perceptually-shaped encoder would reach; they are regression backstops
-// for this phase, not quality claims.
-//
-// Re-measured in Phase 4 increment 4 Task 5, after wiring the
-// psychoacoustic model and outer loop into codeFrame (the perceptual
-// switch): the full grid above came back BYTE-FOR-BYTE identical to these
-// pre-Task-5 numbers, to the two decimal places logged here. This is not
-// a sign the wiring is inert: TestOuterLoopPipelineContract and
-// TestEncoderScfsiSaves (below) independently confirm real, nonzero
-// per-band amplification and scfsi sharing on this exact program, and
-// TestEncodeGolden's re-frozen hashes confirm the emitted bytes changed.
-// Rather, buildMultiTone at these bitrates only pushes a handful of
-// granule-channels' bands over their psychoacoustic threshold (measured:
-// 1 of 80 at 320kbps mono; TestOuterLoopPipelineContract's doc comment has
-// the detail), and the outer loop operates under a FIXED total bit
-// budget, so redistributing precision toward those few violating bands
-// necessarily takes bits from elsewhere; the net effect on this coarse,
-// unweighted, whole-stream SNR metric is a wash, not an improvement or a
-// regression. A perceptual quality metric (Increment 1's ViSQOL-class
-// harness, not this SNR gate) is the right tool to see the shaping's
-// actual effect; this gate's job is only to catch a gross regression
-// (e.g. a broken calibration silently reverting to near-flat noise or
-// worse), which re-measuring confirms it still does. Per the brief's hard
-// bounds versus the pre-Task-5 floors (74.2/75.2/71.8/51.2/26.8 dB at
-// 320/192/128/64/32 kbps): 320 and 192 kbps stayed exactly at their
-// floors, comfortably above the 71.2/72.2 dB non-regression lines; 128/64/
-// 32 kbps also stayed exactly at their floors, 0dB below (well inside the
-// 6dB allowance perceptual shaping is permitted to spend at low rates).
-// roundTripSNRFloorsDB's values above are therefore unchanged.
+// roundTripSNRFloorsDB's entries carry the ranges the floors were set from;
+// quantGainBase's doc comment (internal/enc/quantize.go) describes the
+// quantizer calibration bug this gate found.
 func TestEncoderRoundTripSNR(t *testing.T) {
 	type gridCase struct {
 		sampleRate, kbps, nch int

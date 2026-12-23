@@ -596,11 +596,13 @@ func TestEncShortSubblockGainIntegratedReadback(t *testing.T) {
 
 	var xr [2][2][576]float64
 	seed := uint64(31)
+	// The float64 conversions keep the products from fusing into the sums on
+	// arm64, as in the enc-side test.
 	for i := range anchorWidth {
-		xr[0][0][anchorStart+i] = 8000000 + testsignal.LCG(&seed)*1000000
+		xr[0][0][anchorStart+i] = 8000000 + float64(testsignal.LCG(&seed)*1000000)
 	}
 	for i := range wWidth {
-		xr[0][0][wStart+i] = 50 + testsignal.LCG(&seed)*100
+		xr[0][0][wStart+i] = 50 + float64(testsignal.LCG(&seed)*100)
 	}
 	seed2 := uint64(0xB19E)
 	xr[1][0] = buildShortXr(&seed2, 4096)

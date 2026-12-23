@@ -66,6 +66,10 @@ func TestCheckReportPath(t *testing.T) {
 			}
 		})
 	}
+	// Both reports may go to one device: neither overwrites the other there.
+	if err := checkReports(&options{out: os.DevNull, jsonOut: os.DevNull}); err != nil {
+		t.Errorf("checkReports with both reports on the null device: %v", err)
+	}
 
 	for path := range files {
 		if b, err := os.ReadFile(path); err != nil || string(b) != old {

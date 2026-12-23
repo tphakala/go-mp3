@@ -295,11 +295,15 @@ func TestRunUnwritableReportStopsBeforeGrid(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	in := func(name string) string { return filepath.Join(dir, name) }
-	// link leads to the new file d through a linked directory.
-	for name, target := range map[string]string{"self": ".", "link": "self/d"} {
+	// link leads to the new file d through a linked directory, alias to the
+	// existing file old.
+	for name, target := range map[string]string{"self": ".", "link": "self/d", "alias": "old"} {
 		if err := os.Symlink(target, in(name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(in("old"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	corpus := t.TempDir()
 	wav := filepath.Join(corpus, "a.wav")
@@ -318,7 +322,8 @@ func TestRunUnwritableReportStopsBeforeGrid(t *testing.T) {
 		{"-out is -work", []string{flagOut, in("b"), "-work", in("b")}, isDir},
 		{"-json is -score-cache", []string{flagJSON, in("c"), "-score-cache", in("c")}, isDir},
 		{"-json is a link to -out, both new", []string{flagOut, in("d"), flagJSON, in("link")}, "same file"},
-		{"-out is a case directory", []string{"-work", in("e"), flagOut, in("e/001-tone-click-44100-128")}, "case directory"},
+		{"-json is a link to -out, an existing file", []string{flagOut, in("old"), flagJSON, in("alias")}, "same file"},
+		{"-out is the second case's directory", []string{"-bitrates=128,192", "-jobs=1", "-work", in("e"), flagOut, in("e/002-tone-click-44100-192")}, "case directory"},
 		{"-out is a corpus file", []string{"-corpus", corpus, flagOut, wav}, "corpus file"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

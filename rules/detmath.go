@@ -8,7 +8,7 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 // PRODUCTION code. The encoder's byte output must be identical on amd64
 // and arm64 (a CI gate), and Go's math transcendentals are not cross-arch
 // bit-portable; the encode path must use the deterministic substitutes
-// instead: pexp2 (internal/enc/detmath.go), literal hex-float tables
+// instead: pexp2 and plog2 (internal/enc/detmath.go), literal hex-float tables
 // (fbtables.go, mdcttables.go, ffttables.go, detmathtables.go),
 // sqrt(x*sqrt(x)) for x^0.75, and Ldexp+pow2Quarter for 2^(q/4).
 //
@@ -57,5 +57,5 @@ func EncNoLibmTranscendentals(m dsl.Matcher) {
 	).
 		Where(m.File().PkgPath.Matches(`internal/enc$`) &&
 			!m.File().Name.Matches(`_test\.go$`)).
-		Report("internal/enc encode path must not call libm transcendentals (cross-arch bit-exact output rule): use pexp2 (detmath.go) or literal hex-float tables; the exact ops (Sqrt/Abs/Ldexp/Frexp/Floor/Trunc/Ceil/Mod/Copysign/... - see the rule doc) are allowed")
+		Report("internal/enc encode path must not call libm transcendentals (cross-arch bit-exact output rule): use pexp2 or plog2 (detmath.go) or literal hex-float tables; the exact ops (Sqrt/Abs/Ldexp/Frexp/Floor/Trunc/Ceil/Mod/Copysign/... - see the rule doc) are allowed")
 }

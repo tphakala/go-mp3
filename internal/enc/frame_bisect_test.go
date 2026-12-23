@@ -21,7 +21,7 @@ func recode(xr *[576]float64, gg int, lay *bandLayout, gc *granuleCoding) {
 // loop: the exact linear global_gain scan (gg++ from minGlobalGain until
 // ri.bits fits, else 255) followed by the spectral-truncation fallback. It is
 // the frozen oracle the production search (codeGranule, via
-// searchGlobalGainExact) is proven byte-identical against by
+// searchGainFrom) is proven byte-identical against by
 // TestCodeGranuleExactMatchesOracle, so a future refactor of the exact search
 // cannot silently drift. Keep this function frozen; it is the oracle, not a
 // second implementation to co-evolve.
@@ -185,7 +185,7 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 						want.blockType, got.blockType = blk.bt, blk.bt
 						want.sf, got.sf = st.sf, st.sf
 						codeGranuleLinear(&xr, budget, lay, &want)
-						codeGranule(&xr, budget, lay, &got, ls)
+						codeGranule(ls, budget, &got)
 
 						total++
 						// The coding is the same wherever the scan starts: only
@@ -218,7 +218,7 @@ func TestCodeGranuleExactMatchesOracle(t *testing.T) {
 	}
 }
 
-// exactScanStart returns the gain searchGlobalGainExact starts its scan at for
+// exactScanStart returns the gain codeGranule starts its scan at for
 // xr under sf and budget, using ls (which must be reset for xr and lay).
 func exactScanStart(ls *loopSpectrum, xr *[576]float64, sf *scfState, lay *bandLayout, budget int) int {
 	ls.setAmp(sf)

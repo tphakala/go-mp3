@@ -1,6 +1,9 @@
 package enc
 
-import mbits "math/bits"
+import (
+	mbits "math/bits"
+	"slices"
+)
 
 // This file holds what the bit counting knows about a quantized granule's
 // big-values pairs: the cost of a pair under every table (pairRows), the running
@@ -46,6 +49,9 @@ var pairMin = func() (m [256]uint8) {
 	}
 	return m
 }()
+
+// maxPairMin is the largest entry of pairMin.
+var maxPairMin = int(slices.Max(pairMin[:]))
 
 // nMagClasses is the number of magnitude classes magClassOf distinguishes.
 const nMagClasses = 29

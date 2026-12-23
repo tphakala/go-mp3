@@ -3,10 +3,10 @@ package enc
 import "math"
 
 // This file is the deterministic math kit: the only transcendental
-// function the encode path may use. pexp2 is built from IEEE-754 + and *
-// (every product feeding a + wrapped in float64() to block FMA fusion), the
-// exact operations Ldexp and Floor, and the fixed-order polynomial table in
-// detmathtables.go, so its results are bit-identical on every architecture.
+// functions the encode path may use. pexp2 and plog2 are built from IEEE-754
+// + and * (every product feeding a + wrapped in float64() to block FMA fusion),
+// the exact operations Ldexp, Frexp and Floor, and the fixed-order polynomial tables
+// in detmathtables.go, so their results are bit-identical on every architecture.
 // math.Log/Exp/Exp2/Pow and friends are NOT cross-arch bit-portable and are
 // banned from internal/enc production code by the EncNoLibmTranscendentals
 // ruleguard rule (rules/detmath.go); tests use them as references with stated
@@ -53,4 +53,20 @@ func pexp2(x float64) float64 {
 		p = float64(p*f) + pexp2Poly[i]
 	}
 	return math.Ldexp(p, k)
+}
+
+// plog2 returns log2(x) for a positive, finite x to within 1e-7, bit-identically
+// across architectures and exactly for a power of two. The allocator turns
+// logarithms into quarter-steps of the quantizer, so more digits would buy nothing.
+//
+// Reduction: x = 2^e (1+y) with y in [0, 1), and log2(1+y) = y P(y), plog2Poly in
+// fixed Horner order.
+func plog2(x float64) float64 {
+	f, e := math.Frexp(x)
+	y := float64(2*f) - 1
+	p := plog2Poly[len(plog2Poly)-1]
+	for i := len(plog2Poly) - 2; i >= 0; i-- {
+		p = float64(p*y) + plog2Poly[i]
+	}
+	return float64(e-1) + float64(p*y)
 }

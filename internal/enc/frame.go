@@ -9,21 +9,11 @@ import "github.com/tphakala/go-mp3/internal/bits"
 // spectrum itself.
 type granuleCoding struct {
 	sf          scfState // per-band scalefactor state (zero value: Phase 3 behavior)
-	part2Bits   int      // scalefactor side-info bits (0 until the outer loop, Task 4/5, sets sf)
-	scfCompress int      // scalefac_compress side-info value (0 until Task 4/5)
-	scfsi       int      // scfsi bits, granule 1 only (0 until Task 4/5)
+	part2Bits   int      // scalefactor bits
+	scfCompress int      // scalefac_compress side-info value
+	scfsi       int      // scfsi bits, granule 1 only
 
-	// peBits is this granule-channel's part23 bit demand estimate
-	// (granuleDemandBits applied to the psymodel's PE), set at analysis
-	// time (Task 3, codeFrame's pass 1) before the reservoir's planFrame
-	// has seen the frame's other granule-channels. It is not itself the
-	// budget the outer loop codes against (planFrame's budgets are), just
-	// the input planFrame splits: kept on granuleCoding rather than a
-	// separate Encoder-owned array so a caller inspecting one
-	// granule-channel's final coding can also see what it asked for.
-	peBits int
-
-	part23Length int // part2Bits + Huffman bits (part3); part2Bits is 0 in PR A
+	part23Length int // part2Bits + Huffman bits (part3)
 	globalGain   int
 	part         spectrumPartition
 	ri           regionInfo
@@ -54,13 +44,13 @@ type granuleCoding struct {
 // field can hold. bits.Writer.WriteBits masks silently, so a granule coded
 // past this bound would have its part_2_3_length truncated on write while
 // the Huffman bits actually emitted stayed the true (larger) count: the
-// decoder would then walk a garbage main-data length and desync. codeGranule
-// caps its effective budget at this value so that can never happen.
+// decoder would then walk a garbage main-data length and desync. allocGC.code
+// and codeGranule cap the room of a coding at this value so that can never happen.
 const maxPart23Length = 4095
 
 // regionsFor returns the coding codedPairs.regions picks for the lines ix, whatever
-// it costs. It scans ix itself, so it serves the partition of any lines: the exact
-// search's at gain 255 and those codeGranule's truncation fallback has zeroed. A
+// it costs. It scans ix itself, so it serves the partition of any lines: the
+// scan's at gain 255 and those codeFrom's truncation fallback has zeroed. A
 // window-switching granule always gets the fixed two-table region split the
 // decoder actually implies (ISO 2.4.2.7, design decision 5) rather than the
 // long-block search, whose region counts its side info never carries. It panics
@@ -78,70 +68,62 @@ func regionsFor(ix *[576]int32, part spectrumPartition, lay *bandLayout, blockTy
 	return ri
 }
 
-// codeGranule runs the inner rate loop for one granule-channel: starting at
-// loopSpectrum.minGain, it searches for the smallest global_gain whose
-// quantize + partition + regions coding fits ri.bits <= budgetBits,
-// falling back to gg 255 when none does (then the truncation fallback zeroes
-// lines from the top in sfb steps until it fits; bits reach 0 on an empty
-// spectrum, so it terminates).
+// codeGranule codes the granule-channel ls was reset for within budgetBits Huffman bits
+// and the part_2_3_length field: at the smallest global_gain whose coding fits.
 //
-// searchGlobalGainExact finds the exact smallest fitting gg, the finest
-// quantization within budget. It does not quantize every step from there: a
-// monotone lower bound on the Huffman bits (pairBound) lets it start at the
-// first gain that could fit, so on frames that start far below their fitting
-// gain it runs the quantizer and the full coding at few of the steps.
-//
-// ls must have been reset for xr and lay (and stays valid only while xr is
-// unchanged): codeGranule panics otherwise. outerLoop resets it once per call
-// and shares it across its iterations; any other caller resets it first. Each
-// call counts in ls.coded, which loopSpectrum.noiseOf reads.
-//
-// The rate loop targets min(budgetBits, maxPart23Length): see
-// maxPart23Length's doc comment for why. Any unused remainder of budgetBits
-// (whether from the cap or simply an easy-to-code granule) becomes zero
-// stuffing at the frame tail, same as any other unused main-data budget;
-// rolling it to another granule via a bit reservoir is deferred to Phase 4.
-func codeGranule(xr *[576]float64, budgetBits int, lay *bandLayout, gc *granuleCoding, ls *loopSpectrum) {
-	gc.lay = lay
-	effBudget := min(budgetBits, maxPart23Length)
-	ls.check(xr, lay)
-	ls.coded++
-
+// The Encoder codes through allocGC.code, which asks for a gain instead of a
+// budget; this entry serves the pins below, with the same scan.
+func codeGranule(ls *loopSpectrum, budgetBits int, gc *granuleCoding) {
 	ls.setAmp(&gc.sf)
-	gg := searchGlobalGainExact(ls, effBudget, lay, gc)
+	budget := min(budgetBits, maxPart23Length-gc.part2Bits)
+	codeFrom(ls, ls.firstAdmissibleGain(budget), budget, gc)
+}
 
-	for gc.ri.bits > effBudget && zeroTopSfb(&gc.ix, lay) {
-		gc.part = partitionSpectrum(&gc.ix)
-		gc.ri = regionsFor(&gc.ix, gc.part, lay, gc.blockType)
+// codeFrom codes the lines of ls at the first global_gain from gg on whose coding costs
+// at most room Huffman bits, and completes gc with it. When not even 255 fits, it
+// truncates that coding.
+func codeFrom(ls *loopSpectrum, gg, room int, gc *granuleCoding) {
+	gc.lay = ls.lay
+	gc.globalGain = searchGainFrom(ls, gg, room, gc)
+	gc.part23Length = gc.part2Bits + gc.ri.bits
+	if gc.ri.bits > room {
+		truncate(gc, room)
 	}
+}
 
-	gc.globalGain = gg
+// truncate zeroes the lines gc.ix from the top in sfb steps until their coding fits room,
+// and completes gc with it. The bits reach 0 on an empty spectrum, so that ends.
+func truncate(gc *granuleCoding, room int) {
+	for {
+		gc.part = partitionSpectrum(&gc.ix)
+		gc.ri = regionsFor(&gc.ix, gc.part, gc.lay, gc.blockType)
+		if gc.ri.bits <= room || !zeroTopSfb(&gc.ix, gc.lay) {
+			break
+		}
+	}
 	gc.part23Length = gc.part2Bits + gc.ri.bits
 }
 
-// searchGlobalGainExact finds the smallest gg in [ls.minGain, 255] whose coding
-// fits effBudget, else 255, and leaves gc holding that gg's complete coding (ix,
-// part and ri). It always lands on the finest quantization within budget. ls
-// holds the lines scaled by gc.sf's amplifications (setAmp).
+// searchGainFrom finds the smallest gain in [gg, 255] whose coding fits room, else
+// 255, and leaves gc holding that gain's complete coding (ix, part and ri). ls holds
+// the lines scaled by gc.sf's amplifications (setAmp), and gg is at least ls.minGain.
 //
-// The scan starts at the first gain the monotone bit bound admits (pairBound,
-// firstAdmissibleGain). Every gain below it has a bound over budget, hence
-// cannot fit, so the first fitting gain is at or above the start and the scan
-// from there is the linear scan from minGain with its provably failing prefix cut
-// off: same gg, same gc.
+// The bits do not always fall as the gain rises, since the codebooks of Table B.7 are
+// not monotone, so the scan looks at every step, except those that provably fail:
+// once gg itself does not fit, it goes on at loopSpectrum.firstAdmissibleGain.
 //
-// Each step then quantizes and scans the spectrum (codedPairs.load), which gives
+// Each step quantizes and scans the spectrum (codedPairs.load), which gives
 // its partition and count1 bits. Those plus bigValuesFloor are a tighter bound
 // than pairBound (it depends on the partition, which is why it cannot drive the
-// search). A step whose bound already exceeds effBudget cannot fit, so the
+// search). A step whose bound already exceeds room cannot fit, so the
 // region search is skipped for it; the result is identical to coding every
 // step. The region search is capped at what the step has left for the big values
 // after the count1 region, and codedPairs.chooseRegions stops costing splits that
 // cannot fit. gg 255 is never skipped and never capped: it takes
 // the uncapped regionsFor search.
-func searchGlobalGainExact(ls *loopSpectrum, effBudget int, lay *bandLayout, gc *granuleCoding) int {
-	gg := ls.firstAdmissibleGain(effBudget)
-	for {
+func searchGainFrom(ls *loopSpectrum, gg, room int, gc *granuleCoding) int {
+	lay := ls.lay
+	for first := true; ; first = false {
 		ls.quantizeAt(gg, &gc.ix)
 		ls.pairs.load(&gc.ix)
 		gc.part = ls.pairs.scan.partition()
@@ -150,24 +132,26 @@ func searchGlobalGainExact(ls *loopSpectrum, effBudget int, lay *bandLayout, gc 
 			return gg
 		}
 		c1Bits, c1Table := ls.pairs.scan.count1Bits(gc.part)
-		if c1Bits+ls.pairs.bigValuesFloor(gc.part.bigValues) <= effBudget {
-			ls.bandClasses(gg, gc.part)
-			if ri, ok := ls.pairs.regions(gc.part, lay, gc.blockType, c1Bits, c1Table, effBudget-c1Bits); ok {
+		if ls.pairs.mayFit(gc.part.bigValues, room-c1Bits) {
+			ls.bandClasses(gg, &gc.ix, gc.part)
+			if ri, ok := ls.pairs.regions(gc.part, lay, gc.blockType, c1Bits, c1Table, room-c1Bits); ok {
 				gc.ri = ri
 				return gg
 			}
 		}
 		gg++
+		if first {
+			gg = max(gg, ls.firstAdmissibleGain(room))
+		}
 	}
 }
 
 // zeroTopSfb zeros the highest-indexed scalefactor band of ix that has any
 // nonzero line, per lay's cumulative band edges, and reports whether it
-// found one to zero. It is codeGranule's global_gain=255 truncation
-// fallback: the deterministic last resort when even the maximum gain still
-// leaves a granule over budget. Repeated calls converge on the all-zero
-// spectrum (0 Huffman bits, within any nonnegative budget), so
-// codeGranule's fallback loop always terminates.
+// found one to zero. It is truncate's step: the deterministic last resort
+// when a coding is still over its room and no gain is left to raise. Repeated
+// calls converge on the all-zero spectrum (0 Huffman bits, within any
+// nonnegative room), so truncate's loop always terminates.
 func zeroTopSfb(ix *[576]int32, lay *bandLayout) bool {
 	var edge [40]int
 	for i := range lay.nBands {
@@ -421,7 +405,7 @@ func renderMainData(dst []byte, gr *[2][2]granuleCoding, nch, spendMin int) []by
 			part2 := writeScalefactors(&w, gc)
 			part3 := writeSpectrum(&w, &gc.ix, gc.part, gc.ri, gc.lay)
 			if part2 != gc.part2Bits || part3 != gc.ri.bits || part2+part3 != gc.part23Length {
-				panic("enc: renderMainData: part2+part3 bit count diverged from codeGranule's recorded part23Length")
+				panic("enc: renderMainData: part2+part3 bit count diverged from the recorded part23Length")
 			}
 		}
 	}
@@ -480,7 +464,7 @@ func AppendFramePin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr *[2
 	for g := range 2 {
 		for ch := range nch {
 			ls.reset(&xr[g][ch], lay)
-			codeGranule(&xr[g][ch], budget, lay, &gr[g][ch], ls)
+			codeGranule(ls, budget, &gr[g][ch])
 		}
 	}
 	return assembleFrame(dst, bitrateIndex, srIndex, padding, mode, &gr, nch)
@@ -496,10 +480,19 @@ type ScfPin struct {
 	Preflag       int
 }
 
+// codePinned codes xr for the pins below under the scalefactor state set in gc.sf, within
+// budget bits for the scalefactors and the lines together.
+func codePinned(ls *loopSpectrum, xr *[576]float64, lay *bandLayout, budget int, gc *granuleCoding) {
+	var ok bool
+	if gc.scfCompress, gc.part2Bits, ok = chooseScalefacCompress(&gc.sf, 0, lay); !ok {
+		panic("enc: codePinned: pinned scalefactors not coverable by any scalefac_compress index")
+	}
+	ls.reset(xr, lay)
+	codeGranule(ls, budget-gc.part2Bits, gc)
+}
+
 // AppendFrameScfPin codes xr[g][ch] through the production codeGranule with
-// each granule-channel's scalefactor state PRESET from pins (the inner rate
-// loop only; no outer loop chooses the scalefactors here, that is Task 4/5's
-// job), picks each granule-channel's cheapest covering scalefac_compress via
+// each granule-channel's scalefactor state PRESET from pins, picks each granule-channel's cheapest covering scalefac_compress via
 // chooseScalefacCompress, optionally detects and applies scfsi across
 // granule 0/1 per channel, and assembles one frame via the production
 // assembleFrame. Test-only, the AppendFramePin precedent.
@@ -530,15 +523,7 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 			gc.sf.scalefacScale = pin.ScalefacScale
 			gc.sf.preflag = pin.Preflag
 
-			idx, part2, ok := chooseScalefacCompress(&gc.sf, 0, lay)
-			if !ok {
-				panic("enc: AppendFrameScfPin: pinned scalefactors not coverable by any scalefac_compress index")
-			}
-			gc.scfCompress = idx
-			gc.part2Bits = part2
-
-			ls.reset(&xr[g][ch], lay)
-			codeGranule(&xr[g][ch], budget-part2, lay, gc, ls)
+			codePinned(ls, &xr[g][ch], lay, budget, gc)
 		}
 	}
 
@@ -554,11 +539,11 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 
 // AppendFrameShortPin codes one self-contained frame (main_data_begin 0,
 // the AppendFramePin precedent) with each granule-channel's block type
-// FORCED from blockTypes, through the real production pipeline: outerLoop,
-// as the encoder runs it, picking
-// scalefactors/subblock_gain/global_gain against xmin, codeGranule's
-// regionsFor dispatch routing a window-switching granule to
-// codedPairs.regions, and the same render path (writeSideInfo,
+// FORCED from blockTypes and its scalefactors from the quantizer exponents its bands
+// ask for, through the allocator's own scalefactorsFor (scalefactors,
+// scalefac_scale and subblock_gain; only the differences between a granule-channel's
+// exponents count, since the budget decides the gain). The regions come from
+// codedPairs.regions and the bits from the render path (writeSideInfo,
 // writeScalefactors, writeSpectrum) every other pin uses. xr must already
 // be in CODING order for any granule-channel whose blockTypes entry is
 // blockShort (callers run reorderShort first; see bandLayout's doc
@@ -568,46 +553,32 @@ func AppendFrameScfPin(dst []byte, bitrateIndex, srIndex, padding, mode int, xr 
 // mono, L/R stereo for two channels): this pin exists to drive the
 // window-switching side-info and readback gates, not to exercise every
 // header permutation AppendFramePin/AppendFrameScfPin already cover.
-func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes *[2][2]int, xr *[2][2][576]float64, xmin *[2][2][39]float64) []byte {
-	budget := granuleBudgetBits(bitrateIndex, srIndex, 0, nch)
-
-	ls := new(loopSpectrum)
-	var gr [2][2]granuleCoding
-	for g := range 2 {
-		for ch := range nch {
-			bt := blockTypes[g][ch]
-			lay := layoutFor(bt, srIndex)
-			gc := &gr[g][ch]
-			gc.blockType = bt
-
-			var best granuleCoding
-			outerLoop(&xr[g][ch], &xmin[g][ch], budget, lay, gc, &best, ls)
-		}
-	}
-
-	mode := 1
-	if nch == 1 {
-		mode = 3
-	}
-	return assembleFrame(dst, bitrateIndex, srIndex, 0, mode, &gr, nch)
+func AppendFrameShortPin(dst []byte, bitrateIndex, srIndex, nch int, blockTypes *[2][2]int, xr *[2][2][576]float64, exponents *[2][2][39]int) []byte {
+	return appendFrameShort(dst, bitrateIndex, srIndex, nch, blockTypes, xr, func(g, ch int, lay *bandLayout, sf *scfState) {
+		scalefactorsFor(&exponents[g][ch], lay, sf)
+	})
 }
 
 // AppendFrameShortPinSG is AppendFrameShortPin's sibling for driving
-// subblock_gain directly: instead of letting outerLoop's masking escalation
-// (escalateSubblockGain) pick subblock_gain, each granule-channel's value is
-// FORCED from subblockGain and the inner rate loop alone (codeGranule) codes
-// the granule against it, the AppendFrameScfPin precedent for scf/
-// scalefacScale/preflag applied here to subblock_gain instead.
+// subblock_gain directly: each granule-channel's value is FORCED from subblockGain
+// and its scalefactors stay 0.
 //
-// This exists because the outer loop sets a nonzero subblock_gain only on
-// inputs that need one, while the decoder-readback gate for the
+// This exists because scalefactorsFor sets a nonzero subblock_gain only on
+// exponents that need one, while the decoder-readback gate for the
 // iscf += subblockGain[i] << sh dequant term (internal/dec/scalefactors.go)
-// needs a known nonzero value regardless of whether the escalation policy
-// would ever choose one. blockTypes must pick
+// needs known nonzero values in every window. blockTypes must pick
 // blockShort/blockStart/blockStop for any granule-channel given a nonzero
 // subblockGain; a long granule ignores it entirely (ISO 2.4.1.7, no
 // subblock_gain field).
 func AppendFrameShortPinSG(dst []byte, bitrateIndex, srIndex, nch int, blockTypes *[2][2]int, xr *[2][2][576]float64, subblockGain *[2][2][3]int) []byte {
+	return appendFrameShort(dst, bitrateIndex, srIndex, nch, blockTypes, xr, func(g, ch int, _ *bandLayout, sf *scfState) {
+		sf.subblockGain = subblockGain[g][ch]
+	})
+}
+
+// appendFrameShort codes and assembles the frame of the two pins above; scale
+// sets a granule-channel's scalefactor state.
+func appendFrameShort(dst []byte, bitrateIndex, srIndex, nch int, blockTypes *[2][2]int, xr *[2][2][576]float64, scale func(g, ch int, lay *bandLayout, sf *scfState)) []byte {
 	budget := granuleBudgetBits(bitrateIndex, srIndex, 0, nch)
 
 	ls := new(loopSpectrum)
@@ -618,17 +589,9 @@ func AppendFrameShortPinSG(dst []byte, bitrateIndex, srIndex, nch int, blockType
 			lay := layoutFor(bt, srIndex)
 			gc := &gr[g][ch]
 			gc.blockType = bt
-			gc.sf.subblockGain = subblockGain[g][ch]
+			scale(g, ch, lay, &gc.sf)
 
-			idx, part2, ok := chooseScalefacCompress(&gc.sf, 0, lay)
-			if !ok {
-				panic("enc: AppendFrameShortPinSG: pinned scalefactors not coverable by any scalefac_compress index")
-			}
-			gc.scfCompress = idx
-			gc.part2Bits = part2
-
-			ls.reset(&xr[g][ch], lay)
-			codeGranule(&xr[g][ch], budget-part2, lay, gc, ls)
+			codePinned(ls, &xr[g][ch], lay, budget, gc)
 		}
 	}
 

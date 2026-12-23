@@ -1,6 +1,9 @@
 package enc
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // blockTypeForLegal is the ISO 2.4.1.7 window-compatibility grammar
 // blockTypeFor must never violate: the legal successor set for each block
@@ -175,14 +178,24 @@ func constGranule(amp float32) []float32 {
 	return g
 }
 
+// windows returns the short windows rise has attacks in, bit w for window w.
+func windows(rise attackRise) (set int) {
+	for w, r := range rise {
+		if r > 0 {
+			set |= 1 << w
+		}
+	}
+	return set
+}
+
 // TestAttackDetect exercises attackDetect's step/click/tone/silence shapes
 // and its carry semantics across a granule boundary (design decision 9).
 func TestAttackDetect(t *testing.T) {
 	t.Run("silence never attacks", func(t *testing.T) {
 		g := make([]float32, 576)
-		attack, last := attackDetect(g, 0)
-		if attack {
-			t.Errorf("silence: attack = true, want false")
+		rise, last := attackDetect(g, 0)
+		if rise.any() {
+			t.Errorf("silence: attacks %v, want none", rise)
 		}
 		if last != 0 {
 			t.Errorf("silence: lastE = %v, want 0", last)
@@ -195,9 +208,8 @@ func TestAttackDetect(t *testing.T) {
 		// energy, mirroring a steady stream where every granule looks like
 		// its predecessor.
 		_, prev := attackDetect(g, 0)
-		attack, _ := attackDetect(g, prev)
-		if attack {
-			t.Errorf("steady tone: attack = true after warm-up, want false")
+		if rise, _ := attackDetect(g, prev); rise.any() {
+			t.Errorf("steady tone: attacks %v after warm-up, want none", rise)
 		}
 	})
 
@@ -206,9 +218,8 @@ func TestAttackDetect(t *testing.T) {
 		// has the same nonzero energy, but the carry-in (prevE) is silence
 		// (0), so the first sub-block's ratio test fires unconditionally.
 		g := constGranule(0.5)
-		attack, _ := attackDetect(g, 0)
-		if !attack {
-			t.Errorf("step from silence: attack = false, want true")
+		if rise, _ := attackDetect(g, 0); windows(rise) != 0b001 {
+			t.Errorf("step from silence: attacks %v, want one in the first window", rise)
 		}
 	})
 
@@ -218,9 +229,8 @@ func TestAttackDetect(t *testing.T) {
 		// so no attack there), sub-block 1 jumps far above sub-block 0's
 		// near-zero energy.
 		g := stepGranule(192, 0.7)
-		attack, _ := attackDetect(g, 0)
-		if !attack {
-			t.Errorf("step mid-granule: attack = false, want true")
+		if rise, _ := attackDetect(g, 0); windows(rise) != 0b010 {
+			t.Errorf("step mid-granule: attacks %v, want one in the second window", rise)
 		}
 	})
 
@@ -231,9 +241,8 @@ func TestAttackDetect(t *testing.T) {
 		for i := 400; i < 420; i++ {
 			g[i] = 0.9
 		}
-		attack, _ := attackDetect(g, 0)
-		if !attack {
-			t.Errorf("click: attack = false, want true")
+		if rise, _ := attackDetect(g, 0); windows(rise) != 0b100 {
+			t.Errorf("click: attacks %v, want one in the third window", rise)
 		}
 	})
 
@@ -245,9 +254,8 @@ func TestAttackDetect(t *testing.T) {
 		for i := range g {
 			g[i] = 1e-4 // 192 * (1e-4)^2 = 1.92e-6, far below attackFloorE=1e-3
 		}
-		attack, _ := attackDetect(g, 0)
-		if attack {
-			t.Errorf("sub-floor signal: attack = true, want false (below attackFloorE)")
+		if rise, _ := attackDetect(g, 0); rise.any() {
+			t.Errorf("sub-floor signal: attacks %v, want none (below attackFloorE)", rise)
 		}
 	})
 
@@ -260,18 +268,17 @@ func TestAttackDetect(t *testing.T) {
 		loud := constGranule(0.6)
 		_, carry1 := attackDetect(loud, 0)
 		silent := make([]float32, 576)
-		attack, carry2 := attackDetect(silent, carry1)
-		if attack {
-			t.Errorf("loud-to-silent transition: attack = true, want false (a drop is not an attack)")
+		rise, carry2 := attackDetect(silent, carry1)
+		if rise.any() {
+			t.Errorf("loud-to-silent transition: attacks %v, want none (a drop is not an attack)", rise)
 		}
 		if carry2 != 0 {
 			t.Errorf("carry after silent granule = %v, want 0", carry2)
 		}
 
 		// Now the reverse: silence then loud, using the real carried value.
-		attack2, _ := attackDetect(loud, carry2)
-		if !attack2 {
-			t.Errorf("silent-to-loud transition (using real carry): attack = false, want true")
+		if rise, _ := attackDetect(loud, carry2); windows(rise) != 0b001 {
+			t.Errorf("silent-to-loud transition (using real carry): attacks %v, want one in the first window", rise)
 		}
 	})
 	t.Run("sub-blocks are samples 0..191, 192..383 and 384..575", func(t *testing.T) {
@@ -279,23 +286,35 @@ func TestAttackDetect(t *testing.T) {
 		// sub-block with: only a rise from an empty sub-block to a later one
 		// attacks, and only the last sub-block is carried.
 		for _, tc := range []struct {
-			at     int
-			attack bool
-			lastE  float64
+			at      int
+			windows int
+			lastE   float64
 		}{
-			{191, false, 0}, {192, true, 0}, {383, true, 0}, {384, true, 0.25}, {575, true, 0.25},
+			{191, 0, 0}, {192, 0b010, 0}, {383, 0b010, 0}, {384, 0b100, 0.25}, {575, 0b100, 0.25},
 		} {
 			g := make([]float32, 576)
 			g[tc.at] = 0.5
-			if attack, lastE := attackDetect(g, attackNoPrior); attack != tc.attack || lastE != tc.lastE {
-				t.Errorf("sample %d: attack = %v, lastE = %v, want %v, %v", tc.at, attack, lastE, tc.attack, tc.lastE)
+			if rise, lastE := attackDetect(g, attackNoPrior); windows(rise) != tc.windows || lastE != tc.lastE {
+				t.Errorf("sample %d: attacks %v, lastE = %v, want windows %03b, %v", tc.at, rise, lastE, tc.windows, tc.lastE)
 			}
 		}
 		// Sample 0 belongs to the first sub-block: after silence it attacks.
 		g := make([]float32, 576)
 		g[0] = 0.5
-		if attack, _ := attackDetect(g, 0); !attack {
-			t.Error("sample 0 after silence: attack = false, want true")
+		if rise, _ := attackDetect(g, 0); windows(rise) != 0b001 {
+			t.Errorf("sample 0 after silence: attacks %v, want one in the first window", rise)
+		}
+	})
+	t.Run("the rise is the energy ratio to the sub-block before", func(t *testing.T) {
+		// Sub-blocks at amplitudes 0.01, 0.1 and 0.2 after one at 0.02: a fall, a
+		// hundredfold rise and a fourfold one, which is below attackRatio.
+		g := make([]float32, 576)
+		for i := range g {
+			g[i] = []float32{0.01, 0.1, 0.2}[i/192]
+		}
+		rise, _ := attackDetect(g, 192*0.02*0.02)
+		if rise[0] != 0 || math.Abs(rise[1]-100) > 0.01 || rise[2] != 0 {
+			t.Errorf("rise = %v, want 0, 100, 0", rise)
 		}
 	})
 }

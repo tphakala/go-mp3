@@ -27,8 +27,7 @@ const (
 // slice.
 //
 // nScf is narrower than nBands in both cases: per the scalefac_compress
-// convention already established for long blocks (loop.go's sf.scf, len
-// 21), the highest-indexed sfb of the long geometry (index 21) and,
+// convention, the highest-indexed sfb of the long geometry (index 21) and,
 // correspondingly, the highest-indexed short sfb across all three windows
 // (bands 36..38) carry no explicit scalefactor. slen1End marks where the
 // scalefac_compress slen1/slen2 split falls among the scalefactor-
@@ -40,6 +39,10 @@ type bandLayout struct {
 	win      [39]int8 // -1 for long bands, else the short window 0..2
 	slen1End int      // bands [0,slen1End) use slen1: 11 long, 18 short
 	short    bool
+
+	// halfTarget is what the band's shape contributes to its noise target
+	// (halfTargetLong, halfTargetShort); zero for bands without a scalefactor.
+	halfTarget [39]float64
 }
 
 // layoutLong[r] and layoutShort[r] are the long- and short-block
@@ -58,6 +61,7 @@ func init() {
 			long.width[sfb] = sfbWidthsLong[r][sfb]
 			long.win[sfb] = -1
 		}
+		copy(long.halfTarget[:], halfTargetLong[r][:])
 
 		short := &layoutShort[r]
 		short.nBands = 39
@@ -70,6 +74,9 @@ func init() {
 				b := 3*sfb + win
 				short.width[b] = w
 				short.win[b] = int8(win)
+				if b < short.nScf {
+					short.halfTarget[b] = halfTargetShort[r][sfb]
+				}
 			}
 		}
 	}

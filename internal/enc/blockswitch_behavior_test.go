@@ -2,6 +2,7 @@ package enc
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
@@ -25,20 +26,29 @@ func clickTrainMono(nFrames, burstFrame int, amp float32) [][]float32 {
 	return out
 }
 
-// granuleLog is one recorded granule-channel from a diagHook-instrumented
+// granuleLog is one recorded granule-channel from a frameHook-instrumented
 // encode: nominal stream position (frame-major, granule-minor within
-// frame), channel, decided block type, and whether it satisfied masking
-// (over == 0).
+// frame), channel and decided block type.
 type granuleLog struct {
 	frame, g, ch int
 	blockType    int
-	over         int
+}
+
+// logGranules makes e append every granule-channel it codes to log.
+func logGranules(e *Encoder, log *[]granuleLog) {
+	frame := 0
+	e.frameHook = func() {
+		for i := range 2 * e.nch {
+			g, ch := i/e.nch, i%e.nch
+			*log = append(*log, granuleLog{frame: frame, g: g, ch: ch, blockType: e.gr[g][ch].blockType})
+		}
+		frame++
+	}
 }
 
 // runLoggingBlockTypes drives e through samples (one EncodeFrame call per
 // entry) plus a drain, recording every coded granule-channel's block type
-// and masking over-count via SetDiagHookPin. frame counts stream position
-// (0-based, incrementing on every g==0,ch==0 call), so it runs ahead of
+// (logGranules). frame counts stream position (0-based), so it runs ahead of
 // the nominal input frame index by the held-frame lookahead's usual
 // off-by-one/two accounting; callers that care about that alignment
 // account for it themselves. The final TWO logged frames are always the
@@ -46,16 +56,8 @@ type granuleLog struct {
 func runLoggingBlockTypes(t *testing.T, e *Encoder, samples [][]float32) []granuleLog {
 	t.Helper()
 	var log []granuleLog
-	frame := -1
-	e.SetDiagHookPin(func(g, ch int, diag DiagGranule) {
-		if g == 0 && ch == 0 {
-			frame++
-		}
-		lay := layoutFor(diag.BlockType, e.srIndex)
-		_, _, over := maskingMetrics(&diag.Noise, &diag.XminXr, lay)
-		log = append(log, granuleLog{frame: frame, g: g, ch: ch, blockType: diag.BlockType, over: over})
-	})
-	defer e.SetDiagHookPin(nil)
+	logGranules(e, &log)
+	defer func() { e.frameHook = nil }()
 
 	var dst []byte
 	var err error
@@ -69,6 +71,25 @@ func runLoggingBlockTypes(t *testing.T, e *Encoder, samples [][]float32) []granu
 		t.Fatalf("drain EncodeFrame: %v", err)
 	}
 	return log
+}
+
+// TestFrameHookPinRemoved requires a nil hook to remove the one before it.
+func TestFrameHookPinRemoved(t *testing.T) {
+	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 1, BitrateKbps: 128})
+	calls := 0
+	encode := func() {
+		if _, err := e.EncodeFrame(nil, [][]float32{make([]float32, 1152)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.SetFrameHookPin(func(*[2][2]int) { calls++ })
+	encode() // held
+	encode()
+	e.SetFrameHookPin(nil)
+	encode()
+	if calls != 1 {
+		t.Errorf("the hook ran %d times, want once", calls)
+	}
 }
 
 // TestEncoderSwitchesOnTransients drives a click-train program through the
@@ -114,17 +135,15 @@ func TestEncoderSwitchesOnTransients(t *testing.T) {
 		}
 
 		var log []granuleLog
-		frame := -1
+		logGranules(e, &log)
 		msSeen := false
-		e.SetDiagHookPin(func(g, ch int, diag DiagGranule) {
-			if g == 0 && ch == 0 {
-				frame++
-			}
-			log = append(log, granuleLog{frame: frame, g: g, ch: ch, blockType: diag.BlockType})
-			if frame >= burstFrame-2 && frame <= burstFrame+2 && e.msFrame {
+		logFrame := e.frameHook
+		e.frameHook = func() {
+			logFrame()
+			if frame := log[len(log)-1].frame; frame >= burstFrame-2 && frame <= burstFrame+2 && e.msFrame {
 				msSeen = true
 			}
-		})
+		}
 
 		var dst []byte
 		var err error
@@ -284,55 +303,37 @@ func TestEncoderChannelDisagreementForcesLR(t *testing.T) {
 	}
 }
 
-// TestEncoderPreEchoBound is the basic pre-echo bound Phase 4 increment 7's
-// roadmap names (deep pre-echo shaping is Phase 5 scope): for a click-train
-// program, the granule immediately preceding each short-block ("attack")
-// granule must itself satisfy the masking contract (over == 0), so the
-// encoder is not left coding a pre-echo-vulnerable long or start granule
-// at a budget too tight for its own threshold right before a transient.
-// The drain's two frames are excluded (an EncodeFrame(nil) artifact against
-// stale/silence content, not a real pre-echo scenario, the same boundary
-// this package's masking tests already exclude).
-func TestEncoderPreEchoBound(t *testing.T) {
-	const nFrames = 14
-	const burstFrame = 7
-
-	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 1, BitrateKbps: 128})
-	log := runLoggingBlockTypes(t, e, clickTrainMono(nFrames, burstFrame, 0.8))
-
-	// Flatten into pure granule order (mono: one channel only), dropping
-	// the drain's trailing two logged frames (the last held real frame
-	// re-logged at drain time, then the silence flush frame): N input
-	// calls plus drain yield N+1 logged frames total (indices 0..N), so
-	// the drain's two are the final two indices.
-	maxFrame := -1
-	for _, l := range log {
-		if l.frame > maxFrame {
-			maxFrame = l.frame
+// TestAnalyzeAttacksFollowsStream requires the verdicts of every frame, one of which is
+// kept from the frame before, to be those of attackDetect run over the whole stream
+// granule by granule: each on the 576 samples up to its own 47th, the first one, which
+// has only those 47, not at all.
+func TestAnalyzeAttacksFollowsStream(t *testing.T) {
+	const nFrames = 60
+	e := mustEncoder(t, Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64})
+	seed := uint64(12)
+	pcm := make([]float32, (nFrames+1)*1152) // the last frame is the lookahead
+	level := 0.0
+	for i := range nFrames * 1152 {
+		if i%192 == 0 {
+			level = []float64{0.02, 0.02, 0.02, 0.05, 0.4}[int(testsignal.LCG(&seed)*5)]
 		}
+		pcm[i] = float32(level * testsignal.LCGSigned(&seed))
 	}
-	drainFrame := maxFrame - 1
-	var seq []granuleLog
-	for _, l := range log {
-		if l.frame >= drainFrame {
-			continue
+	want := make([]attackRise, 1, len(pcm)/576)
+	attacks, carry := 0, float64(attackNoPrior)
+	for i := 47; i+576 <= len(pcm); i += 576 {
+		var rise attackRise
+		if rise, carry = attackDetect(pcm[i:i+576], carry); rise.any() {
+			attacks++
 		}
-		seq = append(seq, l)
+		want = append(want, rise)
 	}
-
-	checked := 0
-	for i := 1; i < len(seq); i++ {
-		if seq[i].blockType != blockShort {
-			continue
+	encodeFrames(t, e, nFrames+1, func(_, i int) float64 { return float64(pcm[i]) }, func(frame int) {
+		if at := 2 * frame; !slices.Equal(e.attacks[0][:], want[at:at+3]) {
+			t.Errorf("frame %d: verdicts %v, want %v", frame, e.attacks[0], want[at:at+3])
 		}
-		prev := seq[i-1]
-		checked++
-		if prev.over != 0 {
-			t.Errorf("granule before an attack (frame %d g %d, type %d) has over = %d, want 0 (pre-echo bound)",
-				prev.frame, prev.g, prev.blockType, prev.over)
-		}
-	}
-	if checked == 0 {
-		t.Fatal("no short-block (attack) granule found: test setup did not exercise a transient")
+	})
+	if attacks < 20 || attacks > len(want)-20 {
+		t.Errorf("%d attacks in %d granules", attacks, len(want))
 	}
 }

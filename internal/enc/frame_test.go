@@ -13,7 +13,7 @@ import (
 func codeGranuleFresh(xr *[576]float64, budget int, lay *bandLayout, gc *granuleCoding) {
 	ls := new(loopSpectrum)
 	ls.reset(xr, lay)
-	codeGranule(xr, budget, lay, gc, ls)
+	codeGranule(ls, budget, gc)
 }
 
 // TestFrameHeaderKnownBytes hand-computes the packed header bytes for a
@@ -491,5 +491,20 @@ func TestWriteSideInfoWindowSwitching(t *testing.T) {
 	}
 	if r.Overrun() {
 		t.Fatalf("bits.Reader overran the packed side info")
+	}
+}
+
+// TestCodeGranuleLeavesRoomForScalefactors requires part2 and part3 together to fit the
+// 12-bit part_2_3_length whatever budget the caller has.
+func TestCodeGranuleLeavesRoomForScalefactors(t *testing.T) {
+	seed, most := uint64(5), 0
+	for i := range 40 { // the levels between two gains, so that some coding all but fills the field
+		xr := flatSpectrum(&seed, 0.01*(1+float64(i)/100))
+		gc := granuleCoding{part2Bits: 74}
+		codeGranuleFresh(&xr, 3*maxPart23Length, &layoutLong[0], &gc)
+		most = max(most, gc.part23Length)
+	}
+	if most > maxPart23Length || most < maxPart23Length-200 {
+		t.Errorf("part23Length reaches %d, want at most %d and near it", most, maxPart23Length)
 	}
 }

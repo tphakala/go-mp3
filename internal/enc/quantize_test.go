@@ -2,7 +2,6 @@ package enc
 
 import (
 	"math"
-	"sort"
 	"testing"
 
 	"github.com/tphakala/go-mp3/internal/testsignal"
@@ -359,7 +358,7 @@ func TestNoiseGranuleKnownAnswer(t *testing.T) {
 	quantizeGranuleGo(&xr, quantGainBase, &sf, lay, &ix) // ix[0] = 53
 	var noise [39]float64
 	noiseGranule(&xr, &ix, quantGainBase, &sf, lay, &noise)
-	// dequant = pow43[53] * 2^(-4/4) = 53^(4/3)/2 = 99.535...; noise in
+	// dequant = 53^(4/3) * 2^(-4/4) = 99.535...; noise in
 	// band 0 = (100 - dequant)^2; recompute test-side with math.Pow.
 	deq := math.Pow(53, 4.0/3.0) / 2
 	want := (100 - deq) * (100 - deq)
@@ -572,6 +571,22 @@ func quantizeGranuleGo(xr *[576]float64, gg int, sf *scfState, lay *bandLayout, 
 	}
 }
 
+// noiseGranule measures the quantization noise of every band: the summed squared
+// difference between |xr| and what a decoder makes of ix at global gain gg under
+// sf, |ix|^(4/3) times the inverse of the step the band was quantized with.
+func noiseGranule(xr *[576]float64, ix *[576]int32, gg int, sf *scfState, lay *bandLayout, noise *[39]float64) {
+	i := 0
+	for sfb := range lay.nBands {
+		inv := stepQ((gg - quantGainBase) - sf.bandExtraQuarters(sfb, lay))
+		noise[sfb] = 0
+		for end := i + lay.width[sfb]; i < end; i++ {
+			k := float64(abs32(ix[i]))
+			d := math.Abs(xr[i]) - float64(float64(k*math.Cbrt(k))*inv)
+			noise[sfb] += float64(d * d)
+		}
+	}
+}
+
 // bandMaxima writes each band's largest |xr| into bandMax.
 func bandMaxima(xr *[576]float64, lay *bandLayout, bandMax *[39]float64) {
 	i := 0
@@ -585,20 +600,6 @@ func bandMaxima(xr *[576]float64, lay *bandLayout, bandMax *[39]float64) {
 		}
 		bandMax[sfb] = m
 	}
-}
-
-// bandMinGain returns the smallest gg (0..254) at which a band whose largest
-// magnitude is bandMax and whose amplification is extra quarter-steps stays
-// within maxQuant, or 255 when none does. Every step of the test is monotone in
-// gg, so a binary search finds it.
-func bandMinGain(bandMax float64, extra int) int {
-	// gg = 255 is returned whether or not it fits, so the search covers 0..254.
-	return sort.Search(255, func(gg int) bool {
-		is := stepQ((quantGainBase - gg) + extra)
-		t := bandMax * is
-		v := math.Sqrt(t * math.Sqrt(t))
-		return !(v+quantRounding > float64(maxQuant))
-	})
 }
 
 // minGlobalGain is the oracle for loopSpectrum.minGain, a linear scan: the
@@ -659,7 +660,7 @@ func TestMinGainMatchesScan(t *testing.T) {
 		want := minGlobalGain(xr, sf, lay)
 		ls.reset(xr, lay)
 		ls.setAmp(sf)
-		if got := ls.minGain(); got != want {
+		if got := ls.minGain; got != want {
 			t.Fatalf("%s (short=%v nBands=%d): minGain = %d, scan = %d", name, lay.short, lay.nBands, got, want)
 		}
 	}
@@ -672,7 +673,7 @@ func TestMinGainMatchesScan(t *testing.T) {
 			for i := range states {
 				want := minGlobalGain(xr, &states[i], lay)
 				ls.setAmp(&states[i])
-				if got := ls.minGain(); got != want {
+				if got := ls.minGain; got != want {
 					t.Fatalf("%s (short=%v nBands=%d) round %d state %d: minGain = %d, scan = %d", name, lay.short, lay.nBands, round, i, got, want)
 				}
 			}
@@ -691,7 +692,7 @@ func TestMinGainMatchesScan(t *testing.T) {
 				if testsignal.LCG(&seed) < 0.5 {
 					v = -v
 				}
-				xr[i] = v
+				xr[i] = float64(float32(v)) // the gain search sees the lines in float32
 			}
 			check("random spectrum", &xr, &sf, lay)
 
@@ -715,15 +716,15 @@ func TestMinGainMatchesScan(t *testing.T) {
 				start += lay.width[b]
 			}
 			for k := -3; k <= 3; k++ {
-				v := thr
+				v := float32(thr)
 				for range max(k, -k) {
 					if k > 0 {
-						v = math.Nextafter(v, math.Inf(1))
+						v = math.Nextafter32(v, float32(math.Inf(1)))
 					} else {
-						v = math.Nextafter(v, 0)
+						v = math.Nextafter32(v, 0)
 					}
 				}
-				quiet[start] = v
+				quiet[start] = float64(v)
 				check("threshold neighbourhood", &quiet, &sf, lay)
 			}
 		}
@@ -731,8 +732,8 @@ func TestMinGainMatchesScan(t *testing.T) {
 }
 
 // TestMinGainEdges pins the cases the gain range's upper end decides:
-// nothing in 0..254 fits (255 comes back whether or not 255 fits), only gg 255
-// fits, and an empty layout.
+// nothing in 0..254 fits (255 comes back whether or not 255 fits), and only gg 255
+// fits.
 func TestMinGainEdges(t *testing.T) {
 	lay := &layoutLong[0]
 	var sf scfState
@@ -753,13 +754,12 @@ func TestMinGainEdges(t *testing.T) {
 		{"nothing fits, +Inf", spectrum(math.Inf(1)), lay, 255},
 		{"only gg 255 fits", spectrum(0.99 * thr255), lay, 255},
 		{"silent spectrum", spectrum(0), lay, 0},
-		{"no bands", spectrum(1e300), &bandLayout{}, 0},
 	}
 	ls := new(loopSpectrum)
 	for _, c := range cases {
 		ls.reset(c.xr, c.lay)
 		ls.setAmp(&sf)
-		if got := ls.minGain(); got != c.want {
+		if got := ls.minGain; got != c.want {
 			t.Errorf("%s: minGain = %d, want %d", c.name, got, c.want)
 		}
 		if got := minGlobalGain(c.xr, &sf, c.lay); got != c.want {
@@ -771,8 +771,8 @@ func TestMinGainEdges(t *testing.T) {
 // TestStepQTable pins stepQTable bit-for-bit against the Ldexp formula through
 // stepQ (so an index offset error shows), and checks that every exponent the
 // encoder can form under the maximum amplification state stays inside the
-// table: the forward exponent at gg = 0 and gg = 255, and noiseGranule's
-// negation of it.
+// table: the forward exponent at gg = 0 and gg = 255, and its negation, which the
+// tests' noiseGranule takes.
 func TestStepQTable(t *testing.T) {
 	for q := -stepQOffset; q < stepQOffset; q++ {
 		got := math.Float64bits(stepQ(q))

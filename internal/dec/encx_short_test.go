@@ -75,29 +75,8 @@ func buildShortXr(seed *uint64, amp float64) [576]float64 {
 	return xr
 }
 
-// looseShortXmin is generous enough (far above any noise a real granule
-// could produce) that outerLoop's very first pass satisfies every band
-// (over == 0 immediately): the granule keeps global_gain's own choice
-// from the minimum gain and an all-zero scalefactor state (scf,
-// subblock_gain, scalefac_scale, preflag all 0). This makes the
-// encoder's per-band amplification intent (bandExtraQuarters) exactly 0
-// for every band of every granule-channel, a deterministic baseline the
-// readback gates below check against without needing to introspect the
-// encoder's internal granuleCoding (AppendFrameShortPin returns only
-// bytes).
-func looseShortXmin() (x [2][2][39]float64) {
-	for g := range 2 {
-		for ch := range 2 {
-			for b := range 39 {
-				x[g][ch][b] = 1e18
-			}
-		}
-	}
-	return x
-}
-
 // buildShortFrame drives enc.AppendFrameShortPin for one (rate, nch,
-// pattern) case with a fresh LCG spectrum and looseShortXmin, sharing the
+// pattern) case with a fresh LCG spectrum and the same exponent for every band, sharing the
 // exact construction TestEncShortSideInfoReadback and
 // TestEncShortSpectralReadback both need.
 func buildShortFrame(rate, nch int, p shortPattern, ampSeed uint64) (frame []byte, xr [2][2][576]float64) {
@@ -112,8 +91,9 @@ func buildShortFrame(rate, nch int, p shortPattern, ampSeed uint64) (frame []byt
 			xr[g][ch] = buildShortXr(&seed, 4096)
 		}
 	}
-	xmin := looseShortXmin()
-	frame = enc.AppendFrameShortPin(nil, 9, rate, nch, &bt, &xr, &xmin)
+	// Equal exponents ask for no amplification (scf, subblock_gain and scalefac_scale
+	// all 0), which the readback gates below rely on.
+	frame = enc.AppendFrameShortPin(nil, 9, rate, nch, &bt, &xr, new([2][2][39]int))
 	return frame, xr
 }
 
@@ -175,7 +155,7 @@ func checkShortSideInfoGranule(t *testing.T, gi, ch int, g *grInfo, want int) {
 				t.Fatalf("gr %d ch %d: subblockGain[%d] = %d, want 0..7", gi, ch, w, sg)
 			}
 			if sg != 0 {
-				t.Fatalf("gr %d ch %d: subblockGain[%d] = %d, want 0 (looseShortXmin never escalates)", gi, ch, w, sg)
+				t.Fatalf("gr %d ch %d: subblockGain[%d] = %d, want 0 (equal exponents need none)", gi, ch, w, sg)
 			}
 		}
 	}
@@ -318,7 +298,7 @@ func quantizeIxPin(absXr, is float64) int32 {
 // ~130% at ix=1 down to ~0.02% near maxQuantPin), so a fixed magnitude
 // tolerance is either far too loose at the top of the range or a
 // guaranteed false failure at the bottom. Comparing indices sidesteps
-// that: since looseShortXmin pins every granule-channel to an all-zero
+// that: since buildShortFrame pins every granule-channel to an all-zero
 // scalefactor state (bandExtraQuarters == 0 for every band), the decoded
 // scf[] is UNIFORM across every band of a granule-channel (same
 // l3LdexpQ2(gain, 0) call every time), so is = 1/scf[0] is the single
@@ -333,8 +313,7 @@ func quantizeIxPin(absXr, is float64) int32 {
 // a misplaced window-switching region boundary would misalign which table
 // decodes which line and produce indices far outside this tolerance, not
 // just a marginal magnitude drift. It does NOT exercise subblock_gain:
-// with looseShortXmin every granule-channel's subblock_gain is provably 0
-// (its own doc comment), so a subblock_gain sign/shift/window-index bug in
+// every granule-channel's subblock_gain is 0 in buildShortFrame's frames, so a subblock_gain sign/shift/window-index bug in
 // l3ReadScalefactors would go undetected here; TestEncShortSubblockGain-
 // Readback below is the gate for that mechanism.
 //
@@ -375,9 +354,8 @@ func checkSpectralRoundTrip(t *testing.T, gi, ch int, xr *[576]float64, dst []fl
 // pattern, it decodes side info, scalefactors, and the Huffman spectrum
 // directly (bypassing MDCT/synthesis) and requires the dequantized
 // spectrum to match the encoder's own xr within the quantizer's noise
-// bound. Because looseShortXmin pins every granule-channel to an
-// all-zero scalefactor state (bandExtraQuarters == 0 for every band,
-// looseShortXmin's own doc comment), a faithful round trip here directly
+// bound. Because buildShortFrame pins every granule-channel to an
+// all-zero scalefactor state (bandExtraQuarters == 0 for every band), a faithful round trip here directly
 // proves the decoder's per-band effective dequant step agrees with the
 // encoder's intent band-for-band: a wrong sfbTab row or a misplaced
 // region boundary would show up as a localized reconstruction failure
@@ -412,7 +390,7 @@ func TestEncShortSpectralReadback(t *testing.T) {
 				main.SetPos(pos)
 				l3ReadScalefactors(hdr, scf[:], istPos[ch][:], g, &main, ch)
 				if scf[0] == 0 {
-					t.Fatalf("gr %d ch %d: scf[0] = 0, want > 0 (looseShortXmin: bandExtraQuarters is 0 for every band, so scf must be a nonzero, band-uniform gain)", gi, ch)
+					t.Fatalf("gr %d ch %d: scf[0] = 0, want > 0 (bandExtraQuarters is 0 for every band, so scf must be a nonzero, band-uniform gain)", gi, ch)
 				}
 
 				var dst [576]float32
@@ -504,13 +482,10 @@ func expectScfForSubblockGain(gg int, sg [3]int, i int) float32 {
 // TestEncShortSubblockGainReadback is Task A4's fix-round-1 gate for the
 // decoder's short-only subblock_gain dequant term (iscf[base+i] +=
 // gr.subblockGain[i] << sh, internal/dec/scalefactors.go): TestEncShort-
-// SpectralReadback's looseShortXmin fixture never drives outerLoop's
-// escalateSubblockGain, so subblock_gain was 0 in every one of that test's
-// 24 grid cases and this arithmetic went completely uncovered (a sign
-// flip, a wrong shift amount, or a misrouted window index would have
-// produced byte-identical output in every case). Rather than relying on the
-// outer loop to choose a subblock_gain (see enc.AppendFrameShortPinSG's doc
-// comment), this forces forcedSubblockGain=[1,2,3]
+// SpectralReadback's frames have subblock_gain 0 in every one of that test's
+// 24 grid cases and leave this arithmetic uncovered (a sign
+// flip, a wrong shift amount, or a misrouted window index would
+// produce byte-identical output in every case). This forces forcedSubblockGain=[1,2,3]
 // directly through that test-only pin, then decodes side info and
 // scalefactors and checks the decoded scf[] against
 // expectScfForSubblockGain's independent prediction for every band of
@@ -564,31 +539,17 @@ func TestEncShortSubblockGainReadback(t *testing.T) {
 	})
 }
 
-// TestEncShortSubblockGainIntegratedReadback is the decoder-side half of
-// Phase 4 increment 7 Task B2's carry-forward fix (the enc-package
-// TestOuterLoopShortSubblockGainIntegrated proves the loop.go integration
-// fix at the outerLoop level; this proves the SAME real, escalation-driven
-// state round-trips through the actual bitstream, not just outerLoop's
-// return value). Unlike TestEncShortSubblockGainReadback (which forces a
-// known subblock_gain through the AppendFrameShortPinSG bypass), this
-// drives the REAL AppendFrameShortPin path, so subblock_gain here is
-// whatever outerLoop's masking-driven escalation actually decided.
-//
-// Granule 0 channel 0 carries the identical asymmetric construction the
-// enc-side test uses: coding band 36 (sfb12, window0, the widest short
-// band, lines [408,464) at 44.1kHz) is a loud LCG-varied anchor that pins
-// the minimum gain without ever needing its own scalefactor; coding band 16
-// (sfb5, window1, lines [74,82)) is a much quieter LCG-varied signal whose
-// xmin (0.001) sits strictly above the scf+scalefac_scale-only ceiling
-// (0.0013373726902515585, independently measured on the enc side), so
-// reaching it requires subblock_gain. Granule 1 gets a generic, easily
-// satisfiable spectrum (looseShortXmin) so its coding is irrelevant noise
-// around the granule-channel under test.
+// TestEncShortSubblockGainIntegratedReadback decodes a short granule whose bands
+// ask for exponents only subblock_gain can reach, as the allocator's own conversion
+// (scalefactorsFor) sets the side info: coding band 36 (sfb12, window0, lines [408,464)
+// at 44.1kHz) is loud and asks for exponent 0, coding band 16 (sfb5, window1, lines
+// [74,82)) is quiet and asks for 84, beyond the 60 that scalefactor 15 at the coarse
+// scalefac_scale gives. The decoded band 16 must come back with the quantization error of
+// a step 2^(84/4) finer than band 36's. Granule 1 is a generic spectrum.
 func TestEncShortSubblockGainIntegratedReadback(t *testing.T) {
 	const anchorStart, anchorWidth = 408, 56 // coding band 36 (sfb12, window0)
 	const wStart, wWidth = 74, 8             // coding band 16 (sfb5, window1)
-	const wWindow = 1
-	const target = 0.001
+	const wBand, wWindow, wExponent = 16, 1, 84
 
 	var bt [2][2]int
 	bt[0][0], bt[1][0] = blkShort, blkShort
@@ -596,20 +557,19 @@ func TestEncShortSubblockGainIntegratedReadback(t *testing.T) {
 	var xr [2][2][576]float64
 	seed := uint64(31)
 	// The float64 conversions keep the products from fusing into the sums on
-	// arm64, as in the enc-side test.
+	// arm64.
 	for i := range anchorWidth {
-		xr[0][0][anchorStart+i] = 8000000 + float64(testsignal.LCG(&seed)*1000000)
+		xr[0][0][anchorStart+i] = 0.5 + float64(testsignal.LCG(&seed)*0.06)
 	}
 	for i := range wWidth {
-		xr[0][0][wStart+i] = 50 + float64(testsignal.LCG(&seed)*100)
+		xr[0][0][wStart+i] = 3e-6 + float64(testsignal.LCG(&seed)*6e-6)
 	}
 	seed2 := uint64(0xB19E)
 	xr[1][0] = buildShortXr(&seed2, 4096)
 
-	xmin := looseShortXmin()
-	xmin[0][0][16] = target
-
-	frame := enc.AppendFrameShortPin(nil, 14, 0, 1, &bt, &xr, &xmin) // bitrateIndex 14 = 320kbps, srIndex 0 = 44100Hz, generous budget
+	var exponents [2][2][39]int
+	exponents[0][0][wBand] = wExponent
+	frame := enc.AppendFrameShortPin(nil, 14, 0, 1, &bt, &xr, &exponents) // bitrateIndex 14 = 320kbps, srIndex 0 = 44100Hz, generous budget
 
 	hdr := frame[:4]
 	rd := bits.NewReader(frame[4:])
@@ -619,7 +579,7 @@ func TestEncShortSubblockGainIntegratedReadback(t *testing.T) {
 	}
 	g0 := &gr[0]
 	if g0.subblockGain[wWindow] == 0 {
-		t.Fatalf("gr 0 ch 0: subblockGain[%d] = 0, want > 0 (the real escalation must have fired for this scenario, per the enc-side proof)", wWindow)
+		t.Fatalf("gr 0 ch 0: subblockGain[%d] = 0, want > 0", wWindow)
 	}
 
 	mainData := frame[4+sideInfoBitsFor(1)/8:]
@@ -627,23 +587,21 @@ func TestEncShortSubblockGainIntegratedReadback(t *testing.T) {
 	var istPos [40]uint8
 	var scf [40]float32
 	l3ReadScalefactors(hdr, scf[:], istPos[:], g0, &main, 0)
+	if got := 4 * math.Log2(float64(scf[36]/scf[wBand])); math.Abs(got-wExponent) > 1.01 {
+		t.Errorf("band %d is dequantized %.2f quarter-steps finer than band 36, want %d", wBand, got, wExponent)
+	}
 
 	var dst [576]float32
 	l3Huffman(dst[:], &main, g0, scf[:], int(g0.part23Length))
 	if main.Overrun() {
 		t.Fatalf("gr 0 ch 0: bits.Reader overran main data")
 	}
-
-	var gotNoise float64
 	for i := range wWidth {
-		d := xr[0][0][wStart+i] - float64(dst[wStart+i])
-		gotNoise += d * d
-	}
-	if gotNoise > target {
-		t.Fatalf("decoded reconstruction noise for band 16 = %v, want <= target %v: the real bitstream round trip must meet the same masking target outerLoop coded against", gotNoise, target)
-	}
-	const noSsgCeiling = 0.0013373726902515585 // measured on the enc side, scf+scale-only, no subblock_gain
-	if gotNoise >= noSsgCeiling {
-		t.Fatalf("decoded reconstruction noise for band 16 = %v did not improve past the no-ssg ceiling %v: subblock_gain's contribution did not survive the round trip", gotNoise, noSsgCeiling)
+		// |x| = step*n^(4/3), so half a quantizer step is 2/3 step^(3/4) x^(1/4); the
+		// quantizer's rounding offset adds a fifth.
+		x, step := xr[0][0][wStart+i], float64(scf[wBand])
+		if d := math.Abs(x - float64(dst[wStart+i])); d > 0.8*math.Pow(step, 0.75)*math.Pow(x, 0.25) {
+			t.Errorf("line %d: %v came back as %v, step %v", wStart+i, x, dst[wStart+i], step)
+		}
 	}
 }

@@ -192,12 +192,11 @@ func f64(x []float32) []float64 {
 // TestMsIdenticalChannels/TestMsAntiCorrelated/TestMsHardPanSelectsLR share,
 // at 44.1kHz/320kbps: noise content (TestMsIdenticalChannels) is much harder
 // to compress than the tonal content encx_roundtrip_test.go's
-// roundTripSNRFloorsDB grid uses (no low-entropy structure for the
-// masking-driven bit escalation to exploit), so this floor is set
+// roundTripSNRFloorsDB grid uses, so this floor is set
 // independently rather than reusing that grid's tonal numbers, and 3dB below
-// the measured minimum across the three gates (measured: 16.45dB noise,
-// 78.84dB tone; see each test's t.Logf output).
-const msNoiseFloorDB = 13.0
+// the measured minimum across the three gates (measured: 16.12dB noise,
+// 79.71dB tone; see each test's t.Logf output).
+const msNoiseFloorDB = 13.1
 
 // TestMsSqrt2Calibration is the silent-factor tripwire (the
 // quantGainBase-214 class, see quantize.go's doc comment for that earlier

@@ -233,7 +233,8 @@ func TestEncoderDefaultBitrate(t *testing.T) {
 
 // TestEncoderResetDeterminism requires an Encoder that is Reset in the middle
 // of a stream to encode the next one, in another format, as a new Encoder does:
-// no analysis history, block type or reservoir state may survive. The first
+// no analysis history, block type, reservoir or allocator state may survive. The next
+// stream begins quietly, where the bits it is given show what a loud one left. The first
 // stream alternates quiet and loud frames, so it also codes short blocks. One
 // that ends loud leaves loud history of both channels behind, and one that ends
 // on the first loud frame after a quiet one leaves a start block behind. The
@@ -252,7 +253,7 @@ func TestEncoderResetDeterminism(t *testing.T) {
 		return stream
 	}
 	encodeAndDrain := func(e *mp3.Encoder, channels int) []byte {
-		stream, err := e.EncodeFrame(encode(e, channels, 0.5, 0.5, 0.5, 0.5, 0.5), nil)
+		stream, err := e.EncodeFrame(encode(e, channels, 0.01, 0.01, 0.01, 0.5, 0.5), nil)
 		if err != nil {
 			t.Fatalf("drain EncodeFrame: %v", err)
 		}

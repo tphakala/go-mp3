@@ -7,11 +7,9 @@ tasks:
     cmds: [go vet ./...]
   test:
     # -timeout 20m matches ci.yml's test job. The default 600s go test
-    # timeout is too tight for the encoder's masking-driven budget
-    # escalation on low-bitrate broadband content, so headroom is still
-    # needed. The suite total is dominated by packages other than internal/enc,
-    # and the slower shared CI runner measures about 10-11 min; 20m keeps
-    # roughly 2x headroom over that.
+    # timeout is too tight for the compute-heavy suite. The suite total is
+    # dominated by packages other than internal/enc, and the slower shared CI
+    # runner measures about 10-11 min; 20m keeps roughly 2x headroom over that.
     cmds: [go test ./... -timeout 20m]
   lint:
     desc: Run golangci-lint (same config as go-flac/go-aac/go-wav)

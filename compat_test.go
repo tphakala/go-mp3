@@ -549,8 +549,7 @@ func TestCompatFfmpegMpg123MS(t *testing.T) {
 
 // TestCompatFfmpegMpg123ShortBlocks extends the compat gate with the
 // click-train and tone+click programs (mono, 128 and 320 kbps, every
-// sample rate: the bitrates where short-block side info and the
-// bit-reservoir's subblock_gain escalation are most exercised). Both
+// sample rate). Both
 // programs must decode cleanly under ffmpeg and mpg123, AND (the Inc6
 // vacuous-pass lesson) must actually contain short-block-coded granules:
 // countShortGranules walks the side-info bits directly (mirroring

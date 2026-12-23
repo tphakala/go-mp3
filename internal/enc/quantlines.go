@@ -21,7 +21,7 @@ import "math"
 // V + quantRounding to within 5*2^-53*(V+1), far less than the slack below.
 //
 //  1. The product p with expStepHi. float32(|x|), the two square roots and the
-//     product in absPow34 add 0.75u, 0.5u, u and 0.5u of relative error, ampStep
+//     product in loadLines add 0.75u, 0.5u, u and 0.5u of relative error, ampStep
 //     and its product u each, the gain step's rounding and its product u each:
 //     6.75u. The step is widened by 9u, so V*(1+2.2u) <= p <= V*(1+15.8u).
 //  2. The sum s = p + quantHi, rounded by at most u*|s|. quantHi is 0.26u above
@@ -34,7 +34,7 @@ import "math"
 //     V < s + 0.1, so the last three terms sum to more than 0, and n <= N < n+1.
 //  5. Where quantTop cuts s, N is above maxQuant and quantizeBandGo clamps too.
 //  6. Where a product underflows float32, V < 0.5 at every exponent the encoder
-//     forms (in absPow34 that takes |x| < 2^-84), so N < 1 and n = 0.
+//     forms (in loadLines that takes |x| < 2^-84), so N < 1 and n = 0.
 //
 // TestQuantLinesExact walks the boundaries.
 const (

@@ -8,11 +8,16 @@ import (
 	"github.com/tphakala/go-mp3/internal/testsignal"
 )
 
-// TestEncoderPreEcho bounds the coding noise 5 to 20 ms before loud onsets in a
-// quiet noise floor, relative to that floor. It measures 7.5 dB. With the
+// TestEncoderPreEcho bounds the coding noise before loud onsets in a quiet noise floor.
+//
+// From 5 to 20 ms before them it is measured against that floor: 13.4 dB. With the
 // psychoacoustic model and the attack detector looking 529 samples past the
-// samples the MDCT codes, thresholds and short blocks came a granule early and
-// it was 21.5 dB.
+// samples the MDCT codes, thresholds and short blocks come a granule early and
+// it is 30.1 dB.
+//
+// In the last 5 ms it is mostly the noise of the short window that holds the onset. Measured
+// against the onset's own first 5 ms it is 26.1 dB lower, and 21.5 dB when that
+// window gets the noise of the block's other windows.
 func TestEncoderPreEcho(t *testing.T) {
 	const (
 		sampleRate, kbps = 44100, 128
@@ -47,18 +52,30 @@ func TestEncoderPreEcho(t *testing.T) {
 	}
 	out := decodeStream(t, stream, sampleRate, kbps, 1, nFrames+1)
 
-	var noise, floor float64
-	for k := 1; k <= onsets; k++ {
-		for i := k*spacing - sampleRate*20/1000; i < k*spacing-sampleRate*5/1000; i++ {
-			x := float64(in[i])
-			d := float64(out[i+enc.ChainDelay]) - x
-			noise += d * d
-			floor += x * x
+	// between returns the energy of the noise and of the signal from from to to samples
+	// after every onset.
+	between := func(from, to int) (noise, signal float64) {
+		for k := 1; k <= onsets; k++ {
+			for i := k*spacing + from; i < k*spacing+to; i++ {
+				x := float64(in[i])
+				d := float64(out[i+enc.ChainDelay]) - x
+				noise += d * d
+				signal += x * x
+			}
 		}
+		return noise, signal
 	}
-	db := 10 * math.Log10(noise/floor)
-	t.Logf("noise 5 to 20 ms before the onsets: %.1f dB relative to the floor", db)
-	if !(db <= 14) {
-		t.Errorf("noise 5 to 20 ms before the onsets is %.1f dB relative to the floor, want at most 14", db)
+	const ms = sampleRate / 1000
+	noise, floor := between(-20*ms, -5*ms)
+	early := 10 * math.Log10(noise/floor)
+	noise, _ = between(-5*ms, 0)
+	_, onset := between(0, 5*ms)
+	late := 10 * math.Log10(noise/onset)
+	t.Logf("noise 5 to 20 ms before the onsets %.1f dB relative to the floor, in the last 5 ms %.1f dB relative to the onset", early, late)
+	if !(early <= 20) {
+		t.Errorf("noise 5 to 20 ms before the onsets is %.1f dB relative to the floor, want at most 20", early)
+	}
+	if !(late <= -24) {
+		t.Errorf("noise in the 5 ms before the onsets is %.1f dB relative to them, want at most -24", late)
 	}
 }

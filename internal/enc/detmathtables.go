@@ -34,3 +34,11 @@ var pexp2Poly = [15]float64{
 
 // sqrtHalf is the nearest float64 of sqrt(1/2).
 const sqrtHalf = 0x1.6a09e667f3bcdp-01
+
+// plog2Poly are the coefficients of a polynomial for log2(1+y)/y on [0, 1], the ones
+// kernelgen's log2Poly gives the psychoacoustic kernels (how they were found is
+// said there). TestPlog2 bounds the error.
+var plog2Poly = [9]float64{
+	0x1.715476p+00, -0x1.71536ap-01, 0x1.ec3716p-02, -0x1.6ee5f4p-02, 0x1.19d396p-02,
+	-0x1.91e5bap-03, 0x1.ca106ep-04, -0x1.579d1p-05, 0x1.e4aa42p-08,
+}

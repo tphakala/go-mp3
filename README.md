@@ -129,26 +129,25 @@ your context between `Write` calls.
 
 ## Encoder speed
 
-Encoding cost depends on the material: tonal audio is the cheapest, and
-noise-like audio (broadband noise, or a tone over a low-level noise floor)
-costs about 1.5 to 1.9 times as much. Realtime factor (seconds of audio encoded
-per second of wall time) on one core, for the first 6 seconds of each synthetic
-stereo program at 128 kbps and 44.1 kHz unless noted:
+Encoding cost depends on the material: of the programs below, a click train
+over a tone costs the most, about 1.3 times as much as tonal audio at the same
+bitrate, and noise-like audio about 1.1 times. Realtime factor
+(seconds of audio encoded per second of wall time) on one core, for the first 6
+seconds of each synthetic stereo program at 128 kbps and 44.1 kHz unless noted:
 
 | Program                              | Intel NUC7 (i5-7260U) | Raspberry Pi 5 |
 |--------------------------------------|-----------------------|----------------|
-| tonal (a few partials)               | 332x                  | 169x           |
-| tone plus low-level noise            | 179x                  | 100x           |
-| transient (click train over a tone)  | 281x                  | 153x           |
-| broadband noise                      | 197x                  | 110x           |
-| broadband noise, 32 kbps at 48 kHz   | 185x                  | 97x            |
+| tonal (a few partials)               | 461x                  | 232x           |
+| tone plus low-level noise            | 409x                  | 221x           |
+| transient (click train over a tone)  | 350x                  | 186x           |
+| broadband noise                      | 412x                  | 222x           |
+| broadband noise, 32 kbps at 48 kHz   | 401x                  | 204x           |
 
-Broadband noise is close to the worst case for this encoder. On ten files (three
-recordings, a louder copy of each, a stereo mix and three of the synthetic
-programs) at 64, 96 and 128 kbps, on one core, go-mp3 encodes 2.3 to 5.8 times
-as fast as ffmpeg's libmp3lame at its default settings on the i5-7260U, and 1.5
-to 3.4 times as fast on the Raspberry Pi 5. LAME scores higher on PEAQ at the
-same bitrate (see below).
+On ten files (three recordings, a louder copy of each, a stereo mix and three of
+the synthetic programs) at 64, 96 and 128 kbps, on one core, go-mp3 encodes 4.4
+to 8.4 times as fast as ffmpeg's libmp3lame at its default settings on the
+i5-7260U, and 2.7 to 5.7 times as fast on the Raspberry Pi 5. LAME scores higher
+on PEAQ at the same bitrate (see below).
 
 CI runs a throughput gate (`task throughput:gate`) that fails when an encoder
 change drops any of its programs below its floor, half the slowest realtime

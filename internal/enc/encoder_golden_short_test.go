@@ -104,7 +104,6 @@ type shortPathShape struct {
 	shortGC int // granule-channels coded as short blocks
 	mixed   int // granules whose two channels have different block types
 	msShort int // M/S frames holding a short granule
-	keptSsg int // granule-channels whose kept coding has a nonzero subblock_gain
 }
 
 // observe adds the frame e coded last.
@@ -114,9 +113,6 @@ func (s *shortPathShape) observe(e *Encoder) {
 		for ch := range e.nch {
 			if e.bt[g][ch] == blockShort {
 				s.shortGC++
-			}
-			if e.gr[g][ch].sf.subblockGain != [3]int{} {
-				s.keptSsg++
 			}
 		}
 		if e.nch == 2 && e.bt[g][0] != e.bt[g][1] {
@@ -129,7 +125,7 @@ func (s *shortPathShape) observe(e *Encoder) {
 }
 
 // TestEncodeGoldenShortPaths freezes sha256(full encoded stream, drained) for
-// programs that drive short-block granules through the outer loop: stereo
+// programs that drive short-block granules through the allocator: stereo
 // short runs, channels with different block types, M/S frames holding short
 // granules, short runs that continue or stay short one more granule (the
 // blockTypeFor bridge), an attack in the first frame, and bitrates from 32 to
@@ -147,25 +143,23 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 		frames [][][]float32
 		// need holds the least count of each shape the row must reach. Every
 		// row must also code a short granule, whatever need.shortGC says.
-		// 44100_1ch_64kbps_transient is the row that keeps a nonzero
-		// subblock_gain.
 		wantHex string
 		need    shortPathShape
 	}{
 		{"44100_2ch_128kbps_shapes", Config{SampleRate: 44100, Channels: 2, BitrateKbps: 128}, shortShapesProgram(),
-			"af4d6cf6977a224b4247a4bb84c1c10a0c3bf5fba3174a07c6fec99946007b74", shortPathShape{mixed: 1, msShort: 1}},
+			"574f66e84be2b1b948ed4bfdd13731f443b708dee3d16be00ce356837caa5c80", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_32kbps_shapes", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, shortShapesProgram(),
-			"edc5963e7b7a8fa8decfc51545187ace00cd8af3d76b9976769c6a886bbe4c5b", shortPathShape{mixed: 1, msShort: 1}},
+			"f69c4223172f946bdb8e5a8889dbe0af2062e514ee1bd9c69546d4bdb7581740", shortPathShape{mixed: 1, msShort: 1}},
 		{"32000_2ch_64kbps_shapes", Config{SampleRate: 32000, Channels: 2, BitrateKbps: 64}, shortShapesProgram(),
-			"755447d125438465cae0a46723ee2dba6a0bb5e022f2c93403d7336ff7175bf7", shortPathShape{mixed: 1, msShort: 1}},
+			"6fee3dee403727d4073015bf032b6b49f021bb308a48ae521a9d30648ae62bb9", shortPathShape{mixed: 1, msShort: 1}},
 		{"48000_2ch_320kbps_clicks", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 320}, clickTrainProgram(2, 8),
-			"3b181795bec076ac0bcdac471f070c2da4e3716cd3cfebafc2e1f4a463a5060d", shortPathShape{msShort: 1}},
+			"14590e06bf717e30a73f00f38bd0bfcc1837f00e86817342bc5e3df726503be5", shortPathShape{msShort: 1}},
 		{"44100_1ch_320kbps_clicks", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 320}, clickTrainProgram(1, 8),
-			"435da382b47b991b64d7dea9466a217a878a8b2f124af8ddfe3fe959fe904c83", shortPathShape{}},
+			"48cf96f94e27c4c481f7841ac8bc0c07dfbb03ff4f55d086021d2c06d5993be4", shortPathShape{}},
 		{"48000_2ch_32kbps_transient", Config{SampleRate: 48000, Channels: 2, BitrateKbps: 32}, transientProgram(2, 8),
-			"68a8b335067404396fac11201003aeaa84bb5eb3ada268e79e439445896ebce5", shortPathShape{msShort: 1}},
+			"733986bd7366cd0be9510e1d8dcff70add040a758fee59ae600a8406f42840f2", shortPathShape{msShort: 1}},
 		{"44100_1ch_64kbps_transient", Config{SampleRate: 44100, Channels: 1, BitrateKbps: 64}, transientProgram(1, 8),
-			"15550f5ca9b9ed3d6b6a84b2ade3310186648d3695c12e2f64e56fbdd4aaa465", shortPathShape{keptSsg: 1}},
+			"475efeaae6ce53b0b066116e2aafde653a3e953ef6e59c102dc6a3908da79860", shortPathShape{}},
 	}
 
 	for _, c := range cases {
@@ -202,9 +196,6 @@ func TestEncodeGoldenShortPaths(t *testing.T) {
 			}
 			if shape.msShort < c.need.msShort {
 				t.Errorf("no M/S frame with a short granule")
-			}
-			if shape.keptSsg < c.need.keptSsg {
-				t.Errorf("no kept coding with a nonzero subblock_gain")
 			}
 		})
 	}

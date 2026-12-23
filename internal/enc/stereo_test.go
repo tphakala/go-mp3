@@ -17,7 +17,8 @@ func TestButterflyExactness(t *testing.T) {
 	// Identical channels: the difference is EXACTLY zero (l-l == 0 in
 	// IEEE-754), so the S spectrum is exactly zero.
 	r2 := l
-	butterflyXr(&l, &r2, &m, &s)
+	m, s = l, r2
+	butterflyXr(&m, &s)
 	for i := range s {
 		if s[i] != 0 {
 			t.Fatalf("identical channels: s[%d] = %v, want exactly 0", i, s[i])
@@ -36,9 +37,10 @@ func TestButterflyExactness(t *testing.T) {
 	// seed. 8 ulp leaves headroom while staying about 2^49x tighter than
 	// any factor/sign/constant error (~2^52 ulp), so it still catches
 	// every real bug.
-	var m2, s2 [576]float64
-	butterflyXr(&l, &r, &m, &s)
-	butterflyXr(&m, &s, &m2, &s2) // m2 ~= l, s2 ~= r
+	m, s = l, r
+	butterflyXr(&m, &s)
+	m2, s2 := m, s
+	butterflyXr(&m2, &s2) // m2 ~= l, s2 ~= r
 	for i := range l {
 		if d := ulpDistance(m2[i], l[i]); d > 8 {
 			t.Fatalf("round trip: m2[%d] %d ulp from l", i, d)

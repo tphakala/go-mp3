@@ -1,0 +1,91 @@
+//go:build !noasm
+
+#include "textflag.h"
+
+// func loadLinesAVX2(xr *[576]float64, width *[39]int, nBands int, sgn, x34 *[576]float32, top, roots *[40]float32)
+TEXT ·loadLinesAVX2(SB), NOSPLIT, $0-56
+	MOVQ xr+0(FP), SI
+	MOVQ width+8(FP), DX
+	MOVQ nBands+16(FP), CX
+	MOVQ sgn+24(FP), DI
+	MOVQ x34+32(FP), R8
+	MOVQ top+40(FP), R9
+	MOVQ roots+48(FP), R10
+	VPCMPEQD Y15, Y15, Y15
+	VPSRLD $1, Y15, Y15 // clears the sign bit
+band:
+	MOVQ (DX), AX
+	ADDQ $8, DX
+	VXORPS Y14, Y14, Y14 // partial sums of the roots
+	VXORPS Y13, Y13, Y13 // largest magnitudes
+	SUBQ $8, AX
+	JLT  fold
+loop8:
+	VCVTPD2PSY (SI), X0
+	VCVTPD2PSY 32(SI), X1
+	VINSERTF128 $1, X1, Y0, Y0
+	VMOVUPS Y0, (DI)
+	VANDPS Y15, Y0, Y0
+	VSQRTPS Y0, Y1
+	VMAXPS Y0, Y13, Y13
+	VADDPS Y1, Y14, Y14
+	VMULPS Y1, Y0, Y0
+	VSQRTPS Y0, Y0
+	VMOVUPS Y0, (R8)
+	ADDQ $64, SI
+	ADDQ $32, DI
+	ADDQ $32, R8
+	SUBQ $8, AX
+	JGE  loop8
+fold:
+	VEXTRACTF128 $1, Y14, X2
+	VEXTRACTF128 $1, Y13, X3
+	VADDPS X2, X14, X14
+	VMAXPS X3, X13, X13
+	ADDQ $4, AX // lines left less four
+	JLT  tail2
+	VCVTPD2PSY (SI), X0
+	VMOVUPS X0, (DI)
+	VANDPS X15, X0, X0
+	VSQRTPS X0, X1
+	VMAXPS X0, X13, X13
+	VADDPS X1, X14, X14
+	VMULPS X1, X0, X0
+	VSQRTPS X0, X0
+	VMOVUPS X0, (R8)
+	ADDQ $32, SI
+	ADDQ $16, DI
+	ADDQ $16, R8
+	SUBQ $4, AX
+tail2:
+	CMPQ AX, $-2
+	JLT  next
+	VCVTPD2PSX (SI), X0 // the upper two lanes are 0 and add nothing
+	VMOVLPS X0, (DI)
+	VANDPS X15, X0, X0
+	VSQRTPS X0, X1
+	VMAXPS X0, X13, X13
+	VADDPS X1, X14, X14
+	VMULPS X1, X0, X0
+	VSQRTPS X0, X0
+	VMOVLPS X0, (R8)
+	ADDQ $16, SI
+	ADDQ $8, DI
+	ADDQ $8, R8
+next:
+	VMOVHLPS X14, X14, X2
+	VMOVHLPS X13, X13, X3
+	VADDPS X2, X14, X14
+	VMAXPS X3, X13, X13
+	VMOVSHDUP X14, X2
+	VMOVSHDUP X13, X3
+	VADDSS X2, X14, X14
+	VMAXSS X3, X13, X13
+	VMOVSS X14, (R10)
+	VMOVSS X13, (R9)
+	ADDQ $4, R9
+	ADDQ $4, R10
+	DECQ CX
+	JNZ  band
+	VZEROUPPER
+	RET

@@ -387,14 +387,17 @@ func TestMeasureScoredFiles(t *testing.T) {
 		band     int
 		refPeak  float64
 		degLevel float64 // of the scored decode, against the scored reference
+
+		tolerance float64 // of degLevel
 	}{
-		{"loud", clicks, clicks, 48000, 20000, 0.5, 1},
-		{"quiet", quiet, quiet, 48000, 20000, 0.5, 1},
-		{"stereo, right louder", stereo, stereo, 48000, 20000, 0.5, 1},
-		{"full band", quiet, quiet, 48000, 0, 0.5, 1},
-		{"decode past full scale", tones(48000, 0.2, 1000), tones(48000, 0.8, 1000), 48000, 20000, 0.25, 4},
-		{"silent reference", [][]float64{make([]float64, 48000)}, tones(48000, 0.2, 1000), 48000, 20000, 0, 0},
-		{"resampled", tones(44100, 0.5, 1000), tones(44100, 0.5, 1000), 44100, 20000, 0.5, 1},
+		{"loud", clicks, clicks, 48000, 20000, 0.5, 1, 0.01},
+		{"quiet", quiet, quiet, 48000, 20000, 0.5, 1, 0.01},
+		{"stereo, right louder", stereo, stereo, 48000, 20000, 0.5, 1, 0.01},
+		// The encoder codes the clicks' lines above 20 kHz only coarsely.
+		{"full band", quiet, quiet, 48000, 0, 0.5, 1, 0.02},
+		{"decode past full scale", tones(48000, 0.2, 1000), tones(48000, 0.8, 1000), 48000, 20000, 0.25, 4, 0.01},
+		{"silent reference", [][]float64{make([]float64, 48000)}, tones(48000, 0.2, 1000), 48000, 20000, 0, 0, 0},
+		{"resampled", tones(44100, 0.5, 1000), tones(44100, 0.5, 1000), 44100, 20000, 0.5, 1, 0.01},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stream, err := encodeGoMP3(c.in, c.rate, 320)
@@ -436,7 +439,7 @@ func TestMeasureScoredFiles(t *testing.T) {
 				return
 			}
 			// A clipped decode would lie below its level.
-			if g := quality.Compare(files[0], files[1], 48000).Gain; !(math.Abs(g/c.degLevel-1) <= 0.01) {
+			if g := quality.Compare(files[0], files[1], 48000).Gain; !(math.Abs(g/c.degLevel-1) <= c.tolerance) {
 				t.Errorf("decode at %g times the reference, want %g", g, c.degLevel)
 			}
 		})

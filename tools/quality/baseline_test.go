@@ -157,10 +157,17 @@ func TestQualityBaseline(t *testing.T) {
 	cur := make([]baselineCase, len(specs))
 	for i, spec := range specs {
 		m, lag := measureGoMP3(t, spec)
+		// On an update too: a case measured at another lag must not become the baseline.
+		if lag != mp3TotalDelay {
+			t.Errorf("%s %d/%d: aligned at a lag of %d samples, want the codec delay %d", spec.Program.Name, spec.SampleRate, spec.Kbps, lag, mp3TotalDelay)
+		}
 		cur[i] = toBaselineCase(spec, m, lag)
 	}
 
 	if update {
+		if t.Failed() {
+			return
+		}
 		writeBaseline(t, cur)
 		return
 	}

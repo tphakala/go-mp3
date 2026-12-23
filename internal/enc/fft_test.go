@@ -239,7 +239,7 @@ func TestPsySpectrumMatchesDefinition(t *testing.T) {
 		var p PsyModel
 		p.Reset(0)
 		var out [4]PsyOut
-		p.analyze(&pcm[repL], &pcm[repR], short, [4]*PsyOut{&out[0], &out[1], &out[2], &out[3]})
+		p.analyze(&pcm[repL], &pcm[repR], short, true, [4]*PsyOut{&out[0], &out[1], &out[2], &out[3]})
 		for rep, name := range []string{"L", "R", "M", "S"} {
 			requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], 1024), 120)
 			for w := range 3 {

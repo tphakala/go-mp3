@@ -60,8 +60,8 @@ jobs:
           - {id: pcm-stream, runner: ubuntu-latest, pkg: ./pcm, targets: FuzzStreamDecode, fuzztime: 3m}
           - {id: encoder-api, runner: ubuntu-latest, pkg: ., targets: FuzzEncoderAPI, fuzztime: 1m, cachegen: sig2}
           - {id: dec-encode-validate, runner: ubuntu-latest, pkg: ./internal/dec, targets: FuzzEncodeValidate, fuzztime: 1m, cachegen: sig2}
-          - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzBandNoiseParity FuzzPairBoundParity FuzzPsySpectrumParity FuzzQuantLinesParity FuzzRegionCostParity FuzzScanLinesParity', fuzztime: 30s, cachegen: sig5}
-          - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzBandNoiseParity FuzzPairBoundParity FuzzPsySpectrumParity FuzzQuantLinesParity FuzzRegionCostParity FuzzScanLinesParity', fuzztime: 30s, cachegen: sig5}
+          - {id: enc-parity-amd64, runner: ubuntu-latest, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzLoadLinesParity FuzzPairBoundParity FuzzPsySpectrumParity FuzzQuantLinesParity FuzzRegionCostParity FuzzScanLinesParity', fuzztime: 30s, cachegen: sig6}
+          - {id: enc-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/enc, targets: 'FuzzAnalysisKernelParity FuzzLoadLinesParity FuzzPairBoundParity FuzzPsySpectrumParity FuzzQuantLinesParity FuzzRegionCostParity FuzzScanLinesParity', fuzztime: 30s, cachegen: sig6}
           - {id: dec-parity-amd64, runner: ubuntu-latest, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
           - {id: dec-parity-arm64, runner: ubuntu-24.04-arm, pkg: ./internal/dec, targets: 'FuzzDctIIParity FuzzSynthLoopParity', fuzztime: 30s}
     steps:

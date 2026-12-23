@@ -3,7 +3,8 @@
 // synthetic corpus and optional user WAV files. Both streams are decoded
 // through this project's own pcm decoder, aligned by cross-correlation, and
 // scored with the internal/quality metrics, plus ViSQOL MOS-LQO and PEAQ ODG
-// when those tools are on PATH. Output is a Markdown report and a JSON twin.
+// when those tools are on PATH, on the content up to 20 kHz by default and at a
+// normalized level. Output is a Markdown report and a JSON twin.
 package main
 
 import (
@@ -128,8 +129,10 @@ func runCase(ctx context.Context, tl tools, dir string, spec caseSpec, ref [][]f
 // is at sampleRate, the case's rate. It fails the case when the decoded stream
 // has a different channel count or sample rate than ref: scoring it would
 // align and compare signals on different time bases. The external perceptual
-// tools run only when configured; their failures are reported through errw and
-// leave the value NaN rather than failing the case.
+// tools run only when configured, on the content up to tl.bandHz at the level
+// normalizeLevel sets, while the Go-native metrics see the signals as they are;
+// their failures are reported through errw and leave the value NaN rather than
+// failing the case.
 func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]float64, stream []byte, sampleRate int, crosscheck bool, errw io.Writer) (encoderResult, error) {
 	deg, rate, err := decodeStream(stream)
 	if err != nil {
@@ -158,41 +161,89 @@ func measure(ctx context.Context, tl tools, dir, name, base string, ref [][]floa
 	if tl.scorers == nil || (tl.visqol == "" && tl.peaq == "") {
 		return r, nil
 	}
-	// The reference is aligned per encoder (the lags differ), so its file name
-	// is namespaced too: a shared name would leave -keep holding only the last
-	// encoder's copy, and the other's scores unreproducible.
-	refWav, degWav := base+"-ref-aligned.wav", base+"-aligned.wav"
-	if err := writeWAVFile(filepath.Join(dir, refWav), sampleRate, refA); err != nil {
-		return encoderResult{}, err
-	}
-	if err := writeWAVFile(filepath.Join(dir, degWav), sampleRate, degA); err != nil {
-		return encoderResult{}, err
-	}
-	// Resample once here, so both scorers read the same 48 kHz files.
-	ref48, err := to48k(ctx, tl, dir, refWav, sampleRate)
-	var deg48 string
+	// Resample here, so both scorers read the same 48 kHz files, and before the
+	// low-pass, because resampling adds images of the content near the band edge.
+	ref48, err := to48k(ctx, tl, dir, base+"-ref-aligned", refA, sampleRate)
+	var deg48 [][]float64
 	if err == nil {
-		deg48, err = to48k(ctx, tl, dir, degWav, sampleRate)
+		deg48, err = to48k(ctx, tl, dir, base+"-aligned", degA, sampleRate)
 	}
 	if err != nil {
 		logf(errw, "warning: perceptual scoring %s/%s: %v\n", filepath.Base(dir), name, err)
 		return r, nil
 	}
+	// The scorers react to content nobody hears: PEAQ's basic model takes its
+	// noise floor from the range above 21.6 kHz.
+	ref48, deg48 = normalizeLevel(quality.LowPass(ref48, scoredRate, float64(tl.bandHz)),
+		quality.LowPass(deg48, scoredRate, float64(tl.bandHz)))
+	// The reference is aligned per encoder (the lags differ), so its file name
+	// is namespaced too: a shared name would leave -keep holding only the last
+	// encoder's copy, and the other's scores unreproducible.
+	refWav, degWav := base+"-ref-aligned.wav", base+"-aligned.wav"
+	if err := writeWAVFile(filepath.Join(dir, refWav), scoredRate, ref48); err != nil {
+		return encoderResult{}, err
+	}
+	if err := writeWAVFile(filepath.Join(dir, degWav), scoredRate, deg48); err != nil {
+		return encoderResult{}, err
+	}
 	if tl.visqol != "" {
-		if v, err := runVisqol(ctx, tl, dir, ref48, deg48); err == nil {
+		if v, err := runVisqol(ctx, tl, dir, refWav, degWav); err == nil {
 			r.MOS = v
 		} else {
 			logf(errw, "warning: visqol %s/%s: %v\n", filepath.Base(dir), name, err)
 		}
 	}
 	if tl.peaq != "" {
-		if v, err := runPEAQ(ctx, tl, dir, ref48, deg48); err == nil {
+		if v, err := runPEAQ(ctx, tl, dir, refWav, degWav); err == nil {
 			r.ODG = v
 		} else {
 			logf(errw, "warning: peaq %s/%s: %v\n", filepath.Base(dir), name, err)
 		}
 	}
 	return r, nil
+}
+
+// scoredPeak is the level the reference peaks at in the files the scorers read,
+// -6 dBFS of a full scale of 1.
+const scoredPeak = 0.5
+
+// normalizeLevel returns ref and deg scaled by one gain, which keeps their level
+// difference: the one that brings ref's peak to scoredPeak, or less where deg
+// would pass full scale. The scorers assume a listening level and read 16-bit
+// files, so a quiet clip at its own level is scored near its rounding noise. A
+// silent ref asks for no gain.
+func normalizeLevel(ref, deg [][]float64) (refOut, degOut [][]float64) {
+	gain := 1.0
+	if p := peak(ref); p > 0 {
+		gain = scoredPeak / p
+	}
+	if p := peak(deg); p*gain > 1 {
+		gain = 1 / p
+	}
+	return scaled(ref, gain), scaled(deg, gain)
+}
+
+// peak returns the largest magnitude over all channels.
+func peak(ch [][]float64) float64 {
+	var p float64
+	for _, x := range ch {
+		for _, v := range x {
+			p = max(p, math.Abs(v))
+		}
+	}
+	return p
+}
+
+// scaled returns a copy of ch times gain.
+func scaled(ch [][]float64, gain float64) [][]float64 {
+	out := make([][]float64, len(ch))
+	for c, x := range ch {
+		out[c] = make([]float64, len(x))
+		for i, v := range x {
+			out[c][i] = v * gain
+		}
+	}
+	return out
 }
 
 // writeWAVFile writes planar float64 channels as a 16-bit WAV at path.
@@ -316,6 +367,18 @@ func deinterleaveF32LE(b []byte, channels int) ([][]float64, error) {
 		}
 	}
 	return out, nil
+}
+
+// interleaveF32LE is the inverse of deinterleaveF32LE, for channels of equal
+// length.
+func interleaveF32LE(ch [][]float64) []byte {
+	b := make([]byte, 0, 4*len(ch)*len(ch[0]))
+	for i := range ch[0] {
+		for _, x := range ch {
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(x[i])))
+		}
+	}
+	return b
 }
 
 // alignTrim measures the lag of deg against ref on channel 0 within

@@ -29,6 +29,7 @@ type tools struct {
 
 type scorers struct {
 	visqol, peaq string
+	bandHz       int // the scored files hold the content up to here; 0 for all of it
 	cacheDir     string
 	identity     map[string]string
 	hits         atomic.Int64
@@ -180,21 +181,35 @@ func runTool(ctx context.Context, dir, bin string, args ...string) (string, erro
 	return out.String(), err
 }
 
-// to48k returns the name of a 48 kHz copy of wav inside dir, resampling
-// with ffmpeg when needed. It fails when the rate is not 48 kHz and ffmpeg
-// is absent.
-func to48k(ctx context.Context, tl tools, dir, wav string, sampleRate int) (string, error) {
-	if sampleRate == 48000 {
-		return wav, nil
+// scoredRate is the sample rate both scorers work at.
+const scoredRate = 48000
+
+// to48k returns ch at 48 kHz, resampled with ffmpeg when needed. The samples
+// pass through raw float32 files inside dir, named after name, so nothing is
+// rounded or clipped on the way. It fails when the rate is not 48 kHz and
+// ffmpeg is absent.
+func to48k(ctx context.Context, tl tools, dir, name string, ch [][]float64, sampleRate int) ([][]float64, error) {
+	if sampleRate == scoredRate {
+		return ch, nil
 	}
 	if tl.ffmpeg == "" {
-		return "", fmt.Errorf("%s: %d Hz needs ffmpeg to resample to 48 kHz", wav, sampleRate)
+		return nil, fmt.Errorf("%s: %d Hz needs ffmpeg to resample to 48 kHz", name, sampleRate)
 	}
-	out := strings.TrimSuffix(wav, ".wav") + "-48k.wav"
-	if txt, err := runTool(ctx, dir, tl.ffmpeg, "-v", "error", "-y", "-i", wav, "-ar", "48000", out); err != nil {
-		return "", fmt.Errorf("ffmpeg resample: %w: %s", err, strings.TrimSpace(txt))
+	in, out := name+".f32", name+"-48k.f32"
+	if err := os.WriteFile(filepath.Join(dir, in), interleaveF32LE(ch), 0o644); err != nil {
+		return nil, err
 	}
-	return out, nil
+	const format = "f32le"
+	if txt, err := runTool(ctx, dir, tl.ffmpeg, "-v", "error", "-y",
+		"-f", format, "-ar", fmt.Sprint(sampleRate), "-ac", fmt.Sprint(len(ch)), "-i", in,
+		"-ar", fmt.Sprint(scoredRate), "-f", format, out); err != nil {
+		return nil, fmt.Errorf("ffmpeg resample: %w: %s", err, strings.TrimSpace(txt))
+	}
+	b, err := os.ReadFile(filepath.Join(dir, out))
+	if err != nil {
+		return nil, err
+	}
+	return deinterleaveF32LE(b, len(ch))
 }
 
 // perceptualTool describes one external 48 kHz reference-versus-degraded

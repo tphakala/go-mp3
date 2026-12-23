@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -505,10 +506,11 @@ func TestLameVersion(t *testing.T) {
 // returned unchanged, and a non-48 kHz rate with ffmpeg absent is an error
 // rather than a silent skip that would hand a scorer an unresampled file.
 func TestTo48k(t *testing.T) {
-	if out, err := to48k(t.Context(), tools{}, t.TempDir(), "x.wav", 48000); err != nil || out != "x.wav" {
-		t.Fatalf("48 kHz bypass: out=%q err=%v", out, err)
+	ch := [][]float64{{0.25, -0.5}}
+	if out, err := to48k(t.Context(), tools{}, t.TempDir(), "x", ch, 48000); err != nil || !slices.Equal(out[0], ch[0]) {
+		t.Fatalf("48 kHz bypass: out=%v err=%v", out, err)
 	}
-	if _, err := to48k(t.Context(), tools{}, t.TempDir(), "x.wav", 44100); err == nil {
+	if _, err := to48k(t.Context(), tools{}, t.TempDir(), "x", ch, 44100); err == nil {
 		t.Fatal("44.1 kHz without ffmpeg must error")
 	}
 }

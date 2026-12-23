@@ -55,12 +55,11 @@ func benchFrames(b *testing.B, cfg Config, samples [][]float32) {
 }
 
 // transientSamples builds an nch x 1152 planar float32 buffer with a loud
-// LCG-noise burst confined to the first 192 samples (one attack-detector
-// sub-block, blockswitch.go's attackDetect) and silence elsewhere. Fed
+// LCG-noise burst confined to the first 192 samples and silence elsewhere. Fed
 // back-to-back via b.Loop(), the SAME frame content retriggers the attack
 // detector's energy-ratio test on every call: each call's own silent tail
-// carries a near-zero energy history into the next call's loud opening
-// sub-block, exactly the transition attackDetect compares against.
+// carries a near-zero energy history into the next call's burst, exactly the
+// transition attackDetect (blockswitch.go) compares against.
 func transientSamples(seed *uint64, nch int, amp float32) [][]float32 {
 	out := make([][]float32, nch)
 	for ch := range nch {

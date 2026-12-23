@@ -283,12 +283,11 @@ func fuzzEncodeValidateSeeds() []fuzzEncSeed {
 }
 
 // fuzzClickTrainSeed builds a mono click-train seed: brief LCG-noise clicks
-// confined to the first 192 samples (one attack-detector sub-block) of
-// every other frame, otherwise silent, mirroring compat_test.go's periodic
-// click-train program. Distinct from the identical-channels/burst seeds
-// above (whole-frame noise or square waves): the attack here sits inside an
-// otherwise-silent frame, matching the real click content this seed's name
-// promises.
+// confined to the first 192 samples of every other frame, otherwise silent,
+// mirroring compat_test.go's periodic click-train program. Distinct from the
+// identical-channels/burst seeds above (whole-frame noise or square waves):
+// the attack here sits inside an otherwise-silent frame, matching the real
+// click content this seed's name promises.
 func fuzzClickTrainSeed() []byte {
 	seed := uint64(0xC1CC7A31)
 	return fuzzSeedSamples(4*1152, func(i int) uint32 {

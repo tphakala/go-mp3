@@ -268,7 +268,8 @@ func (p *PsyModel) Reset(srIndex int) {
 }
 
 // AnalyzeGranule runs the long-block and the short-block analysis on one channel
-// alone, as repL (see analyze), and fills all of out.
+// alone, as repL, and fills all of out. pcm is centered on the samples the
+// granule's MDCT codes (see analyze).
 func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
 	p.analyze(pcm, nil, [4]bool{repL: true}, [4]*PsyOut{repL: out})
 }
@@ -280,10 +281,9 @@ func (p *PsyModel) AnalyzeGranule(pcm *[1024]float32, out *PsyOut) {
 // has none and runs only for the representations named in short; the others keep
 // their short-path outputs.
 //
-// l and r are 1024 samples of the two channels, in [-1, 1], oldest first and
-// CENTERED on the granule (design decision 11, increment 7): the granule's own
-// 576 samples start at pcmWindowCenterOffset, with as many samples of history
-// before them as of lookahead after.
+// l and r are 1024 samples of the two channels, in [-1, 1], oldest first, with
+// the center of the samples the granule's MDCT codes (mdctCenter) in their
+// middle.
 func (p *PsyModel) analyze(l, r *[1024]float32, short [4]bool, out [4]*PsyOut) {
 	p.transform(repL, l)
 	if short[repL] || short[repM] || short[repS] {
@@ -320,12 +320,12 @@ func (p *PsyModel) transform(rep int, pcm *[1024]float32) {
 }
 
 // transformShort computes representation rep's spectra of the granule's three
-// short windows, of which window w is centered 192w-32 samples after the
-// granule's first.
+// short windows, of which window w is centered 192*(w-1) samples from the middle
+// of pcm, as the MDCT's short windows are.
 func (p *PsyModel) transformShort(rep int, pcm *[1024]float32) {
 	for w := range 3 {
 		s := &p.spectraShort[rep][w]
-		p.fftShort.Forward(s[:129], s[specLnS:specLnS+129], pcm[pcmWindowCenterOffset+192*w-32-128:][:256], psyWindowShort[:])
+		p.fftShort.Forward(s[:129], s[specLnS:specLnS+129], pcm[512+192*(w-1)-128:][:256], psyWindowShort[:])
 	}
 }
 

@@ -76,11 +76,9 @@ const XminScale float64 = 0x1.fed2bcc6bd0f8p-21
 // TIGHTER spread than XminScale's own long-block calibration grid), not
 // the "applies unchanged" the decision predicted. This surfaced as a real
 // masking-contract regression before the freeze: TestEncoderMaskingContract
-// failed on a hard silence-to-full-amplitude onset (the granule immediately
-// following stream start, where attackDetect's zero initial carry
-// legitimately calls it an attack) once short blocks were live, because
-// XminScale alone made XminS-derived thresholds far tighter than the
-// short-band coding path could ever satisfy, independent of budget.
+// failed on a hard silence-to-full-amplitude onset once short blocks were
+// live, because XminScale alone made XminS-derived thresholds far tighter
+// than the short-band coding path could ever satisfy, independent of budget.
 // Freezing this separate, measured constant is exactly decision 14's
 // documented contingency for that outcome, not a silent absorption.
 const XminScaleShort float64 = 0x1.f72d3b5af9b7dp-17
@@ -109,31 +107,30 @@ func (c Config) validate() error {
 	return nil
 }
 
-// pcmHist layout constants (design decision 11): prevTail (one granule of
-// history before the held frame) + held (the frame codeFrame is about to
-// code) + next (the one-frame lookahead). See the Encoder.pcmHist field
-// doc comment for the full rationale.
+// pcmHist layout constants (design decision 11): prevTail (the history before
+// the held frame, of which granule 0's psymodel window reaches back 753
+// samples) + held (the frame codeFrame is about to code) + next (the one-frame
+// lookahead). See the Encoder.pcmHist field doc comment for the full rationale.
 const (
-	pcmPrevTailLen = 576
+	pcmPrevTailLen = 768
 	pcmHeldLen     = 1152
 	pcmNextLen     = 1152
-	pcmHistLen     = pcmPrevTailLen + pcmHeldLen + pcmNextLen // 2880
+	pcmHistLen     = pcmPrevTailLen + pcmHeldLen + pcmNextLen // 3072
 
-	// pcmWindowCenterOffset is how far the re-centered psymodel window
-	// (decision 11) starts before its granule's own first sample: half of
-	// 1024-576, so the granule sits centered in the window with an equal
-	// 224-sample margin of history and lookahead on each side.
-	pcmWindowCenterOffset = (1024 - 576) / 2
+	// mdctCenter is the center of the samples a granule's MDCT codes, counted
+	// from the granule's first sample. The subband sample of slot k comes from
+	// the 512 samples up to 32k+31, whose center is 32k-225, and the MDCT spans
+	// slots -18 to 17, whose center is -0.5: 32*(-0.5) - 225 = -241. The centers
+	// of its three short windows are 192 samples apart around the same point.
+	mdctCenter = -241
 )
 
-// pcmWindowStart returns pcmHist's offset for granule g's (0 or 1)
-// re-centered 1024-sample psymodel analysis window (design decision 11):
-// the granule's own 576 samples occupy the window's local [224,800), with
-// pcmWindowCenterOffset samples of history before them (reaching back into
-// prevTail for g==0) and the same amount of lookahead after (reaching into
-// next for g==1).
+// pcmWindowStart returns pcmHist's offset for granule g's (0 or 1) 1024-sample
+// psymodel analysis window, which is centered on mdctCenter like the MDCT whose
+// thresholds it gives. Granule 0's reaches back into prevTail, and granule 1's
+// ends inside held.
 func pcmWindowStart(g int) int {
-	return pcmPrevTailLen + g*576 - pcmWindowCenterOffset
+	return pcmPrevTailLen + g*576 + mdctCenter - 512
 }
 
 // Encoder is a stateful MPEG-1 Layer III encoder: it carries the PCM history
@@ -185,14 +182,13 @@ type Encoder struct {
 
 	// pcmHist is the one-frame PCM lookahead's sliding analysis history
 	// (design decision 11), per channel: samples as ingest stores them, in
-	// [-1,1], laid out prevTail(576) + held(1152) + next(1152) =
-	// pcmHistLen. prevTail is the granule immediately preceding the held
+	// [-1,1], laid out prevTail(768) + held(1152) + next(1152) =
+	// pcmHistLen. prevTail is the samples immediately preceding the held
 	// frame; held is the frame codeFrame is about to code (two granules);
 	// next is the frame just staged by the current EncodeFrame call,
-	// consulted only as lookahead (attack detection for wantShort, and the
-	// re-centered psymodel window's trailing 224 samples for granule 1). It is
-	// also the filterbank's memory: AnalyzeSubbands reads the 480 samples
-	// before each granule from it.
+	// consulted only as lookahead (attack detection for wantShort, which reads
+	// its first 47 samples). It is also the filterbank's memory:
+	// AnalyzeSubbands reads the 480 samples before each granule from it.
 	// slidePcmHist advances it by one frame (1152 samples) after every
 	// codeFrame call.
 	pcmHist [2][pcmHistLen]float32
@@ -204,19 +200,18 @@ type Encoder struct {
 	held bool
 
 	// attackCarry is attackDetect's cross-call carry (design decision 9):
-	// the energy of the sub-block immediately preceding the held frame's
-	// granule 0, i.e. the carry attackDetect would have returned right
-	// after processing the PREVIOUS call's held granule 1 (which sits, in
-	// stream order, exactly one granule before this call's held granule
-	// 0). Updated at the end of every analyzeAttacks call.
+	// the energy of the sub-block immediately preceding those of the held
+	// frame's granule 0, i.e. the carry attackDetect returned right after
+	// processing the PREVIOUS call's held granule 1 (which sits, in stream
+	// order, exactly one granule before this call's held granule 0).
+	// Updated at the end of every analyzeAttacks call.
 	attackCarry [2]float64
 
 	// attackPrimed is false until the first analyzeAttacks call has run.
-	// While false, the held frame's granule-0 k=0 sub-block has no genuine
-	// preceding energy (the stream has not started yet), so attackDetect is
-	// seeded with attackNoPrior there instead of the zero attackCarry, which
-	// would otherwise fabricate a spurious stream-start attack. Its zero
-	// value is correct both at construction and after Reset (*e = Encoder{}).
+	// While false, the held frame's granule 0 is the stream's first, which is
+	// not judged, and granule 1 has no genuine preceding energy: see
+	// analyzeAttacks. Its zero value is correct both at construction and after
+	// Reset (*e = Encoder{}).
 	attackPrimed bool
 
 	// wantShort caches this codeFrame call's three attack verdicts per
@@ -478,15 +473,13 @@ func (e *Encoder) EncodeFrame(dst []byte, samples [][]float32) ([]byte, error) {
 }
 
 // slidePcmHist advances pcmHist by one frame (1152 samples) after a
-// codeFrame call: the held frame's second granule becomes the new
-// prevTail, next becomes the new held, and next itself is cleared to zero
-// (silence) pending the following call's stash or the drain's own
-// explicit zero.
+// codeFrame call: the end of the held frame becomes the new prevTail, next
+// becomes the new held, and next itself is cleared to zero (silence) pending
+// the following call's stash or the drain's own explicit zero.
 func (e *Encoder) slidePcmHist() {
 	for ch := range e.nch {
 		h := &e.pcmHist[ch]
-		copy(h[0:pcmPrevTailLen], h[pcmPrevTailLen+576:pcmPrevTailLen+pcmHeldLen])
-		copy(h[pcmPrevTailLen:pcmPrevTailLen+pcmHeldLen], h[pcmPrevTailLen+pcmHeldLen:pcmHistLen])
+		copy(h[:], h[pcmHeldLen:])
 		for i := pcmPrevTailLen + pcmHeldLen; i < pcmHistLen; i++ {
 			h[i] = 0
 		}
@@ -496,8 +489,9 @@ func (e *Encoder) slidePcmHist() {
 // analyzeAttacks runs attackDetect over the three granules the block
 // decision needs (held granule 0, held granule 1, next granule 0), in
 // stream order, chaining each call's carry into the next and filling
-// e.wantShort[ch]. On the first call (attackPrimed false) held granule 0's
-// prevE is seeded with attackNoPrior, since no energy precedes the stream.
+// e.wantShort[ch]. A granule is judged on the 576 samples centered on
+// mdctCenter, so that each third of them is what one of the MDCT's short
+// windows is responsible for.
 // e.attackCarry[ch] is left holding the carry in effect right before next
 // granule 0's own call, which is exactly the carry the FOLLOWING codeFrame
 // call needs to seed its own held granule 0 (that granule IS this call's
@@ -505,23 +499,20 @@ func (e *Encoder) slidePcmHist() {
 func (e *Encoder) analyzeAttacks() {
 	for ch := range e.nch {
 		h := &e.pcmHist[ch]
-		heldG0 := h[pcmPrevTailLen : pcmPrevTailLen+576]
-		heldG1 := h[pcmPrevTailLen+576 : pcmPrevTailLen+pcmHeldLen]
-		nextG0 := h[pcmPrevTailLen+pcmHeldLen : pcmPrevTailLen+pcmHeldLen+576]
+		const start = pcmPrevTailLen + mdctCenter - 288
+		heldG0 := h[start : start+576]
+		heldG1 := h[start+576 : start+1152]
+		nextG0 := h[start+1152 : start+1728] // its last 47 samples are in next
 
-		// At stream start there is no energy preceding the held frame's
-		// granule 0, so its k=0 sub-block has nothing to compare against:
-		// seed prevE with attackNoPrior so the uninitialized zero carry
-		// cannot fabricate an attack (which would force a spurious short
-		// block on the first granule, an illegal 0->2 window transition).
-		// After the first call attackCarry holds the real preceding energy.
-		carry0 := e.attackCarry[ch]
-		if !e.attackPrimed {
-			carry0 = attackNoPrior
+		// All but the last 47 of the stream's first granule's samples lie before
+		// the stream, so it is not judged (its verdict stays false), and what it
+		// holds is no level to compare the next sub-block with: either would make
+		// an attack of sound the stream opens with.
+		var last1 float64
+		last0 := attackNoPrior
+		if e.attackPrimed {
+			e.wantShort[ch][0], last0 = attackDetect(heldG0, e.attackCarry[ch])
 		}
-
-		var last0, last1 float64
-		e.wantShort[ch][0], last0 = attackDetect(heldG0, carry0)
 		e.wantShort[ch][1], last1 = attackDetect(heldG1, last0)
 		e.wantShort[ch][2], _ = attackDetect(nextG0, last1)
 
@@ -613,13 +604,13 @@ var forceLRForTest bool
 // runs, pcmHist already holds prevTail/held/next for the frame about to be
 // coded.
 //
-// ANALYZE: attackDetect runs over the four granules pcmHist spans (held
-// granule 0 and 1, next granule 0 and 1) to get this frame's wantShort
-// verdicts, decideBlockTypes turns those into bt[g][ch] (design decision
-// 10), then for each granule and channel the DSP chain
+// ANALYZE: attackDetect runs over three granules (held granule 0 and 1, next
+// granule 0; see analyzeAttacks) to get this frame's wantShort verdicts,
+// decideBlockTypes turns those into bt[g][ch] (design decision 10), then for
+// each granule and channel the DSP chain
 // (AnalyzeSubbands -> MDCTGranule, then reorderShort into coding order for a
 // short block) produces the spectrum, and the four-way psychoacoustic analysis
-// runs over the re-centered pcmHist window (design decision 11) to get
+// runs over the pcmHist window centered like the MDCT (pcmWindowStart) to get
 // this granule's masking thresholds and perceptual entropy (analyzePsy).
 // e.xminXr and e.gr.peBits are NOT written here: they are wired from the
 // chosen representation in the CODE phase, strictly after DECIDE, so an L/R
@@ -858,11 +849,11 @@ func (e *Encoder) repShort(rep, g int) bool {
 	return e.bt[g][ch] == blockShort
 }
 
-// analyzePsy runs the psychoacoustic analysis of granule g over the re-centered
-// window (design decision 11) into psyOuts, of all four representations for
-// stereo. The short analysis runs only where repShort(rep, g): its outputs are
-// read under that same condition, and it keeps no state between calls, so leaving
-// it out cannot change the stream. The block types are final before this runs.
+// analyzePsy runs the psychoacoustic analysis of granule g over its window
+// (pcmWindowStart) into psyOuts, of all four representations for stereo. The
+// short analysis runs only where repShort(rep, g): its outputs are read under
+// that same condition, and it keeps no state between calls, so leaving it out
+// cannot change the stream. The block types are final before this runs.
 func (e *Encoder) analyzePsy(g int) {
 	window := func(ch int) *[1024]float32 {
 		return (*[1024]float32)(e.pcmHist[ch][pcmWindowStart(g):])

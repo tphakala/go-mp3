@@ -223,7 +223,7 @@ func spectrumOf(rows []float32) []float64 {
 
 // TestPsySpectrumMatchesDefinition compares the model's spectra with the
 // definition of the transform: the long one of the whole window and the short
-// ones of 256 samples from 64, 256 and 448 on. The mid and side spectra must be
+// ones of 256 samples from 192, 384 and 576 on. The mid and side spectra must be
 // those of the mixed samples, also when only one of the two is asked for.
 func TestPsySpectrumMatchesDefinition(t *testing.T) {
 	seed := uint64(5)
@@ -244,7 +244,7 @@ func TestPsySpectrumMatchesDefinition(t *testing.T) {
 			requireSNR(t, name, spectrumOf(p.spectra[rep][:]), definedSpectrum(pcm[rep][:], 1024), 120)
 			for w := range 3 {
 				requireSNR(t, name+" short", spectrumOf(p.spectraShort[rep][w][:]),
-					definedSpectrum(pcm[rep][64+192*w:], 256), 120)
+					definedSpectrum(pcm[rep][192*(w+1):], 256), 120)
 			}
 		}
 	}

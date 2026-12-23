@@ -663,15 +663,13 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // the cross-arch confirmation.
 //
 // Re-frozen again in Phase 4 increment 7 Task B2 (attack-driven window
-// switching, the one-frame PCM lookahead, and the psymodel window
-// re-centering, design decisions 9-11): every one of these four streams'
+// switching, the one-frame PCM lookahead, and a psymodel window with
+// lookahead, design decisions 9-11): every one of these four streams'
 // bytes changed, for two compounding reasons named explicitly here rather
-// than left implicit. First, the psymodel's analysis window is no longer
-// causal (ending at a granule's own last sample); it is now CENTERED on
-// the granule (224 samples of history, 224 of lookahead, decision 11), so
-// every granule's Xmin/PE differs even for content that never switches
-// block type. Second, TestEncodeGolden and TestEncodeGoldenForcedLR no
-// longer drain (a 4-call loop with no trailing nil call, unchanged from
+// than left implicit. First, the psymodel's analysis window no longer ends at
+// a granule's own last sample, so every granule's Xmin/PE differs even for
+// content that never switches block type. Second, TestEncodeGolden and
+// TestEncodeGoldenForcedLR no longer drain (a 4-call loop with no trailing nil call, unchanged from
 // before this task), and the held-frame lookahead (decision 11) means
 // call 1 now only stashes its samples and emits nothing: the hashed
 // stream is 3 coded frames' worth of bytes, not 4, and none of them is
@@ -697,15 +695,14 @@ func TestEncoderReservoirDeterminism(t *testing.T) {
 // Confirmed stable across two consecutive amd64 runs before freezing; the
 // arm64 CI leg is the cross-arch confirmation.
 //
-// The hashes are now the batch outer loop's, which every row has produced
-// since that loop was added; the re-freezes above were made on the one-band
-// search it replaced.
-// Rows that hold L/R frames were re-frozen once more when those frames took
-// mode 01 with mode_extension 00; no other bit of the streams changed.
+// The hashes are now those of the batch outer loop with the psymodel and the
+// attack detector centered on the samples each granule's MDCT codes (mdctCenter),
+// and with mode 01 and mode_extension 00 in the headers of L/R frames; the
+// re-freezes above were made on the one-band search, other windows and mode 00.
 
 // mono320GoldenSHA is the 48 kHz mono 320 kbps golden stream.
 // TestEncodeGolden and TestEncodeGoldenForcedLR freeze the same hash for it.
-const mono320GoldenSHA = "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb914093728302ba712"
+const mono320GoldenSHA = "4af59671f0b289bd602faddd1099c35dd655ec9b7b66eff829af3eb00b4adb26"
 
 // transientGoldenSHA freezes the sha256(full encoded stream) for
 // a controlled transient program (design decisions 9/10/11's decision-path coverage,
@@ -717,7 +714,7 @@ const mono320GoldenSHA = "cc1886c0c5e01dd9640b7df2b382fbb5045adf08c525efb9140937
 // closing long-block tail is covered too. Never re-freeze on an
 // arm64/amd64 mismatch (a determinism bug to fix); the arm64 CI leg (task
 // B4) is the cross-arch confirmation.
-const transientGoldenSHA = "1b557f76a4cad59ee17e69217a628f56d66992f7f4bb4baaf0462ce9e6c0f956"
+const transientGoldenSHA = "f303bdc7cdb692f16b45b523549421181ab4e0fa8976bcea1dee374d82246f72"
 
 func TestEncodeGoldenTransient(t *testing.T) {
 	const nFrames = 10
@@ -754,14 +751,14 @@ func TestEncodeGolden(t *testing.T) {
 		correlated           bool // identical channels (L==R): forces M/S on every frame
 		wantHex              string
 	}{
-		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "264c6bdee53e97164199d22960c13c4820d6535fd3299a130e3eb0032a1f6fa6"},
+		{"44100_2ch_128kbps", 44100, 2, 128, 4, false, "5254ed3f93760f144144a04225d844ab20986767947b18fc2567f529a021f925"},
 		{"48000_1ch_320kbps", 48000, 1, 320, 4, false, mono320GoldenSHA},
-		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "ec6e6c39de34a1ac5513054fb454eef4a0bad8198ff76d9f7aeef8428a49dd13"},
-		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "f3d4bbd763a0a4b033b2a6c9414128c4108302df7848acf241464c8738c4b3c3"},
+		{"32000_2ch_32kbps", 32000, 2, 32, 4, false, "694fe52c8f8ca7a1ed7d27afbc2b65fbb48d386655e5224192279dd72acec602"},
+		{"44100_2ch_128kbps_ms", 44100, 2, 128, 4, true, "b0e6b7fa0fd99794f4dd940930924a314551bae55b4326395540e827e272a2d8"},
 		// Low-bitrate stereo is where an unsound shortcut in the exact global_gain
 		// scan first changes the stream (here from the sixth call on), so this row
 		// runs past the four frames the others use.
-		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "0e4557e71ae9063b5cbb86ced92872ce08e257de305dfa913381afa4dcbde341"},
+		{"44100_2ch_32kbps_8frames", 44100, 2, 32, 8, false, "50e8100191da28b9b485410a81e2905f159088969791f71e41c4a33668ed7f44"},
 	}
 
 	for _, c := range cases {

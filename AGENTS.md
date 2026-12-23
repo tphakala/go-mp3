@@ -208,7 +208,7 @@ Intentional, do not flag:
 
 Encoder quality tuning against LAME. The README's quality snapshot shows go-mp3 level with or ahead of LAME on ViSQOL but about one PEAQ grade behind at 128 kbps, the signature of a psychoacoustic model that does not spend its bits where they matter rather than a coding-noise problem. Aim the tuning there. Every tuning PR re-runs the harness, reports the per-bitrate deltas in its description, re-freezes the encoder goldens and the quality baseline deliberately, and runs the arm64 leg.
 
-Encoder speed is ahead of ffmpeg's libmp3lame (README, Encoder speed), so it is no longer a goal of its own: a quality change may spend some of it, within the floors of the throughput gate.
+Encoder speed is ahead of ffmpeg's libmp3lame (README, Encoder speed). No speed work is planned, but keep what is there: a change must not make the encoder slower.
 
 ## Things that do not belong in the repo
 

@@ -285,7 +285,7 @@ func TestRunBand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "- MOS and ODG cover: " + c.text + ", at a normalized level (reference peak at -6 dBFS)\n"; !strings.Contains(string(md), want) {
+		if want := "- MOS and ODG cover: " + c.text + ", at a normalized level (reference peak at -6 dBFS, or lower where the decode would pass full scale)\n"; !strings.Contains(string(md), want) {
 			t.Errorf("%q: markdown lacks %q", c.flags, want)
 		}
 		b, err := os.ReadFile(filepath.Join(outDir, jsonName))

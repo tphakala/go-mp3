@@ -188,7 +188,7 @@ func cell(s string) string {
 func writeMarkdown(w io.Writer, r *report) error {
 	var b strings.Builder
 	b.WriteString("# go-mp3 versus LAME quality report\n\n")
-	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- MOS and ODG cover: %s, at a normalized level (reference peak at -6 dBFS)\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
+	fmt.Fprintf(&b, "- Generated: %s\n- go-mp3: %s\n- Reference encoder: %s\n- External metrics: %s\n- MOS and ODG cover: %s, at a normalized level (reference peak at -6 dBFS, or lower where the decode would pass full scale)\n- Program length: %d s\n- Cases: %d attempted, %d failed\n",
 		r.GeneratedUTC, r.GoMP3Rev, r.LAMEVersion, orNone(r.Tools), bandText(r.BandHz), r.Seconds, r.Attempted, r.Failed)
 	if r.scoreCacheHits != nil {
 		fmt.Fprintf(&b, "- Score cache hits: %d\n", *r.scoreCacheHits)

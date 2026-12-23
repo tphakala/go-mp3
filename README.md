@@ -213,8 +213,9 @@ end) are on PATH, ViSQOL MOS-LQO and PEAQ ODG columns are added; both are
 optional, and both score at 48 kHz, so `ffmpeg` must also be on PATH for any
 grid that is not already 48 kHz (the default is 44.1 kHz); without it those
 two columns stay `n/a`. Both score only the content up to 20 kHz, about the
-limit of hearing, at a normalized level (the reference peaks at -6 dBFS);
-`-band` sets another limit in Hz, and `-band 0` scores the full band. A reference encoder is required: `-reference auto`
+limit of hearing, at a normalized level (the reference peaks at -6 dBFS, or
+lower where the decode would pass full scale); `-band` sets another limit in
+Hz, and `-band 0` scores the full band. A reference encoder is required: `-reference auto`
 (the default) uses `lame` when found and otherwise ffmpeg's libmp3lame, and
 `-reference lame` or `-reference ffmpeg` forces one producer and fails if it
 is missing. The report's "Reference encoder" line names which one produced the

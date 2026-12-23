@@ -149,7 +149,7 @@ type Encoder struct {
 	cfg          Config
 	bitrateIndex int
 	srIndex      int
-	mode         int // 0 = stereo, 3 = single_channel
+	mode         int // 1 = joint stereo, 3 = single_channel; constant for the stream
 	nch          int
 
 	// sub holds the subband samples of the last two granules (granule-major,
@@ -176,7 +176,7 @@ type Encoder struct {
 	// (see analyzePsy).
 	psyOuts  [4][2]PsyOut // [representation][granule] psymodel output
 	xrM, xrS [576]float64 // coding-path M/S butterfly scratch (written back into e.xr for an M/S frame)
-	msFrame  bool         // this frame codes M/S joint stereo (mode 01, mode_extension 10)
+	msFrame  bool         // this frame codes M/S (mode_extension 10) rather than L/R (00)
 
 	// reorderScratch holds a short granule's spectrum in MDCT order:
 	// reorderShort cannot work in place (coding order interleaves the
@@ -342,7 +342,10 @@ func (e *Encoder) Reset(cfg Config) error {
 	e.bitrateIndex = bitrateIndexForKbps[cfg.BitrateKbps]
 	e.nch = cfg.Channels
 	if cfg.Channels == 2 {
-		e.mode = 0
+		// Joint stereo for L/R frames too: decoders that check neighboring
+		// headers skip frames where the mode changes. In Layer III mode 01
+		// with mode_extension 00 is plain L/R (ISO/IEC 11172-3 2.4.2.3).
+		e.mode = 1
 	} else {
 		e.mode = 3
 	}
@@ -801,15 +804,14 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 		e.scfsiSaved += int64(applyScfsi(&e.gr[1][ch], mask))
 	}
 
-	// Emit mode/mode_extension: L/R keeps e.mode (0 stereo, 3 mono) with
-	// mode_extension 0; an M/S frame emits joint-stereo mode 01 with
-	// mode_extension 10 (M/S on, intensity stereo off).
-	mode, modeExt := e.mode, 0
+	// The mode is the stream's (see Reset); only mode_extension changes: 10
+	// (M/S on, intensity stereo off) for an M/S frame, 00 for L/R and mono.
+	modeExt := 0
 	if e.msFrame {
-		mode, modeExt = 1, 2
+		modeExt = 2
 	}
 	mdb := e.resv.occ
-	hdr, _ := renderFrameInto(e.mainScratch[:0], e.bitrateIndex, e.srIndex, padding, mode, modeExt, &e.gr, e.nch, mdb)
+	hdr, _ := renderFrameInto(e.mainScratch[:0], e.bitrateIndex, e.srIndex, padding, e.mode, modeExt, &e.gr, e.nch, mdb)
 	n := frameLength(e.bitrateIndex, e.srIndex, padding)
 	e.fifo.push(hdr, n)
 

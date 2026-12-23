@@ -60,14 +60,14 @@ func TestFrameHeaderKnownBytes(t *testing.T) {
 
 func TestFrameHeaderModeExtension(t *testing.T) {
 	// 128kbps 44.1kHz, M/S frame: mode 01, mode_extension 10 (M/S on,
-	// intensity off): byte 3 = 0110_0100 = 0x64. The L/R stereo header
-	// stays byte-identical to Phase 3 (0x04).
+	// intensity off): byte 3 = 0110_0100 = 0x64. An L/R frame of
+	// the same stream differs only in mode_extension 00: 0100_0100 = 0x44.
 	h := frameHeader(9, 0, 0, 1, 2)
 	if h != [4]byte{0xFF, 0xFB, 0x90, 0x64} {
 		t.Fatalf("MS header = % X, want FF FB 90 64", h)
 	}
-	if h := frameHeader(9, 0, 0, 0, 0); h != [4]byte{0xFF, 0xFB, 0x90, 0x04} {
-		t.Fatalf("LR header = % X, want FF FB 90 04 (unchanged)", h)
+	if h := frameHeader(9, 0, 0, 1, 0); h != [4]byte{0xFF, 0xFB, 0x90, 0x44} {
+		t.Fatalf("LR header = % X, want FF FB 90 44", h)
 	}
 }
 

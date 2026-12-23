@@ -224,7 +224,7 @@ and a case fails when either stream decodes at another rate.
 Flags reach the tool after `--` when going through task (`task quality --
 -bitrates 128`), or directly with `go run`. `-corpus DIR` adds your own WAV
 files, each measured only at its own sample rate, so include that rate in
-`-rates` or the file is skipped. `-bitrates`, `-rates` and `-programs` shape
+`-rates` or the run stops with an error. `-bitrates`, `-rates` and `-programs` shape
 the grid, `-seconds` sets the program length, `-keep` retains the
 intermediate MP3 and WAV files under the work directory, `-reference` picks the
 reference encoder, `-lame`, `-visqol` and `-peaq` take explicit binary paths,

@@ -54,7 +54,7 @@ func infoFrameLen(sampleRate, kbps int) int {
 func buildInfoFrameHeader(sampleRate, kbps, channels int) [4]byte {
 	bi := mpeg1BitrateIndex[kbps]
 	sri := mpeg1SampleRateIndex[sampleRate]
-	mode := 1 // joint stereo, as the encoder writes in every stereo frame
+	mode := 1 // joint stereo
 	if channels == 1 {
 		mode = 3 // single channel (mono)
 	}

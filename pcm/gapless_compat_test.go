@@ -285,14 +285,7 @@ func TestGaplessCompatFfmpegModeSwitch(t *testing.T) {
 	cfg.OmitGaplessTag = true
 	path = filepath.Join(dir, "tagless.mp3")
 	raw := writeEncoded(t, path, cfg, src)
-	frames := 0
-	for pos := 0; pos < len(raw); frames++ {
-		l, ok := frameLength(raw[pos:])
-		if !ok {
-			t.Fatalf("frame %d: no valid header at byte %d", frames, pos)
-		}
-		pos += l
-	}
+	frames := len(frameOffsets(t, raw))
 	if got, _ := decodeRawS16LE(t, ffmpeg, ffmpegDecodeArgs(path), 2); got <= (frames-1)*mp3.FrameSize {
 		t.Errorf("tagless stream: ffmpeg decoded %d samples/ch of %d frames, want more than %d",
 			got, frames, (frames-1)*mp3.FrameSize)

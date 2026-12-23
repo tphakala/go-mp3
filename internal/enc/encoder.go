@@ -804,8 +804,8 @@ func (e *Encoder) codeFrame(dst []byte) []byte {
 		e.scfsiSaved += int64(applyScfsi(&e.gr[1][ch], mask))
 	}
 
-	// The mode is the stream's (see Reset); only mode_extension changes: 10
-	// (M/S on, intensity stereo off) for an M/S frame, 00 for L/R and mono.
+	// Only mode_extension changes inside a stream (see Reset): 10 is M/S on,
+	// intensity stereo off.
 	modeExt := 0
 	if e.msFrame {
 		modeExt = 2

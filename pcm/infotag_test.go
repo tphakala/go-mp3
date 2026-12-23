@@ -69,11 +69,7 @@ func TestStreamHeaderModeConstant(t *testing.T) {
 			}
 			stream := buf.Bytes()
 			var byExt [4]int
-			for pos, frame := 0, 0; pos < len(stream); frame++ {
-				l, ok := frameLength(stream[pos:])
-				if !ok {
-					t.Fatalf("frame %d: no valid header at byte %d", frame, pos)
-				}
+			for frame, pos := range frameOffsets(t, stream) {
 				b3 := stream[pos+3]
 				if mode := b3 >> 6; mode != tc.mode {
 					t.Errorf("frame %d: mode = %02b, want %02b", frame, mode, tc.mode)
@@ -81,14 +77,16 @@ func TestStreamHeaderModeConstant(t *testing.T) {
 				if frame > 0 { // frame 0 is the tag
 					byExt[b3>>4&3]++
 				}
-				pos += l
 			}
 			lr, ms := byExt[0], byExt[2]
 			if byExt[1] != 0 || byExt[3] != 0 {
 				t.Errorf("frames by mode_extension = %v, want intensity stereo never on", byExt)
 			}
-			if lr == 0 || (ms > 0) != (tc.channels == 2) {
-				t.Errorf("%d L/R and %d M/S frames, want both kinds in the stereo stream and no M/S in the mono one", lr, ms)
+			if lr == 0 {
+				t.Error("no frame with mode_extension 00")
+			}
+			if wantMS := tc.channels == 2; (ms > 0) != wantMS {
+				t.Errorf("%d M/S frames, want some: %v", ms, wantMS)
 			}
 		})
 	}

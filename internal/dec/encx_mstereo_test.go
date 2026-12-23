@@ -71,8 +71,8 @@ func encodeStereoFrames(t *testing.T, sampleRate, kbps, nFrames int, gen func(ch
 // countModes walks stream frame by frame using the decoder's own header
 // accessors (hdrValid/hdrFrameBytes/hdrPadding) and classifies each frame by
 // header byte 3's mode_extension, 10 for M/S and 00 for L/R; both have mode
-// 01 (joint stereo). It mirrors internal/enc's own
-// countModes test helper (encoder_test.go), which this package cannot reuse
+// 01 (joint stereo). It mirrors internal/enc's own countModes test helper
+// (encoder_test.go), which this package cannot reuse
 // (that helper is unexported to package enc's test binary); duplicated here
 // rather than shared, the same way msPart23Sums and decodeStereo below
 // duplicate rather than import across the enc/dec test boundary.

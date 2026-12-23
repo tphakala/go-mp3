@@ -88,7 +88,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.StringVar(&o.visqol, "visqol", "", "visqol binary (default: visqol on PATH; skipped when absent)")
 	fs.StringVar(&o.scoreCache, "score-cache", "", "directory for reusing external perceptual scores (default: off)")
 	fs.StringVar(&o.peaq, "peaq", "", "PEAQ binary printing 'Objective Difference Grade:' (default: peaq-odg on PATH; skipped when absent)")
-	fs.IntVar(&o.bandHz, "band", 20000, "upper limit in Hz of the content the perceptual tools score, 0 for the full band")
+	fs.IntVar(&o.bandHz, "band", 20000, "upper limit in Hz of the content the perceptual tools score, at least 1000, or 0 for the full band")
 	fs.StringVar(&o.work, "work", "", "work directory for intermediate files (default: a temp dir next to -out)")
 	fs.BoolVar(&o.keep, "keep", false, "keep the work directory")
 	fs.BoolVar(&o.crosscheck, "crosscheck", false, "decode each stream through ffmpeg too and warn when it diverges from the pcm decode (needs ffmpeg; diagnostic only, never fails a case)")

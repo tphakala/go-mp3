@@ -76,7 +76,7 @@ func TestLowPassUnchanged(t *testing.T) {
 	for _, c := range []struct {
 		rate   int
 		cutoff float64
-	}{{48000, 0}, {32000, 16000}, {32000, 20000}} {
+	}{{48000, 0}, {48000, math.NaN()}, {32000, 16000}, {32000, 20000}} {
 		if got := LowPass([][]float64{x}, c.rate, c.cutoff); !slices.Equal(got[0], x) {
 			t.Errorf("cutoff %g at %d Hz changed the samples", c.cutoff, c.rate)
 		}

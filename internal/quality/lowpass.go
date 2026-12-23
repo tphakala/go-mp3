@@ -15,10 +15,11 @@ const (
 // LowPass returns ch without the content above cutoffHz, aligned with the input
 // and as long: the filter has zero phase. Samples before and after the input
 // count as silence. The transition band is centred on cutoffHz and at most
-// 500 Hz wide at sample rates up to 48 kHz. A cutoff of 0 or less, or at or
-// above the Nyquist frequency, returns ch itself.
+// 500 Hz wide at sample rates up to 48 kHz, so a cutoff below 250 Hz also
+// attenuates the content under it. A cutoff that is not above 0 (NaN included),
+// or is at or above the Nyquist frequency, returns ch itself.
 func LowPass(ch [][]float64, sampleRate int, cutoffHz float64) [][]float64 {
-	if cutoffHz <= 0 || cutoffHz >= float64(sampleRate)/2 {
+	if !(cutoffHz > 0) || cutoffHz >= float64(sampleRate)/2 {
 		return ch
 	}
 	gain := lowPassGain(cutoffHz / float64(sampleRate))
@@ -54,7 +55,7 @@ func lowPassGain(cutoff float64) []float64 {
 	for i := 1; i <= lowPassHalf; i++ {
 		t := math.Pi * float64(i)
 		w := t / lowPassHalf
-		window := 0.35875 + 0.48829*math.Cos(w) + 0.14128*math.Cos(2*w) + 0.01168*math.Cos(3*w)
+		window := 0.35875 + float64(0.48829*math.Cos(w)) + float64(0.14128*math.Cos(2*w)) + float64(0.01168*math.Cos(3*w))
 		h := math.Sin(2*cutoff*t) / t * window / stftSize
 		re[i], re[stftSize-i] = h, h
 	}
